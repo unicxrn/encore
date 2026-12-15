@@ -57,13 +57,70 @@ export const hasLibrary = derived(
   ([$settings, $loaded]) => $loaded && $settings.libraryFolders.length > 0
 )
 
+/**
+ * Why the settings could not be read, and null while they could.
+ *
+ * Read by App, which draws the error screen over the whole window while it is set. Nothing else
+ * in the renderer renders then, which is the point: every view is built on a setting.
+ */
+export const settingsError = writable<Error | null>(null)
+
+/** The headline the error screen shows when main answered with something that is not settings. */
+export const UNREADABLE_SETTINGS =
+  'Encore read your settings but they were not in a shape it recognises.'
+
+/**
+ * The settings main answered with, or a throw.
+ *
+ * `tourOpen` reads `$settings.tourSeen` and App subscribes to it from its first render, so that
+ * read runs inside a store notification. svelte/store's notification queue is module-global and
+ * an exception escaping one leaves it non-empty, so every `set` in the renderer afterwards
+ * updates its value and tells nobody: the app keeps running, stops redrawing, and reports
+ * nothing while `get` goes on answering correctly. This read happens before the user has touched
+ * anything. `needsWelcome` and `hasLibrary` read `$settings.libraryFolders.length` a moment
+ * later, behind the load gate and from the welcome tour.
+ *
+ * Measured with this guard removed and the answer undefined: the queue is left poisoned, and
+ * what the user gets is the shell boundary's own screen saying Encore crashed, over a renderer
+ * where nothing else can redraw. Reload works and nothing else does.
+ *
+ * Only the two things those readers touch, for the reason `isReport` in duplicates.ts gives: an
+ * object is enough for `.tourSeen`, which cannot throw however absent it is, and the list is what
+ * `.length` needs. The rest of the record is read from runes, where a throw costs one component
+ * rather than the renderer.
+ */
+function acceptSettings(value: unknown): Settings {
+  if (typeof value !== 'object' || value === null) throw new Error(UNREADABLE_SETTINGS)
+  if (!Array.isArray((value as Partial<Settings>).libraryFolders))
+    throw new Error(UNREADABLE_SETTINGS)
+  return value as Settings
+}
+
+/**
+ * Read the settings once per launch, or put an error screen up instead.
+ *
+ * Refused at the door rather than caught after the fact: by the time a `settings.set` of a bad
+ * record has thrown, the notification queue is already poisoned and the catch would only file
+ * the exception somewhere nobody reads.
+ *
+ * Deliberately NOT a fall back to defaults. The defaults are a first run, so Encore would draw
+ * the welcome at somebody whose library is configured, and the first thing that screen offers is
+ * to point a scan at a folder. A scan aimed at the wrong place by settings Encore could not read
+ * is worse than a screen saying so.
+ *
+ * Still rejects, so a caller that awaits it learns what happened; App is not one of those, and
+ * swallows it because `settingsError` is the screen it would otherwise report to twice.
+ */
 export async function initSettings(): Promise<void> {
   try {
-    settings.set(await encore().settingsGet())
+    settings.set(acceptSettings(await encore().settingsGet()))
+    settingsError.set(null)
+  } catch (err) {
+    settingsError.set(err instanceof Error ? err : new Error(String(err)))
+    throw err
   } finally {
-    // Released even on failure. A view gated on this would otherwise stay blank for the whole
-    // session; falling through to the welcome with default settings is recoverable, because the
-    // user can still point it at a folder.
+    // Released even on failure, so that a Try again that succeeds lands on a working app rather
+    // than on a view gated shut for the rest of the session.
     settingsLoaded.set(true)
   }
 }

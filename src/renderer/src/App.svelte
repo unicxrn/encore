@@ -22,7 +22,13 @@
   import Welcome from './lib/components/Welcome.svelte'
   import WelcomeTour from './lib/components/WelcomeTour.svelte'
   import WhatsNew from './lib/components/WhatsNew.svelte'
-  import { initSettings, needsWelcome, settings, settingsLoaded } from './lib/stores/settings'
+  import {
+    initSettings,
+    needsWelcome,
+    settings,
+    settingsError,
+    settingsLoaded
+  } from './lib/stores/settings'
   import { encore } from './lib/stores/bridge'
   import { errorHeadline } from './lib/errors'
   import { finishTour, tourOpen } from './lib/stores/tour'
@@ -443,7 +449,10 @@
   }
 
   onMount(() => {
-    void initSettings()
+    // Swallowed here, and only here: the failure has a screen of its own now (`settingsError`,
+    // rendered below), and leaving the rejection unhandled would put a BACKGROUND ERROR strip
+    // about it behind that screen, to appear later if a Try again succeeded.
+    void initSettings().catch(() => {})
     const offDownloads = initDownloads()
     const offScan = initScan()
     const offAssets = initAssets()
@@ -506,85 +515,106 @@
       onLeave={() => window.location.reload()}
     />
   {/snippet}
-  <div class="app">
-    <Sidebar
-      {view}
-      {downloadsOpen}
-      onNavigate={goTo}
-      onToggleDownloads={() => (downloadsOpen = !downloadsOpen)}
-      onShowShortcuts={() => (shortcutsOpen = true)}
-      onSurprise={surpriseMe}
+  {#if $settingsError !== null}
+    <!--
+      The whole window, not a strip, and not the welcome with defaults underneath it.
+
+      Every view here is built on a setting, starting with which folders the library is. Falling
+      back to the defaults would draw the first-run welcome at a user who has had a library for
+      months, and the first thing that screen offers is to point a scan at a folder. So nothing
+      else is drawn: the sidebar leads nowhere useful, and `RuntimeErrorBar` labels itself
+      BACKGROUND ERROR, which is the wrong size for the one thing that had to work.
+
+      Try again re-reads rather than reloading, because the failure can be transient and a
+      re-read costs one IPC call; Reload Encore is the way out when it is not.
+    -->
+    <ErrorFallback
+      error={$settingsError}
+      where="settings load"
+      scope="settings"
+      onRetry={() => void initSettings().catch(() => {})}
+      onLeave={() => window.location.reload()}
     />
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <!-- topbar is a drag region; dblclick-maximize matches native caption-bar behavior -->
-    <header class="topbar" ondblclick={() => control('maximize')}>
-      <div class="search" ondblclick={(e) => e.stopPropagation()}>
-        <input
-          bind:this={searchEl}
-          value={$globalQuery}
-          placeholder="Search charts…"
-          aria-label="Search charts"
-          oninput={(e) => onSearchInput(e.currentTarget.value)}
-        />
-        <!-- aria-hidden: the input's own label already names it, and a screen
+  {:else}
+    <div class="app">
+      <Sidebar
+        {view}
+        {downloadsOpen}
+        onNavigate={goTo}
+        onToggleDownloads={() => (downloadsOpen = !downloadsOpen)}
+        onShowShortcuts={() => (shortcutsOpen = true)}
+        onSurprise={surpriseMe}
+      />
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <!-- topbar is a drag region; dblclick-maximize matches native caption-bar behavior -->
+      <header class="topbar" ondblclick={() => control('maximize')}>
+        <div class="search" ondblclick={(e) => e.stopPropagation()}>
+          <input
+            bind:this={searchEl}
+            value={$globalQuery}
+            placeholder="Search charts…"
+            aria-label="Search charts"
+            oninput={(e) => onSearchInput(e.currentTarget.value)}
+          />
+          <!-- aria-hidden: the input's own label already names it, and a screen
              reader reading "Ctrl K" after it would be describing a key the user
              has no way to act on from inside the field's announcement. -->
-        <span class="kbd" aria-hidden="true">{searchHint.join(' ').toUpperCase()}</span>
-      </div>
-      <!-- The two things the title bar can do about the world outside Encore, in the order the
+          <span class="kbd" aria-hidden="true">{searchHint.join(' ').toUpperCase()}</span>
+        </div>
+        <!-- The two things the title bar can do about the world outside Encore, in the order the
            approved design puts them: the game first, then the folder the charts are in, then the
            window controls. Both are `no-drag`, or a press would begin a window move instead. -->
-      <div class="actions">
-        {#if canLaunchGame}
+        <div class="actions">
+          {#if canLaunchGame}
+            <button
+              class="action"
+              onclick={() => void launchGame()}
+              ondblclick={(e) => e.stopPropagation()}
+            >
+              <Icon name="play" size={13} />
+              <span>Launch Clone Hero</span>
+            </button>
+          {/if}
           <button
             class="action"
-            onclick={() => void launchGame()}
+            onclick={() => void openLibrary()}
             ondblclick={(e) => e.stopPropagation()}
           >
-            <Icon name="play" size={13} />
-            <span>Launch Clone Hero</span>
+            <Icon name="folder" size={13} />
+            <span>My library</span>
           </button>
-        {/if}
-        <button
-          class="action"
-          onclick={() => void openLibrary()}
-          ondblclick={(e) => e.stopPropagation()}
-        >
-          <Icon name="folder" size={13} />
-          <span>My library</span>
-        </button>
-      </div>
-      <div class="controls">
-        <!-- ondblclick stops propagation so button double-clicks don't trigger the header maximize -->
-        <button
-          onclick={() => control('minimize')}
-          ondblclick={(e) => e.stopPropagation()}
-          aria-label="Minimize"><Icon name="minus" size={14} /></button
-        >
-        <button
-          onclick={() => control('maximize')}
-          ondblclick={(e) => e.stopPropagation()}
-          aria-label="Maximize"><Icon name="square" size={12} /></button
-        >
-        <button
-          class="close"
-          onclick={() => control('close')}
-          ondblclick={(e) => e.stopPropagation()}
-          aria-label="Close"><Icon name="x" size={14} /></button
-        >
-      </div>
-      <!-- Out of flow, so a sentence of any length costs the 50px row nothing. `role="alert"`
+        </div>
+        <div class="controls">
+          <!-- ondblclick stops propagation so button double-clicks don't trigger the header maximize -->
+          <button
+            onclick={() => control('minimize')}
+            ondblclick={(e) => e.stopPropagation()}
+            aria-label="Minimize"><Icon name="minus" size={14} /></button
+          >
+          <button
+            onclick={() => control('maximize')}
+            ondblclick={(e) => e.stopPropagation()}
+            aria-label="Maximize"><Icon name="square" size={12} /></button
+          >
+          <button
+            class="close"
+            onclick={() => control('close')}
+            ondblclick={(e) => e.stopPropagation()}
+            aria-label="Close"><Icon name="x" size={14} /></button
+          >
+        </div>
+        <!-- Out of flow, so a sentence of any length costs the 50px row nothing. `role="alert"`
            because it is the answer to something the user just pressed and nothing else on screen
            will have changed to say so. -->
-      {#if topbarError !== null}
-        <div class="topbar-note" role="alert">
-          <p>{topbarError}</p>
-          <button class="hairline" onclick={() => (topbarError = null)}>Dismiss</button>
-        </div>
-      {/if}
-    </header>
-    <!-- The {#key} here is the boundary's reset, NOT a re-render device: the {#if} chain below
+        {#if topbarError !== null}
+          <div class="topbar-note" role="alert">
+            <p>{topbarError}</p>
+            <button class="hairline" onclick={() => (topbarError = null)}>Dismiss</button>
+          </div>
+        {/if}
+      </header>
+      <!-- The {#key} here is the boundary's reset, NOT a re-render device: the {#if} chain below
          already creates a fresh component (and a fresh root element) on every navigation, and an
          earlier {#key} around a wrapper div was removed for adding a second teardown to each one.
          What it buys back is that a boundary which has caught an error keeps showing its fallback
@@ -592,54 +622,54 @@
          Tools crash on screen. Keyed on the chart object rather than the view id so opening a
          different chart clears a failed Detail too. The fade still rides on the new root element
          via CSS; {#key} adds no element of its own. -->
-    {#key viewKey}
-      <main class="view">
-        <svelte:boundary>
-          {#snippet failed(error, reset)}
-            <ErrorFallback
-              {error}
-              where={viewName}
-              scope="view"
-              onRetry={reset}
-              onLeave={() => {
-                detailChart = null
-                view = 'home'
-              }}
-            />
-          {/snippet}
-          {#if detailChart}
-            <Detail
-              target={detailChart}
-              onBack={() => (detailChart = null)}
-              onNavigate={(id) => {
-                detailChart = null
-                view = id
-              }}
-            />
-          {:else if view === 'home'}
-            <!-- The welcome replaces Home only, never the whole app: the sidebar keeps working, so
+      {#key viewKey}
+        <main class="view">
+          <svelte:boundary>
+            {#snippet failed(error, reset)}
+              <ErrorFallback
+                {error}
+                where={viewName}
+                scope="view"
+                onRetry={reset}
+                onLeave={() => {
+                  detailChart = null
+                  view = 'home'
+                }}
+              />
+            {/snippet}
+            {#if detailChart}
+              <Detail
+                target={detailChart}
+                onBack={() => (detailChart = null)}
+                onNavigate={(id) => {
+                  detailChart = null
+                  view = id
+                }}
+              />
+            {:else if view === 'home'}
+              <!-- The welcome replaces Home only, never the whole app: the sidebar keeps working, so
              nobody is stuck behind it. It is also why the gate is not applied to the other
              branches: a first-run user who clicks Settings must get Settings. -->
-            {#if !$settingsLoaded}
-              <!-- Deliberately empty for the one frame the settings load takes. `settings` starts
+              {#if !$settingsLoaded}
+                <!-- Deliberately empty for the one frame the settings load takes. `settings` starts
                at its defaults, which have no library folders, so rendering either Home or
                Welcome here would be a guess, and the wrong one flashes on every cold start. -->
-            {:else if $needsWelcome}
-              <Welcome onNavigate={(id) => (view = id)} />
-            {:else}
-              <!-- Home's chart rows land where Explore's do. Both are places a chart is
+              {:else if $needsWelcome}
+                <Welcome onNavigate={(id) => (view = id)} />
+              {:else}
+                <!-- Home's chart rows land where Explore's do. Both are places a chart is
                    scanned rather than read, so both hand the rail the chart and leave the page
                    where it is; `selectChart` is also what falls through to the chart page at a
                    width where there is no rail to fill. -->
-              <Home onNavigate={(id) => (view = id)} onSelectChart={selectChart} />
-            {/if}
-          {:else if view === 'browse'}
-            <!-- Explore has one way out of a row and it does not navigate: the rail is where a
+                <Home onNavigate={(id) => (view = id)} onSelectChart={selectChart} />
+              {/if}
+            {:else if view === 'browse'}
+              <!-- Explore has one way out of a row and it does not navigate: the rail is where a
                  result lands. Nothing here opens the chart page, which is why Browse is handed
                  no way to; the route to it is the rail's own, beside the chart it is showing. -->
-            <Browse onSelectChart={selectChart} />
-          {:else if view === 'library'}
-            <!-- Two ways out of a row, and only one of them navigates. Preview writes the rail's
+              <Browse onSelectChart={selectChart} />
+            {:else if view === 'library'}
+              <!-- Two ways out of a row, and only one of them navigates. Preview writes the rail's
                  subject directly, which is the same slot Detail's effect above writes and the
                  same one the rail reads, so a previewed chart survives leaving Installed exactly
                  as an opened one does.
@@ -648,97 +678,101 @@
                  so opening it is a visit to a file they own and the page is the right weight for
                  that. An Explore row is a candidate among 95,000, and the question is which one
                  to take. -->
-            <Library onOpenChart={(target) => (detailChart = target)} onSelectChart={selectChart} />
-          {:else if view === 'setlists'}
-            <!-- Given `selectChart` and not `onOpenChart`: a setlist row's job is to let a reader
+              <Library
+                onOpenChart={(target) => (detailChart = target)}
+                onSelectChart={selectChart}
+              />
+            {:else if view === 'setlists'}
+              <!-- Given `selectChart` and not `onOpenChart`: a setlist row's job is to let a reader
                  check a chart without leaving the order they are reading, which is the rail's
                  whole purpose, and the chart page is one navigation away from there. -->
-            <Setlists onSelectChart={selectChart} />
-          {:else if view === 'assets'}
-            <Assets />
-          {:else if view === 'stats'}
-            <Stats />
-          {:else if view === 'tools'}
-            <!-- Issues points at Duplicates rather than holding it. The report moved out to a
+              <Setlists onSelectChart={selectChart} />
+            {:else if view === 'assets'}
+              <Assets />
+            {:else if view === 'stats'}
+              <Stats />
+            {:else if view === 'tools'}
+              <!-- Issues points at Duplicates rather than holding it. The report moved out to a
                  destination of its own, and a view that simply stopped mentioning what it used to
                  answer would leave the user hunting for it. -->
-            <Tools onNavigate={goTo} />
-          {:else if view === 'duplicates'}
-            <Duplicates />
-          {:else if view === 'metadata'}
-            <MetadataEditor />
-          {:else if view === 'settings'}
-            <Settings />
-          {/if}
-        </svelte:boundary>
-      </main>
-    {/key}
-    <!-- Its own boundary, and a third one rather than a wider one: the rail reads a chart
+              <Tools onNavigate={goTo} />
+            {:else if view === 'duplicates'}
+              <Duplicates />
+            {:else if view === 'metadata'}
+              <MetadataEditor />
+            {:else if view === 'settings'}
+              <Settings />
+            {/if}
+          </svelte:boundary>
+        </main>
+      {/key}
+      <!-- Its own boundary, and a third one rather than a wider one: the rail reads a chart
          record and renders a preview, so it can throw for reasons the content pane never
          would, and a rail that throws must cost the user the rail and not the app. -->
-    <svelte:boundary>
-      {#snippet failed(error: unknown, reset: () => void)}
-        <!-- Deliberately not `ErrorFallback`: that draws a whole pane, and this column is
+      <svelte:boundary>
+        {#snippet failed(error: unknown, reset: () => void)}
+          <!-- Deliberately not `ErrorFallback`: that draws a whole pane, and this column is
              374px wide. The message the rail can afford is one line, with the reason in the
              tooltip for whoever is reporting it. -->
-        <aside class="rail rail-failed" aria-label="Chart detail">
-          <p title={error instanceof Error ? error.message : String(error)}>
-            The rail stopped working.
-          </p>
-          <button class="btn-ghost" onclick={reset}>Try again</button>
-        </aside>
-      {/snippet}
-      <!-- The one route from the rail to the chart page, and it is the rail's rather than
+          <aside class="rail rail-failed" aria-label="Chart detail">
+            <p title={error instanceof Error ? error.message : String(error)}>
+              The rail stopped working.
+            </p>
+            <button class="btn-ghost" onclick={reset}>Try again</button>
+          </aside>
+        {/snippet}
+        <!-- The one route from the rail to the chart page, and it is the rail's rather than
            Explore's on purpose: a control on every row would be thirty invitations to leave the
            list, which is the thing this arrangement exists to stop. Here there is one, beside
            the chart it would open, and it goes with the column below the breakpoint, where the
            row click opens the page directly and nothing needs routing. -->
-      <Rail target={railChart} onOpenDetail={(target) => (detailChart = target)} />
-    </svelte:boundary>
-    <!-- One positioned box for the strip and the bar together. The downloads panel (rendered
+        <Rail target={railChart} onOpenDetail={(target) => (detailChart = target)} />
+      </svelte:boundary>
+      <!-- One positioned box for the strip and the bar together. The downloads panel (rendered
          inside PlayerBar) sets `bottom: calc(100% + 10px)` against its containing block, and
          that block has to be this wrapper, not the bar: the strip stacks ABOVE the bar, so a
          panel anchored to the bar alone measured y 657-727 at 1280×800 over a strip at
          699-736, covering its Copy and Dismiss buttons (707-729). Anchored here it clears the
          strip by the same 10px it clears the bar. -->
-    <div class="foot">
-      <RuntimeErrorBar />
-      <PlayerBar bind:open={downloadsOpen} />
-    </div>
-    <!-- The tour is layered over the view rather than being one, so a first run gets it before
+      <div class="foot">
+        <RuntimeErrorBar />
+        <PlayerBar bind:open={downloadsOpen} />
+      </div>
+      <!-- The tour is layered over the view rather than being one, so a first run gets it before
          the folder picker underneath, and a later reopening gets it over Settings without the
          picker. Rendered before the sheet, which stacks above it. -->
-    {#if $tourOpen}
-      <WelcomeTour onclose={finishTour} onopen={goTo} />
-    {:else if $whatsNew !== null}
-      <!-- Never beside the tour, which is why this is an {:else if} and not a second block. The
+      {#if $tourOpen}
+        <WelcomeTour onclose={finishTour} onopen={goTo} />
+      {:else if $whatsNew !== null}
+        <!-- Never beside the tour, which is why this is an {:else if} and not a second block. The
            two cannot both be owed on one launch (a first run records the version and stays quiet,
            see whatsNewOnLaunch), but the tour can be reopened from Settings at any time, and two
            cards on one layer would stack on each other. The tour wins: it is the one the user
            just asked for. -->
-      <WhatsNew version={$whatsNew.version} offered={$whatsNew.offered} onclose={closeWhatsNew} />
-    {:else if updatePromptOpen && updateOffer !== null}
-      <!-- Last in the chain, and part of it rather than a block of its own, so the exclusivity is
+        <WhatsNew version={$whatsNew.version} offered={$whatsNew.offered} onclose={closeWhatsNew} />
+      {:else if updatePromptOpen && updateOffer !== null}
+        <!-- Last in the chain, and part of it rather than a block of its own, so the exclusivity is
            structural: one layer, one card, whatever three independent decisions concluded. The
            `updateOffer !== null` here is what narrows it for the props; `updatePromptOpen` has
            already required it. -->
-      <UpdatePrompt
-        version={updateOffer.version}
-        currentVersion={updateOffer.currentVersion}
-        canApply={updateOffer.canApply}
-        note={updateOffer.note}
-        onskip={skipUpdate}
-        oninstall={installUpdate}
-        onnotes={showUpdateNotes}
-      />
-    {/if}
-    <!-- Inside the app shell but outside the view boundary: the sheet documents
+        <UpdatePrompt
+          version={updateOffer.version}
+          currentVersion={updateOffer.currentVersion}
+          canApply={updateOffer.canApply}
+          note={updateOffer.note}
+          onskip={skipUpdate}
+          oninstall={installUpdate}
+          onnotes={showUpdateNotes}
+        />
+      {/if}
+      <!-- Inside the app shell but outside the view boundary: the sheet documents
          the keys that navigate away from a broken screen, so it has to survive
          one. -->
-    {#if shortcutsOpen}
-      <ShortcutSheet onclose={() => (shortcutsOpen = false)} />
-    {/if}
-  </div>
+      {#if shortcutsOpen}
+        <ShortcutSheet onclose={() => (shortcutsOpen = false)} />
+      {/if}
+    </div>
+  {/if}
 </svelte:boundary>
 
 <style>

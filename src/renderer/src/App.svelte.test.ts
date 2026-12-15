@@ -5,7 +5,7 @@ import { defaultSettings } from '../../shared/settings-defaults'
 import { APP_VERSION } from '../../shared/constants'
 import { ChartRecordSchema, type Settings } from '../../shared/schemas'
 import App from './App.svelte'
-import { settings, settingsLoaded } from './lib/stores/settings'
+import { settings, settingsError, settingsLoaded } from './lib/stores/settings'
 import { browseSearch } from './lib/stores/search'
 import { globalQuery } from './lib/stores/global-search'
 import { emptyAdvanced } from './lib/api/advanced'
@@ -175,6 +175,9 @@ beforeEach(() => {
   // point: nothing else in the pane can throw while a boundary test is running.
   settings.set(defaultSettings())
   settingsLoaded.set(false)
+  // Module state, and a failure left behind by one test would replace the whole window in the
+  // next one.
+  settingsError.set(null)
   runtimeError.set(null)
   // Main's mirror is module state, so a test that leaves a release on offer would put a modal in
   // front of the next one. Null is what it holds before main has answered anything.
@@ -182,6 +185,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  settingsError.set(null)
   // Before the unstub: the tour's request flag is module state, and a test that opened the tour
   // and stopped there would leave it open over the next test. Finishing writes through the still
   // stubbed bridge when the tour had not been seen.
@@ -260,6 +264,87 @@ describe('App error boundaries', () => {
     // "Issues view", the sidebar's own word for it. The view id "tools" appears nowhere on
     // screen and would not help whoever reads the report.
     expect(screen.getByText(/Encore \d.*Issues view/)).toBeTruthy()
+  })
+})
+
+/**
+ * What the window shows when the settings could not be read.
+ *
+ * Nothing in the app can be drawn honestly then: every view is built on a setting, starting with
+ * which folders the library is. So this is a whole-window screen rather than the background
+ * strip, and it is deliberately not the welcome with defaults underneath, which would offer to
+ * point a scan at a folder to a user whose real library is simply unread.
+ */
+describe('App when the settings cannot be read', () => {
+  it('replaces the window, and says what happened and what was not done', async () => {
+    stubEncore({ settingsGet: vi.fn().mockRejectedValue(new Error('settings:get rejected')) })
+    render(App)
+
+    expect(await screen.findByText('Encore could not read your settings')).toBeTruthy()
+    // The sentence the user can act on: what state the app is in, and what to do next.
+    expect(
+      screen.getByText(/does not know where your library is.*has not opened or scanned anything/s)
+    ).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Reload Encore' })).toBeTruthy()
+    // Main's own sentence, so a report says which failure this was.
+    expect((await screen.findByRole('alert')).textContent?.trim()).toBe('settings:get rejected')
+  })
+
+  it('takes the shell with it, because a sidebar leads nowhere useful', async () => {
+    stubEncore({ settingsGet: vi.fn().mockRejectedValue(new Error('settings:get rejected')) })
+    render(App)
+    await screen.findByText('Encore could not read your settings')
+
+    expect(screen.queryByRole('button', { name: 'Explore' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Installed' })).toBeNull()
+  })
+
+  it('says the same thing when the answer is not settings at all', async () => {
+    stubEncore({ settingsGet: vi.fn().mockResolvedValue(undefined) })
+    render(App)
+
+    expect(await screen.findByText('Encore could not read your settings')).toBeTruthy()
+    // Not "invalid answer" and not the name of a store: this is the sentence a user reads out.
+    expect((await screen.findByRole('alert')).textContent).toContain('not in a shape it recognises')
+  })
+
+  it('reports the failure once, with nothing left unhandled behind the screen', async () => {
+    stubEncore({ settingsGet: vi.fn().mockRejectedValue(new Error('settings:get rejected')) })
+    render(App)
+    await screen.findByText('Encore could not read your settings')
+
+    // Half of this claim is enforced by vitest rather than by the line below: every test in this
+    // describe rejects `settings:get`, and dropping App's own catch turns each one into an
+    // Unhandled Rejection that fails the file. In a packaged build that rejection is what
+    // `installGlobalErrorHandlers` turns into a BACKGROUND ERROR strip, which would then appear
+    // from behind this screen the moment a Try again succeeded. jsdom does not route an
+    // unhandled rejection to a window listener, so the strip itself cannot be provoked here.
+    expect(screen.queryByText('BACKGROUND ERROR')).toBeNull()
+  })
+
+  it('Try again re-reads, and the app comes back when the read succeeds', async () => {
+    const settingsGet = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('settings:get rejected'))
+      .mockResolvedValue(seenSettings())
+    stubEncore({ settingsGet })
+    render(App)
+    await screen.findByText('Encore could not read your settings')
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+
+    await waitFor(() =>
+      expect(screen.queryByText('Encore could not read your settings')).toBeNull()
+    )
+    expect(screen.getByRole('button', { name: 'Explore' })).toBeTruthy()
+  })
+
+  it('stays out of the way on a launch that reads them', async () => {
+    render(App)
+    await waitFor(() => expect(get(settingsLoaded)).toBe(true))
+
+    expect(screen.queryByText('Encore could not read your settings')).toBeNull()
   })
 })
 

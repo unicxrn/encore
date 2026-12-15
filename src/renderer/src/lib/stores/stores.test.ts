@@ -1,4 +1,4 @@
-import { get } from 'svelte/store'
+import { get, writable } from 'svelte/store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { JobProgress, QueuedDownload } from '../../../../shared/schemas'
 import { defaultSettings } from '../../../../shared/schemas'
@@ -108,12 +108,83 @@ describe('settings store', () => {
     const api = stubEncore()
     const { settingsGet } = api as unknown as { settingsGet: ReturnType<typeof vi.fn> }
     settingsGet.mockRejectedValue(new Error('settings.json is a directory'))
-    const { settingsLoaded, initSettings } = await import('./settings')
+    const { settingsLoaded, settingsError, initSettings } = await import('./settings')
     await expect(initSettings()).rejects.toThrow('settings.json is a directory')
-    // Otherwise the gate never opens and the view it guards stays blank forever. Landing on the
-    // welcome is recoverable, since the user can still point at a folder.
+    // Otherwise the gate never opens and a Try again that succeeds would land on views gated
+    // shut for the rest of the session. What the user sees meanwhile is the error screen, not
+    // the welcome: see `settingsError` and App.
     expect(get(settingsLoaded)).toBe(true)
+    expect(get(settingsError)?.message).toBe('settings.json is a directory')
   })
+
+  it('clears the error once a later read succeeds', async () => {
+    const api = stubEncore()
+    const { settingsGet } = api as unknown as { settingsGet: ReturnType<typeof vi.fn> }
+    settingsGet.mockRejectedValueOnce(new Error('settings.json is a directory'))
+    const { settings, settingsError, initSettings } = await import('./settings')
+    await expect(initSettings()).rejects.toThrow('settings.json is a directory')
+
+    // What the error screen's Try again does.
+    await initSettings()
+
+    expect(get(settingsError)).toBeNull()
+    expect(get(settings).downloadConcurrency).toBe(3)
+  })
+})
+
+/**
+ * An answer that is not settings.
+ *
+ * `tourOpen` reads `$settings.tourSeen` and App subscribes to it from its first render;
+ * `needsWelcome` and `hasLibrary` read `$settings.libraryFolders.length` a moment later. Those
+ * reads run inside a store notification, and svelte/store's notification queue is module-global,
+ * so an exception escaping one leaves it non-empty and every `set` in the renderer afterwards
+ * notifies nobody: the app keeps running and stops redrawing. This read happens before the user
+ * has touched anything. The canary at the end of each case is the whole point.
+ */
+describe('a settings read answered with something that is not settings', () => {
+  const badAnswers: [string, unknown][] = [
+    ['nothing at all', undefined],
+    ['null', null],
+    ['a string', 'settings'],
+    ['no library folders', { ...defaultSettings(), libraryFolders: undefined }],
+    // The one case here that does not poison anything, measured by removing the guard and
+    // running it alone: `{}.length` is undefined rather than a throw, so `needsWelcome` and
+    // `hasLibrary` both quietly answer "no library" at a user who has one. Refused for that
+    // rather than for the queue, and its canary only rides along.
+    ['library folders that are not a list', { ...defaultSettings(), libraryFolders: {} }]
+  ]
+  for (const [what, answer] of badAnswers) {
+    it(`refuses ${what} and leaves the settings alone`, async () => {
+      const api = stubEncore()
+      const { settingsGet } = api as unknown as { settingsGet: ReturnType<typeof vi.fn> }
+      settingsGet.mockResolvedValue(answer)
+      const { settings, settingsError, needsWelcome, initSettings, UNREADABLE_SETTINGS } =
+        await import('./settings')
+      const { tourOpen } = await import('./tour')
+      // Subscribed here for the reason App subscribes: it is what makes the reads run inside the
+      // notification rather than on the next `get`.
+      const stopWelcome = needsWelcome.subscribe(() => {})
+      const stopTour = tourOpen.subscribe(() => {})
+
+      await expect(initSettings()).rejects.toThrow(UNREADABLE_SETTINGS)
+
+      // Refused at the door, so the store still holds the defaults it was seeded with rather
+      // than whatever came back.
+      expect(get(settings)).toEqual(defaultSettings())
+      expect(get(settingsError)?.message).toBe(UNREADABLE_SETTINGS)
+      stopWelcome()
+      stopTour()
+
+      // One throw inside a notification stops every store in the renderer, this one included.
+      const canary = writable(0)
+      let heard = 0
+      const stopCanary = canary.subscribe((v) => (heard = v))
+      canary.set(7)
+      stopCanary()
+      expect(heard).toBe(7)
+    })
+  }
 })
 
 describe('downloads store', () => {

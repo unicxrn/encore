@@ -95,6 +95,33 @@ describe('ErrorFallback', () => {
     expect(onLeave).toHaveBeenCalledTimes(1)
   })
 
+  it('does not call a settings read a crash, and keeps the reload as the way out', async () => {
+    // Nothing crashed here: the launch could not find out where the library is. Telling the user
+    // the app crashed would send them looking for the wrong thing, and Go to Home would lead to a
+    // Home that cannot be drawn.
+    const onLeave = vi.fn()
+    render(ErrorFallback, {
+      error: boom('settings:get rejected'),
+      where: 'settings load',
+      scope: 'settings',
+      onRetry: noop,
+      onLeave
+    })
+
+    expect(screen.getByText('Encore could not read your settings')).toBeTruthy()
+    expect(screen.queryByText('Encore crashed')).toBeNull()
+    expect(screen.queryByText('CRASH')).toBeNull()
+    // What the user can do about it, and what Encore has not done meanwhile.
+    expect(
+      screen.getByText(
+        /does not know where your library is.*nothing on your disk has been changed/s
+      )
+    ).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Go to Home' })).toBeNull()
+    await fireEvent.click(screen.getByRole('button', { name: 'Reload Encore' }))
+    expect(onLeave).toHaveBeenCalledTimes(1)
+  })
+
   it('copies the full report and says so', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('navigator', { clipboard: { writeText } })
