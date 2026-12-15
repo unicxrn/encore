@@ -21,7 +21,13 @@ RUNTIME_URL='https://github.com/AppImage/type2-runtime/releases/download/continu
 # Pinned, and checked on every run. The URL is a rolling "continuous" release, so without a
 # pin this script would silently change what it ships whenever upstream rebuilt. A mismatch
 # is a stop, not a warning: see the ffmpeg sidecar for the same reasoning.
-RUNTIME_SHA256='1cc49bcf1e2ccd593c379adb17c9f85a36d619088296504de95b1d06215aebbf'
+#
+# To move the pin, check three things agree before changing this line: the digest GitHub records
+# for the asset (`gh api repos/AppImage/type2-runtime/releases/tags/continuous`), the digest of what
+# was downloaded, and that the commit the release was built from is on upstream's main. This value
+# is the 2026-10-19 build of fedfad51, "Make dependency builds independent of the temporary
+# directory path", built by upstream's own CI the day it landed.
+RUNTIME_SHA256='617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46'
 CACHE="${APPIMAGE_RUNTIME_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/encore-appimage-runtime}"
 
 target="${1:?usage: $0 <path-to.AppImage>}"
