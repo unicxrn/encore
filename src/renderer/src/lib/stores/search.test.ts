@@ -1673,4 +1673,47 @@ describe('a result set the store was handed', () => {
     expect(get(search.results).map((c) => c.chartId)).toEqual([1, 2, 3, 4, 5])
     expect(get(search.presented)).toBe('five charts')
   })
+
+  /**
+   * The same door a search body goes through, and for the same reason.
+   *
+   * These rows reach the store without ever having been a response body, so nothing upstream
+   * has looked at them: `usableChart` in the surprise picker happens to require `chart.md5` and
+   * `chart.notesData.noteCounts`, which no malformed object survives, but that filter decides
+   * what is worth offering rather than what this store may hold. `groups` reads a field off
+   * every row inside a store notification, and svelte/store's notification queue is
+   * module-global, so an exception escaping one leaves it non-empty and every `set` in the
+   * renderer afterwards notifies nobody: the app keeps running and stops redrawing. The canary
+   * at the end of each case is the whole point.
+   */
+  const badSets: [string, unknown][] = [
+    ['a row that is null', [null]],
+    ['a row that is a string', ['Everlong']],
+    ['something that is not a list', { 0: makeChart(1, 1) }]
+  ]
+  for (const [what, rows] of badSets) {
+    it(`refuses ${what}, leaving both the rows and the note alone`, () => {
+      const search = createSearch({ fetchFn: vi.fn(), debounceMs: 5 })
+      search.present('five charts', five)
+      // Explore holds this for as long as it is mounted, which is what makes the grouping run
+      // inside the notification rather than on the next read.
+      const stop = search.groups.subscribe(() => {})
+
+      expect(() => search.present('a surprise', rows as ChartData[])).toThrow('invalid response')
+
+      // Refused at the door: the note over the old rows still describes them.
+      expect(get(search.results).map((c) => c.chartId)).toEqual([1, 2, 3, 4, 5])
+      expect(get(search.found)).toBe(5)
+      expect(get(search.presented)).toBe('five charts')
+      stop()
+
+      // One throw inside a notification stops every store in the renderer, this one included.
+      const canary = writable(0)
+      let heard = 0
+      const stopCanary = canary.subscribe((v) => (heard = v))
+      canary.set(7)
+      stopCanary()
+      expect(heard).toBe(7)
+    })
+  }
 })

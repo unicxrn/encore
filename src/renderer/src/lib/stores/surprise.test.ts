@@ -99,6 +99,37 @@ function roll(
   return { store: createSurprise({ list, random, retryDelayMs: 0 }), list }
 }
 
+/**
+ * A list that refuses the rows it is handed.
+ *
+ * `present` checks its rows at the door now (`acceptRows` in search.ts), and nothing malformed
+ * can reach it today because `usableChart` above requires `md5` and `notesData.noteCounts`. That
+ * filter decides what is worth offering rather than what the store may hold, so this pins the
+ * other half: a refusal has to reach the user as a sentence over the list, not as a throw out of
+ * a `void`-ed roll.
+ */
+describe('Surprise me: a list that refuses the rows', () => {
+  it('says what happened over the list instead of throwing out of the roll', async () => {
+    searchCharts.mockResolvedValue(page(100))
+    const real = createSearch({ fetchFn: vi.fn() })
+    const list: SearchStore = {
+      ...real,
+      present: (note, charts) => {
+        if (charts !== null) throw new Error('Search failed: invalid response')
+        real.present(note, charts)
+      }
+    }
+    const { store } = roll(fixed([0.5, 0.1, 0.2, 0.3, 0.4, 0.6]), list)
+
+    await expect(store.roll()).resolves.toBeUndefined()
+
+    expect(get(real.presented)).toContain('could not draw a surprise')
+    expect(get(real.presented)).toContain('invalid response')
+    // The rows stay: a draw that could not be shown is no reason to empty the list.
+    expect(get(real.results)).toEqual([])
+  })
+})
+
 describe('Surprise me: the happy path', () => {
   it('draws five unowned charts in one request and says where they came from', async () => {
     searchCharts.mockResolvedValue(page(100))

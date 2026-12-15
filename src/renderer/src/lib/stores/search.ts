@@ -204,6 +204,10 @@ export interface SearchStore {
    *
    * With rows, this takes the list over. Anything in flight or waiting out the debounce is
    * cancelled first, or it would answer a moment later and replace them.
+   *
+   * Throws on rows that are not charts, without touching the note or the list; see `acceptRows`.
+   * The caller already has somewhere to put that sentence, because a surprise that could not be
+   * drawn is a note of its own.
    */
   present: (note: string, charts: ChartData[] | null) => void
   /**
@@ -294,6 +298,36 @@ interface PendingRun {
   dropsAdvanced: boolean
 }
 
+/**
+ * Rows, or a throw. The one door into `results`, and both ways in go through it.
+ *
+ * What `results` holds is handed straight to `groups`, which reads a field off every row, and
+ * Explore holds that subscription for as long as it is mounted. A throw there is not one failed
+ * search: it happens inside a store notification, and svelte/store's notification queue is
+ * module-global, so an exception escaping one leaves that queue non-empty. Every `set` in the
+ * renderer afterwards updates its value and tells nobody, so the app keeps running, stops
+ * redrawing, and reports nothing while `get` goes on answering correctly. Measured in a real
+ * engine against a different subscriber that threw, Explore was where it showed first, because
+ * its rows land a moment after the view mounts: the grid stayed on the empty array it read on
+ * the way in while the store held a full page.
+ *
+ * So rows that are not charts are a failed search, which is a state Explore already draws a card
+ * and a Retry button for. Checked here rather than in `groupBySong`, which is also called on rows
+ * this store has already accepted.
+ *
+ * `run` is one caller and `present` is the other. `present`'s rows come from the surprise picker
+ * rather than from a response body, and today nothing malformed reaches it because `usableChart`
+ * requires `chart.md5` and `chart.notesData.noteCounts`, which no malformed object survives. That
+ * filter was written to decide whether a chart is worth offering, not to keep this store safe,
+ * and one refactor of it reopens the door. One check rather than two, so a loosened filter cannot
+ * leave the second one behind.
+ */
+function acceptRows(rows: unknown): ChartData[] {
+  if (!Array.isArray(rows) || rows.some((chart) => typeof chart !== 'object' || chart === null))
+    throw new Error('Search failed: invalid response')
+  return rows as ChartData[]
+}
+
 export function createSearch(config: SearchConfig = {}): SearchStore {
   const { fetchFn = fetch, debounceMs = 300, retryDelayMs } = config
   const results = writable<ChartData[]>([])
@@ -363,22 +397,9 @@ export function createSearch(config: SearchConfig = {}): SearchStore {
           retryDelayMs
         }
       )
-      // Nothing between `response.json()` and here checks that a 200 carried a page of charts,
-      // and what `results` holds is handed straight to `groups`, which reads a field off every
-      // row. A throw there is not one failed search. It happens inside a store notification, and
-      // svelte/store's notification queue is module-global, so an exception escaping one leaves
-      // that queue non-empty: every `set` in the renderer afterwards updates its value and tells
-      // nobody, so the app keeps running, stops redrawing, and reports nothing. Measured in a
-      // real engine against a different subscriber that threw, Explore was where it showed
-      // first, because its rows land a moment after the view mounts: the grid stayed on the
-      // empty array it read on the way in while the store held a full page.
-      //
-      // So a body that is not rows is a failed search, which is a state Explore already draws a
-      // card and a Retry button for. Checked here rather than in `groupBySong`, which is also
-      // called on rows this store has already accepted.
-      const rows = response.data
-      if (!Array.isArray(rows) || rows.some((chart) => typeof chart !== 'object' || chart === null))
-        throw new Error('Search failed: invalid response')
+      // Nothing between `response.json()` and here checks that a 200 carried a page of charts.
+      // See `acceptRows` for why that is checked at the door rather than in `groupBySong`.
+      const rows = acceptRows(response.data)
       results.update((prev) => (append ? [...prev, ...rows] : rows))
       // An empty page is the end of the data whatever `found` says, and it is the one thing that
       // stops an appending list asking for the next page forever.
@@ -677,13 +698,16 @@ export function createSearch(config: SearchConfig = {}): SearchStore {
    * found the question unasked would run it and replace these rows.
    */
   function present(note: string, charts: ChartData[] | null): void {
+    // Before the note, not after it: a refusal must leave the store exactly as it found it, and
+    // the caller's own catch is what puts a sentence on screen in place of this one.
+    const rows = charts === null ? null : acceptRows(charts)
     presented.set(note)
-    if (charts === null) return
+    if (rows === null) return
     cancelPending()
     controller?.abort()
     controller = null
-    results.set(charts)
-    found.set(charts.length)
+    results.set(rows)
+    found.set(rows.length)
     expanded.set(new Set())
     selected.set(new Set())
     scrollTop = 0
