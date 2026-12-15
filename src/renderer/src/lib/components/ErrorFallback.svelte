@@ -25,14 +25,21 @@
     error: unknown
     /** Where it happened, e.g. "Tools view". Rides along in the copied report. */
     where: string
-    /** 'view' keeps the sidebar; 'app' means the shell itself failed. Picks the wording. */
-    scope: 'view' | 'app'
+    /**
+     * Which failure this is, which picks the wording and whether the screen fills the window.
+     *
+     * 'view' keeps the sidebar. 'app' means the shell itself failed while drawing. 'settings' is
+     * neither: nothing crashed, the launch simply could not find out where the user's library
+     * is, and every view is built on that, so it gets the whole window and a sentence of its own
+     * rather than being told it crashed.
+     */
+    scope: 'view' | 'app' | 'settings'
     onRetry: () => void
     /**
-     * The escape hatch. Home for a broken view, a window reload for a broken shell. The caller
-     * decides, because `location.reload()` is the one line here that cannot be exercised under
-     * jsdom and it does not belong in the component that everything else about this screen is
-     * tested through.
+     * The escape hatch. Home for a broken view, a window reload for the two that fill the window.
+     * The caller decides, because `location.reload()` is the one line here that cannot be
+     * exercised under jsdom and it does not belong in the component that everything else about
+     * this screen is tested through.
      */
     onLeave: () => void
   } = $props()
@@ -54,14 +61,25 @@
   }
 </script>
 
-<div class="fallback" class:app={scope === 'app'}>
+<div class="fallback" class:app={scope !== 'view'}>
   <div class="card">
-    <p class="eyebrow mono">CRASH</p>
+    <p class="eyebrow mono">{scope === 'settings' ? 'SETTINGS' : 'CRASH'}</p>
     <h2 class="title">
-      {scope === 'app' ? 'Encore crashed' : 'This screen crashed'}
+      {#if scope === 'settings'}
+        Encore could not read your settings
+      {:else if scope === 'app'}
+        Encore crashed
+      {:else}
+        This screen crashed
+      {/if}
     </h2>
     <p class="lede">
-      {#if scope === 'app'}
+      {#if scope === 'settings'}
+        Encore does not know where your library is, so it has not opened or scanned anything, and
+        nothing on your disk has been changed. Try again, or reload Encore. Your settings file is
+        not at fault: Encore starts from its defaults whenever it cannot read one, so this is worth
+        reporting with Copy details.
+      {:else if scope === 'app'}
         The window could not finish drawing. Reload to start it over. Your library and settings are
         untouched, since nothing here writes to disk.
       {:else}
@@ -78,7 +96,7 @@
     <div class="actions">
       <button class="btn-primary" onclick={onRetry}>Try again</button>
       <button class="hairline" onclick={onLeave}>
-        {scope === 'app' ? 'Reload Encore' : 'Go to Home'}
+        {scope === 'view' ? 'Go to Home' : 'Reload Encore'}
       </button>
       <button class="hairline" onclick={() => void copy()}>Copy details</button>
       {#if copied === true}
@@ -100,8 +118,8 @@
     justify-content: center;
     padding: 40px 20px;
   }
-  /* The shell-level fallback replaces the whole window, so it centres in the viewport rather
-     than in a content pane that no longer exists. */
+  /* The two window-wide fallbacks have no content pane to sit in, so they centre in the
+     viewport instead. */
   .fallback.app {
     align-items: center;
     height: 100vh;

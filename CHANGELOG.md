@@ -10,6 +10,31 @@ describes the build that is running, and `scripts/release-notes.mjs` reads a ver
 write that release's notes on GitHub. See the contributing section of the README for how to cut a
 release.
 
+## [Unreleased]
+
+### Fixed
+
+- Surprise me handed its five charts to the Explore list without looking at them, and anything in
+  that set that was not a chart would have stopped the whole window repainting. The reading that
+  turns rows into results runs where Svelte tells its stores about a new value, and an error there
+  leaves every store in Encore taking new values and telling nobody: the window keeps answering,
+  stops redrawing, and nothing on screen says why. Nothing malformed could actually reach it, but
+  only because the filter that decides which charts are worth offering happens to need two fields
+  such a thing does not have, which is an accident and not a guard. Handed-over rows now go
+  through the same check a search answer does, and a set that fails it leaves the list and its
+  note exactly as they were.
+
+### Changed
+
+- Settings that cannot be read now get a screen of their own, saying so and offering to try again
+  or to reload. Before, Encore carried on with its defaults, which look exactly like a first run:
+  somebody with a library configured for months was shown the welcome and invited to point a scan
+  at a folder. An answer that was not settings at all came out as a crash report instead, over a
+  window where nothing could redraw any more. Encore does not know where the library is in either
+  case, and nothing it could draw on top of that guess is worth more than being told. Nothing is
+  scanned and nothing on disk is changed while that screen is up, and the reason is on it,
+  selectable and copyable, for reporting.
+
 ## [0.4.0] - 2026-09-18
 
 ### Added
