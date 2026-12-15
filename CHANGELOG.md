@@ -23,6 +23,10 @@ release.
   such a thing does not have, which is an accident and not a guard. Handed-over rows now go
   through the same check a search answer does, and a set that fails it leaves the list and its
   note exactly as they were.
+- Encore builds from source again. One of the libraries it reads charts with pulls a dependency
+  from a GitHub repository that has since been taken down, so a fresh install of Encore failed
+  before it started. That dependency and the one under it are taken from the npm registry now, and
+  nothing Encore installs comes from a git address any more.
 
 ### Changed
 
