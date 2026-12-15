@@ -71,5 +71,9 @@
     "electron-winstaller@5.4.0": true,
     "esbuild@0.25.12": true,
     "esbuild@0.28.2": true
+  },
+  "overrides": {
+    "stream-audio-fingerprint": "1.0.3",
+    "dsp.js": "1.0.1"
   }
 }
