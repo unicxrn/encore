@@ -50,10 +50,13 @@ describe('WhatsNew', () => {
 
   it('renders a release section as a heading over a list', () => {
     mount()
-    const added = releasedOnly(CHANGELOG)[0].sections.find((s) => s.title === 'Added')
-    expect(added).toBeTruthy()
-    expect(screen.getAllByRole('heading', { name: 'Added' }).length).toBeGreaterThan(0)
-    expect(screen.getAllByRole('listitem').length).toBeGreaterThanOrEqual(added?.items.length ?? 0)
+    // The newest release's first section, whatever it is called. This used to look for Added by
+    // name, and the first patch release with nothing added in it failed the suite on the day it
+    // was cut.
+    const section = releasedOnly(CHANGELOG)[0].sections[0]
+    expect(section).toBeTruthy()
+    expect(screen.getAllByRole('heading', { name: section.title }).length).toBeGreaterThan(0)
+    expect(screen.getAllByRole('listitem').length).toBeGreaterThanOrEqual(section.items.length)
   })
 
   it('draws a backticked run as code rather than printing the backticks', () => {
