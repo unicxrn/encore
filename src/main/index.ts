@@ -26,6 +26,8 @@ import { readChartMetadata, writeChartMetadata } from './metadata/edit'
 import { detectChartLibraries } from './catalog/detect-library'
 import { openCatalog, type CatalogDb } from './catalog/db'
 import { findDuplicates } from './catalog/duplicates'
+import { libraryComposition } from './catalog/composition'
+import { libraryStorage } from './catalog/storage'
 import { withCopySizes } from './catalog/chart-size'
 import { removeChart } from './catalog/remove-chart'
 import { listFavourites, setFavourite } from './catalog/favourites'
@@ -630,6 +632,8 @@ function wireIpc(): {
     // Sizes are added on top of the query rather than inside it, and only for the tier that
     // offers a removal: the report itself never touches the filesystem. See chart-size.ts.
     duplicateCharts: () => withCopySizes(findDuplicates(db)),
+    libraryComposition: (req) => libraryComposition(db, req.top),
+    libraryStorage: () => libraryStorage(db),
     // The library containment check is the same one the writers make, for a call that writes
     // nothing: the path arrives from the renderer, and `shell.showItemInFolder` hands it
     // straight to the desktop. `showItemInFolder` selects the chart inside its parent folder,

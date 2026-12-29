@@ -51,6 +51,20 @@ const SETLISTS = [
   }
 ]
 
+const COMPOSITION = {
+  chartCount: 0,
+  charterCount: 0,
+  totalLengthMs: 0,
+  chartsWithLength: 0,
+  genres: { top: [], otherValues: 0, otherCharts: 0, unknownCharts: 0 },
+  charters: { top: [], otherValues: 0, otherCharts: 0, unknownCharts: 0 },
+  decades: { known: [], unknownCharts: 0 },
+  lengths: { buckets: [], unknownCharts: 0 },
+  intensity: []
+}
+
+const STORAGE = { chartCount: 3, measuredCharts: 3, totalBytes: 4096, videoBytes: 1024 }
+
 const deps = (): IpcDeps => ({
   getSettings: vi.fn().mockReturnValue({ downloadFormat: 'sng' }),
   setSettings: vi.fn(),
@@ -74,6 +88,8 @@ const deps = (): IpcDeps => ({
     totalCharts: 0,
     unidentifiedCharts: 0
   }),
+  libraryComposition: vi.fn().mockReturnValue(COMPOSITION),
+  libraryStorage: vi.fn().mockResolvedValue(STORAGE),
   revealChart: vi.fn(),
   removeChart: vi.fn().mockResolvedValue({ path: '/library/Rush - YYZ', outcome: 'trashed' }),
   checkUpdates: vi.fn().mockResolvedValue({ verdicts: [], failed: 0, requests: 0 }),
@@ -326,6 +342,60 @@ describe('registerIpc', () => {
       unidentifiedCharts: 0
     })
     expect(d.duplicateCharts).toHaveBeenCalledTimes(1)
+  })
+
+  it('routes catalog:composition to deps, naming five when the caller does not say', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    expect(await ipc.invoke(IPC.catalogComposition)).toEqual(COMPOSITION)
+    expect(d.libraryComposition).toHaveBeenLastCalledWith({ top: 5 })
+    await ipc.invoke(IPC.catalogComposition, {})
+    expect(d.libraryComposition).toHaveBeenLastCalledWith({ top: 5 })
+    await ipc.invoke(IPC.catalogComposition, { top: 12 })
+    expect(d.libraryComposition).toHaveBeenLastCalledWith({ top: 12 })
+  })
+
+  it('refuses a composition asked for with a top that names nothing or names everything', async () => {
+    // Refused, not clamped: the buckets a screen draws are counted from this number, so a caller
+    // that sent 0 or 5000 has a bug and should hear about it.
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    for (const top of [0, -1, 101, 2.5, '5', null]) {
+      await expect(ipc.invoke(IPC.catalogComposition, { top })).rejects.toThrow()
+    }
+    expect(d.libraryComposition).not.toHaveBeenCalled()
+  })
+
+  it('routes catalog:storage to deps', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    expect(await ipc.invoke(IPC.catalogStorage)).toEqual(STORAGE)
+    expect(d.libraryStorage).toHaveBeenCalledTimes(1)
+  })
+
+  it('accepts the added sort and the added window on catalog:query and catalog:count', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.catalogQuery, { sort: 'added', direction: 'desc', addedWithinDays: 7 })
+    expect(d.queryCharts).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sort: 'added', direction: 'desc', addedWithinDays: 7 })
+    )
+    await ipc.invoke(IPC.catalogCount, { addedWithinDays: 30 })
+    expect(d.countCharts).toHaveBeenLastCalledWith(expect.objectContaining({ addedWithinDays: 30 }))
+  })
+
+  it('refuses an added window that is not a whole number of days in range', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    for (const addedWithinDays of [0, -3, 1.5, 3651, '7']) {
+      await expect(ipc.invoke(IPC.catalogCount, { addedWithinDays })).rejects.toThrow()
+    }
+    expect(d.countCharts).not.toHaveBeenCalled()
   })
 
   it('refuses to reveal a chart named by nothing at all', async () => {

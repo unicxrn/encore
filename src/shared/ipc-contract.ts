@@ -20,6 +20,17 @@ export const IPC = {
   // including what each copy holds around the notes, which is what a user needs before removing
   // one of two charts the checksum calls identical.
   catalogDuplicates: 'catalog:duplicates',
+  // What the library is made of: how many charts and charters, how much music, and the counts
+  // by genre, charter, decade, length and intensity. One statement over the catalog, so like the
+  // duplicate report there is nothing to start and nothing to cancel. Takes how many genres and
+  // charters to name before the rest are summed; shared/library-stats.ts is the exact shape.
+  catalogComposition: 'catalog:composition',
+  // How much disk the library takes and how much of that is video. Summed from sizes stored on
+  // the rows, never from a walk of the library, with one exception: a row that has never been
+  // measured is measured before this answers, which is what the first ask after upgrading from
+  // a build without the columns pays for. It resolves with the complete figure, so a caller
+  // draws a waiting state for that one ask instead of a number that grows.
+  catalogStorage: 'catalog:storage',
   // The charts the user hearted, and the one write that changes that. Keyed by what the chart is
   // rather than by a path (see shared/favourites.ts), which is what lets one favourite cover a
   // chart on Chorus and the same chart once it has been downloaded. Both answer with the whole
