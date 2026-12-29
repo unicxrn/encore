@@ -87,6 +87,23 @@ describe('readSngEntriesForScan', () => {
     expect(byName(entries, 'video.webm').data).toEqual(new Uint8Array(0))
   })
 
+  it('lists every archived file with the length its header declares', async () => {
+    // The lengths `entries` cannot carry: an unparsed file comes back empty by design, and the
+    // scanner needs to know how big the video is without having read it.
+    const { layout, bytesRead } = await readSngEntriesForScan(writeSng())
+    expect(layout).toEqual(
+      ENTRIES.map((entry) => ({ fileName: entry.fileName, byteLength: entry.data.length }))
+    )
+    // And knowing them cost nothing: the archive holds 4 MiB of media that was never read.
+    expect(bytesRead).toBeLessThan(100 * 1024)
+  })
+
+  it('lists the archive, not the generated song.ini that leads the entries', async () => {
+    const { layout, entries } = await readSngEntriesForScan(writeSng())
+    expect(entries[0].fileName).toBe('song.ini')
+    expect(layout.map((file) => file.fileName)).not.toContain('song.ini')
+  })
+
   it('reads a small fraction of the archive', async () => {
     const path = writeSng()
     const archiveBytes = statSync(path).size

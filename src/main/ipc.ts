@@ -22,6 +22,12 @@ import type {
   ChartMetadataWriteRequest
 } from './metadata/edit'
 import type { DuplicateReport } from '../shared/duplicates'
+import {
+  COMPOSITION_TOP_DEFAULT,
+  COMPOSITION_TOP_MAX,
+  type LibraryComposition,
+  type LibraryStorage
+} from '../shared/library-stats'
 import type { AlbumArtResult } from './assets/art'
 import type { LyricsSearchResult } from './assets/lyrics'
 import type { LyricLinesResult } from './catalog/lyric-lines'
@@ -108,6 +114,25 @@ export interface IpcDeps {
    * many groups there are without a second call that asks the same question again.
    */
   duplicateCharts: () => DuplicateReport
+  /**
+   * What the library is made of, counted in SQL (see catalog/composition.ts and, for the shape,
+   * shared/library-stats.ts). Synchronous for the reason `duplicateCharts` is: one statement
+   * over the catalog, no file opened.
+   *
+   * `top` is how many genres and how many charters are named before the rest are summed. It is
+   * the only thing a caller chooses; every other list has its buckets fixed in shared, so a
+   * screen and the SQL cannot disagree about where a bar's edge is.
+   */
+  libraryComposition: (req: CompositionRequest) => LibraryComposition
+  /**
+   * How big the library is and how much of it is video.
+   *
+   * A promise, unlike the read above, because of one case: rows that have never been measured
+   * are measured from disk before this answers (catalog/storage.ts). With none to measure it is
+   * one `SUM` and resolves at once. It does not reject for a chart it could not read; the answer
+   * says how many charts the totals cover.
+   */
+  libraryStorage: () => Promise<LibraryStorage>
   /**
    * Show one chart in the system file manager. The only thing the duplicates report offers to
    * DO about a duplicate, and it is deliberately the smallest such thing: it opens a window,
@@ -358,6 +383,15 @@ export interface IpcDeps {
   scoreFolderReport: (req: ScoreFolderRequest) => ScoreFolderReport
 }
 
+/**
+ * How many genres and charters to name. An absent payload, or one without `top`, is the
+ * ordinary call and gets the default; a `top` outside the range is a bug on the calling side
+ * and is refused, not clamped, so the caller finds out.
+ */
+const CompositionRequestSchema = z.object({
+  top: z.number().int().min(1).max(COMPOSITION_TOP_MAX).default(COMPOSITION_TOP_DEFAULT)
+})
+export type CompositionRequest = z.infer<typeof CompositionRequestSchema>
 const WindowActionSchema = z.enum(['minimize', 'maximize', 'close'])
 // Cap matches the renderer's realistic batch size (pages of 25); anything
 // bigger is a bug or abuse, so reject at the boundary.
@@ -581,6 +615,11 @@ export function registerIpc(ipcMain: IpcMain, deps: IpcDeps): void {
   // No payload: the report describes the whole catalog. There is nothing here for the renderer
   // to name and so nothing to validate.
   ipcMain.handle(IPC.catalogDuplicates, () => deps.duplicateCharts())
+  ipcMain.handle(IPC.catalogComposition, (_e, raw) =>
+    deps.libraryComposition(CompositionRequestSchema.parse(raw ?? {}))
+  )
+  // No payload: the figure is about the whole library.
+  ipcMain.handle(IPC.catalogStorage, () => deps.libraryStorage())
   // The path goes to the desktop shell, so it is checked for containment in main before it gets
   // there (see `revealChart` in index.ts). The non-empty check catches a caller sending nothing
   // at all, which would otherwise mean "open the file manager on ''".

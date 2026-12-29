@@ -12,6 +12,7 @@ import type { ChartRemoval } from '../shared/chart-removal'
 import type { Favourite } from '../shared/favourites'
 import type { Setlist } from '../shared/setlists'
 import type { DuplicateReport } from '../shared/duplicates'
+import type { LibraryComposition, LibraryStorage } from '../shared/library-stats'
 import type { AlbumArtResult } from '../main/assets/art'
 import type { LibraryCandidate } from '../main/catalog/detect-library'
 import type { ChartIssueRow } from '../main/catalog/issues'
@@ -146,6 +147,16 @@ const api = {
   // catalog, so it answers in a few tens of milliseconds on a library of any size and needs no
   // scan first; charts the scanner has not reached are simply not in it.
   catalogDuplicates: (): Promise<DuplicateReport> => ipcRenderer.invoke(IPC.catalogDuplicates),
+  // What the library is made of: totals, and counts by genre, charter, decade, length and
+  // intensity, all computed in SQL in one statement. `top` is how many genres and charters are
+  // named before the rest are summed, and defaults to five. Ask on mount and after a scan,
+  // never per keystroke: it reads every row.
+  catalogComposition: (request: { top?: number } = {}): Promise<LibraryComposition> =>
+    ipcRenderer.invoke(IPC.catalogComposition, request),
+  // How big the library is and how much of it is video. Usually one SUM over stored sizes. The
+  // first ask after upgrading measures every chart that has never been measured before it
+  // resolves, which takes seconds on a large library, so draw a waiting state and not a zero.
+  catalogStorage: (): Promise<LibraryStorage> => ipcRenderer.invoke(IPC.catalogStorage),
   downloadAdd: (r: DownloadRequest): Promise<void> => ipcRenderer.invoke(IPC.downloadAdd, r),
   downloadCancel: (md5: string): Promise<void> => ipcRenderer.invoke(IPC.downloadCancel, md5),
   downloadRetry: (md5: string): Promise<void> => ipcRenderer.invoke(IPC.downloadRetry, md5),

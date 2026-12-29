@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { CatalogFilter, ChartRecord, ChartRecordSchema } from '../../shared/schemas'
 import { openCatalog, CatalogDb } from './db'
 import {
@@ -948,5 +948,287 @@ describe('names written in Clone Hero markup', () => {
     upsertChart(db, meta('/lib/styled-artist', { name: 'Basket Case', artist: `<i>Green Day</i>` }))
     expect(chartFacets(db).artists).toContain('Green Day')
     expect(paths({ artist: 'Green Day' })).toEqual(['/lib/styled-artist'])
+  })
+})
+
+/**
+ * Sorting and filtering by when a chart was added.
+ *
+ * catalog/added.test.ts holds what the date IS. This is what a list can ask of it, and both
+ * halves are SQL for the reason every sort and filter here is: the list is paged.
+ */
+describe('the added date in a query', () => {
+  let db: CatalogDb
+  const DAY = 86_400_000
+  const NOW = Date.UTC(2026, 11, 29, 12)
+
+  const meta = (path: string, fields: Partial<ChartRecord> = {}): ChartRecord =>
+    ChartRecordSchema.parse({
+      path,
+      chartType: 'folder',
+      name: path.split('/').pop(),
+      folderHash: path,
+      modifiedTime: 1,
+      ...fields
+    })
+
+  /** Write a chart as the scan on that day would have, with nothing earlier on disk. */
+  const addOn = (path: string, daysAgo: number, fields: Partial<ChartRecord> = {}): void =>
+    upsertChart(db, meta(path, fields), { now: NOW - daysAgo * DAY, createdAt: () => null })
+
+  const undated = (path: string): void => {
+    addOn(path, 0)
+    db.prepare(`UPDATE charts SET addedAt = NULL WHERE path = ?`).run(path)
+  }
+
+  const paths = (filter: Partial<CatalogFilter>): string[] =>
+    queryCharts(db, { search: '', offset: 0, limit: 100, ...filter }, NOW).map((c) => c.path)
+
+  const count = (filter: Partial<CatalogFilter>): number =>
+    countCharts(db, { search: '', offset: 0, limit: 100, ...filter }, NOW)
+
+  /** The plan SQLite chose for the statement a call prepared, as one line. */
+  const planOf = (run: () => unknown): string => {
+    const prepare = vi.spyOn(db, 'prepare')
+    run()
+    const sql = String(prepare.mock.calls.at(-1)?.[0])
+    prepare.mockRestore()
+    const holes = (sql.match(/\?/g) ?? []).length
+    return (
+      db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...Array(holes).fill(0)) as { detail: string }[]
+    )
+      .map((row) => row.detail)
+      .join(' | ')
+  }
+
+  beforeEach(() => {
+    db = openCatalog(join(tmpDir('addedq'), 'catalog.db'))
+    addOn('/lib/old', 400)
+    addOn('/lib/month', 20)
+    addOn('/lib/week', 5)
+    addOn('/lib/today', 0)
+  })
+
+  it('carries the date on the row a query returns', () => {
+    expect(getChartByPath(db, '/lib/week')?.addedAt).toBe(NOW - 5 * DAY)
+  })
+
+  it('sorts newest first and oldest first', () => {
+    expect(paths({ sort: 'added', direction: 'desc' })).toEqual([
+      '/lib/today',
+      '/lib/week',
+      '/lib/month',
+      '/lib/old'
+    ])
+    expect(paths({ sort: 'added', direction: 'asc' })).toEqual([
+      '/lib/old',
+      '/lib/month',
+      '/lib/week',
+      '/lib/today'
+    ])
+  })
+
+  it('puts a chart with no date last, whichever direction is asked for', () => {
+    // Newest first has no `IS NULL` term in its ORDER BY (see orderClause), so this half is the
+    // one that would break if SQLite did not order NULL below every value.
+    undated('/lib/unknown')
+    expect(paths({ sort: 'added', direction: 'desc' }).at(-1)).toBe('/lib/unknown')
+    expect(paths({ sort: 'added', direction: 'asc' }).at(-1)).toBe('/lib/unknown')
+    expect(paths({ sort: 'added', direction: 'desc' })[0]).toBe('/lib/today')
+  })
+
+  it('orders across pages, with tied and undated rows neither lost nor repeated', () => {
+    // A pack extracted in one go: a dozen charts added in the same millisecond, which is the
+    // ordinary case for this sort and the one a missing tiebreaker shuffles.
+    for (let i = 0; i < 12; i++) addOn(`/lib/pack-${String(i).padStart(2, '0')}`, 2)
+    undated('/lib/unknown-1')
+    undated('/lib/unknown-2')
+    for (const direction of ['asc', 'desc'] as const) {
+      const whole = paths({ sort: 'added', direction })
+      const paged = [0, 5, 10, 15].flatMap((offset) =>
+        paths({ sort: 'added', direction, offset, limit: 5 })
+      )
+      expect(paged).toEqual(whole)
+      expect(new Set(paged).size).toBe(18)
+      // The tied dozen come out by name whichever way the dates run. Paging the same order
+      // twice proves little on its own, since SQLite tends to repeat itself; an order it would
+      // not have chosen unasked is what shows the tiebreak is in the statement. Left to the
+      // index, newest first hands these back in reverse.
+      expect(whole.filter((path) => path.includes('pack-'))).toEqual(
+        Array.from({ length: 12 }, (_, i) => `/lib/pack-${String(i).padStart(2, '0')}`)
+      )
+    }
+  })
+
+  it('sorts search results by it too, overriding relevance', () => {
+    addOn('/lib/week-live', 1, { name: 'week live' })
+    expect(paths({ search: 'week', sort: 'added', direction: 'desc' })).toEqual([
+      '/lib/week-live',
+      '/lib/week'
+    ])
+  })
+
+  /**
+   * The plan, pinned. Newest first is the list Home and the Library open on, and it is the
+   * sorter's worst case: a catalog's rows sit roughly in the order they were added, so every row
+   * read displaces something already in the top hundred. orderClause carries the measurement.
+   * Nothing but this test would notice the index going unused, because the rows come back the
+   * same either way.
+   */
+  it('reads newest first off the index, without sorting the library', () => {
+    const plan = planOf(() => paths({ sort: 'added', direction: 'desc' }))
+    expect(plan).toContain('USING INDEX charts_added')
+    expect(plan).not.toContain('USE TEMP B-TREE FOR ORDER BY')
+  })
+
+  describe('added in the last N days', () => {
+    it('keeps the charts inside the window and drops the ones outside', () => {
+      expect(paths({ addedWithinDays: 7 }).sort()).toEqual(['/lib/today', '/lib/week'])
+      expect(paths({ addedWithinDays: 30 }).sort()).toEqual([
+        '/lib/month',
+        '/lib/today',
+        '/lib/week'
+      ])
+      expect(paths({ addedWithinDays: 1 })).toEqual(['/lib/today'])
+    })
+
+    it('counts a day as 24 hours back from the moment of the query, edge included', () => {
+      upsertChart(db, meta('/lib/edge'), { now: NOW - 7 * DAY, createdAt: () => null })
+      upsertChart(db, meta('/lib/past-edge'), { now: NOW - 7 * DAY - 1, createdAt: () => null })
+      expect(paths({ addedWithinDays: 7 })).toContain('/lib/edge')
+      expect(paths({ addedWithinDays: 7 })).not.toContain('/lib/past-edge')
+    })
+
+    it('leaves out a chart whose date was never worked out', () => {
+      // Not recent, whatever the window: nobody knows when it arrived.
+      undated('/lib/unknown')
+      expect(paths({ addedWithinDays: 3650 })).not.toContain('/lib/unknown')
+      expect(count({ addedWithinDays: 3650 })).toBe(4)
+    })
+
+    it('counts what it lists', () => {
+      expect(count({ addedWithinDays: 7 })).toBe(2)
+      expect(count({ addedWithinDays: 30 })).toBe(3)
+      expect(count({})).toBe(4)
+    })
+
+    it('composes with a search, in the list and in the count', () => {
+      // The count is the half that needs care: a search alone is counted off the FTS table, and
+      // this constraint reads a column that table does not have.
+      addOn('/lib/week-old', 300, { name: 'week old' })
+      expect(paths({ search: 'week', addedWithinDays: 7 })).toEqual(['/lib/week'])
+      expect(count({ search: 'week', addedWithinDays: 7 })).toBe(1)
+      expect(count({ search: 'week' })).toBe(2)
+    })
+
+    it('composes with the other filters and with the sort', () => {
+      addOn('/lib/rock-new', 2, { genre: 'Rock' })
+      addOn('/lib/rock-old', 200, { genre: 'Rock' })
+      expect(paths({ genre: 'Rock', addedWithinDays: 7 })).toEqual(['/lib/rock-new'])
+      expect(paths({ addedWithinDays: 7, sort: 'added', direction: 'desc' })).toEqual([
+        '/lib/today',
+        '/lib/rock-new',
+        '/lib/week'
+      ])
+    })
+
+    it('reads the clock when the caller hands it none', () => {
+      // The default every real caller takes. A chart written a moment ago is inside any window,
+      // and one dated a decade ago is outside a week.
+      upsertChart(db, meta('/lib/just-now'))
+      const recent = queryCharts(db, { search: '', offset: 0, limit: 100, addedWithinDays: 1 })
+      expect(recent.map((c) => c.path)).toContain('/lib/just-now')
+      expect(recent.map((c) => c.path)).not.toContain('/lib/old')
+    })
+
+    it('counts off the index', () => {
+      // What makes a "Recently added 18" badge free to redraw. Measured over a generated 20,000
+      // row catalog: 19 ms as a scan of the table, 0.1 ms as this.
+      expect(planOf(() => count({ addedWithinDays: 7 }))).toContain('COVERING INDEX charts_added')
+    })
+  })
+})
+
+/**
+ * Genre, compared as it reads.
+ *
+ * It compared the raw text until schema 11 and nothing was the worse for it, because nothing
+ * counted genres. `libraryComposition` does, on the readable form, so the filter and the picker
+ * have to make the same comparison or a bar reading "Rock, 3" opens a list of two.
+ */
+describe('a genre written in markup', () => {
+  let db: CatalogDb
+
+  const meta = (path: string, genre: string | null): ChartRecord =>
+    ChartRecordSchema.parse({ path, chartType: 'folder', genre, folderHash: path, modifiedTime: 1 })
+
+  const paths = (filter: Partial<CatalogFilter>): string[] =>
+    queryCharts(db, { search: '', offset: 0, limit: 100, ...filter })
+      .map((c) => c.path)
+      .sort()
+
+  beforeEach(() => {
+    db = openCatalog(join(tmpDir('genre'), 'catalog.db'))
+    upsertChart(db, meta('/lib/plain', 'Rock'))
+    upsertChart(db, meta('/lib/lower', 'rock'))
+    upsertChart(db, meta('/lib/tagged', '<color=#ff0000>Rock</color>'))
+    upsertChart(db, meta('/lib/metal', 'Metal'))
+    upsertChart(db, meta('/lib/none', null))
+  })
+
+  it('is found by the genre on screen', () => {
+    expect(paths({ genre: 'Rock' })).toEqual(['/lib/lower', '/lib/plain', '/lib/tagged'])
+    expect(countCharts(db, { search: '', offset: 0, limit: 100, genre: 'rock' })).toBe(3)
+  })
+
+  it('is one option in the picker, not two', () => {
+    expect(chartFacets(db).genres.map((g) => g.toLowerCase())).toEqual(['metal', 'rock'])
+  })
+
+  it('keeps what the chart wrote on the row itself', () => {
+    expect(getChartByPath(db, '/lib/tagged')?.genre).toBe('<color=#ff0000>Rock</color>')
+    expect(
+      db.prepare(`SELECT genreStripped FROM charts WHERE path = ?`).get('/lib/tagged')
+    ).toEqual({ genreStripped: 'Rock' })
+    expect(db.prepare(`SELECT genreStripped FROM charts WHERE path = ?`).get('/lib/none')).toEqual({
+      genreStripped: null
+    })
+  })
+})
+
+/**
+ * The two size columns, at the one place a row is written.
+ *
+ * catalog/storage.test.ts holds what is done with them. This is the rule that keeps them true:
+ * a row is rewritten because its content moved, so a rewrite never carries an old size forward.
+ */
+describe('a chart row and its size', () => {
+  const sizes = (db: CatalogDb, path: string): unknown =>
+    db.prepare(`SELECT sizeBytes, videoBytes FROM charts WHERE path = ?`).get(path)
+
+  it('is written unmeasured when the caller measured nothing', () => {
+    const db = openCatalog(join(tmpDir('rowsize'), 'catalog.db'))
+    upsertChart(db, record('/lib/a', 'A', 'B'))
+    expect(sizes(db, '/lib/a')).toEqual({ sizeBytes: null, videoBytes: null })
+  })
+
+  it('stores the measurement it is handed', () => {
+    const db = openCatalog(join(tmpDir('rowsize'), 'catalog.db'))
+    upsertChart(db, record('/lib/a', 'A', 'B'), { sizes: { sizeBytes: 4096, videoBytes: 1024 } })
+    expect(sizes(db, '/lib/a')).toEqual({ sizeBytes: 4096, videoBytes: 1024 })
+  })
+
+  it('forgets the old measurement when the row is rewritten without a new one', () => {
+    const db = openCatalog(join(tmpDir('rowsize'), 'catalog.db'))
+    upsertChart(db, record('/lib/a', 'A', 'B'), { sizes: { sizeBytes: 4096, videoBytes: 1024 } })
+    upsertChart(db, { ...record('/lib/a', 'A', 'B'), folderHash: 'changed' })
+    expect(sizes(db, '/lib/a')).toEqual({ sizeBytes: null, videoBytes: null })
+  })
+
+  it('does not put the sizes on the record a query returns', () => {
+    const db = openCatalog(join(tmpDir('rowsize'), 'catalog.db'))
+    upsertChart(db, record('/lib/a', 'A', 'B'), { sizes: { sizeBytes: 4096, videoBytes: 1024 } })
+    expect(getChartByPath(db, '/lib/a')).not.toHaveProperty('sizeBytes')
+    expect(getChartByPath(db, '/lib/a')).not.toHaveProperty('genreStripped')
   })
 })

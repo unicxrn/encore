@@ -2,6 +2,7 @@ import Database from 'better-sqlite3'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { stripRichText } from '../../shared/format'
+import { estimateAddedAt, pathCreatedAt } from './added'
 
 export type CatalogDb = Database.Database
 
@@ -45,8 +46,20 @@ export type CatalogDb = Database.Database
  * The thing that makes that safe is that the catalog is never asked for a rescan to repair those
  * columns: see BACKFILL_SQL, which runs on every open and is what closes the hole a downgrade would
  * otherwise leave. A change to stripRichText's rules is the one case that needs more: the stored
- * values go stale, and the fix is to null the four columns in a migration step so the backfill
- * recomputes them, not to bump this.
+ * values go stale, and the fix is to null the stripped columns in a migration step so the
+ * backfill recomputes them, not to bump this.
+ *
+ * NOT bumped for schema 11 either, which added four columns at once, and each of the four is
+ * its own case of the rule above:
+ *
+ * - `genreStripped` is the fifth stripped twin and is filled by the same backfill as the others.
+ * - `addedAt` is not something a chart's files say at all. It is a fact about the library, and
+ *   the migration works it out from the row and one stat of the chart's path; re-reading and
+ *   re-parsing every chart would produce the same number at many thousand times the cost.
+ * - `sizeBytes` and `videoBytes` ARE read from disk, and are still not a reason: they are
+ *   measured from a directory listing or an archive's file table and never from a parse, so
+ *   `catalog/storage.ts` fills in whichever rows lack them when the figure is first asked for,
+ *   and the scanner writes them for every chart it parses from then on.
  *
  * This is deliberately separate from SCHEMA_VERSION: table shape and parse output change
  * for different reasons and on different schedules.
@@ -82,13 +95,17 @@ export const SCAN_VERSION = 7
  *     the clearest of the four: an index is not a column, it holds nothing a chart's files say, and
  *     every value in it is derived by SQLite from columns the rows already carry. `CREATE INDEX`
  *     fills it completely the moment it runs, so there is nothing left for a rescan to do.
+ *
+ * 11: `addedAt` and the `chart_added` table it is copied from, `genreStripped`, `sizeBytes` and
+ *     `videoBytes`, and the `charts_added` index. No SCAN_VERSION bump; SCAN_VERSION's own
+ *     comment takes the four columns one at a time.
  */
-export const SCHEMA_VERSION = 10
+export const SCHEMA_VERSION = 11
 
 /**
  * The text columns stored twice: once as the chart says it, once as a reader sees it.
  *
- * Clone Hero renders TextMeshPro markup in these four, and charters use it: a charter whose
+ * Clone Hero renders TextMeshPro markup in the first four, and charters use it: a charter whose
  * song.ini name is one colour tag per letter reads as `WIlIMayI` on screen and as eight colour
  * tags in the file. Searching and sorting over the raw string therefore answers questions about text
  * nobody can see. The stripped column is what search and sort read; the raw column stays exactly
@@ -101,7 +118,13 @@ export const STRIPPED_COLUMN = {
   name: 'nameStripped',
   artist: 'artistStripped',
   album: 'albumStripped',
-  charter: 'charterStripped'
+  charter: 'charterStripped',
+  // The fifth, added at schema 11 and for a different reason from the four above: genre is not
+  // searched and not sorted, but it is COUNTED. A library's genres are drawn as a ranked list,
+  // and counting the raw text would make `<color=#f00>Rock</color>` a genre of its own with one
+  // chart in it. The search view and the FTS triggers name their four columns explicitly, so
+  // genre joining this map does not put it in the index.
+  genre: 'genreStripped'
 } as const
 
 export type StrippedSource = keyof typeof STRIPPED_COLUMN
@@ -160,6 +183,24 @@ const IDENTITY_INDEX_SQL = `CREATE INDEX IF NOT EXISTS charts_meta ON charts(
 			${identityColumn('artist')} COLLATE NOCASE,
 			${identityColumn('charter')} COLLATE NOCASE
 		)`
+
+/**
+ * The index behind "added in the last N days" and behind the backfill that dates undated rows.
+ *
+ * Three things read it, and it is worth its cost for each. Measured over a generated 20,000 row
+ * catalog whose `charts` table is 72 MB:
+ *
+ * - Counting the charts added in the last week, which is a badge the Library header and Home
+ *   both redraw: 0.1 ms through this, 16 to 23 ms as a scan of the table.
+ * - The first page of the library newest first: 2.3 ms through this, 65 to 80 ms through the
+ *   sorter. `orderClause` in queries.ts says why that sort is the sorter's worst case.
+ * - The backfill's `WHERE addedAt IS NULL`, which runs on every open: 0.02 ms through this,
+ *   17 to 21 ms as a scan.
+ *
+ * Against that: 0.3 MB on disk and 29 ms once in the migration that creates it. It added
+ * nothing measurable to writing a row.
+ */
+const ADDED_INDEX_SQL = `CREATE INDEX IF NOT EXISTS charts_added ON charts(addedAt)`
 
 /**
  * The view the FTS index is built from, and the only definition of what gets indexed.
@@ -249,11 +290,78 @@ const BACKFILL_SQL = `UPDATE charts SET
 		nameStripped = ${STRIP_FUNCTION}(name),
 		artistStripped = ${STRIP_FUNCTION}(artist),
 		albumStripped = ${STRIP_FUNCTION}(album),
-		charterStripped = ${STRIP_FUNCTION}(charter)
+		charterStripped = ${STRIP_FUNCTION}(charter),
+		genreStripped = ${STRIP_FUNCTION}(genre)
 	WHERE (nameStripped IS NULL AND name IS NOT NULL)
 		OR (artistStripped IS NULL AND artist IS NOT NULL)
 		OR (albumStripped IS NULL AND album IS NOT NULL)
-		OR (charterStripped IS NULL AND charter IS NOT NULL)`
+		OR (charterStripped IS NULL AND charter IS NOT NULL)
+		OR (genreStripped IS NULL AND genre IS NOT NULL)`
+
+/** The SQL name of the added-date estimate, registered per connection by `migrate`. */
+const ADDED_FUNCTION = 'encore_added_estimate'
+
+/**
+ * Date every row that has no added date, and only those, each from its own evidence.
+ *
+ * On every open and not once at the version bump, for the reason BACKFILL_SQL gives: a build
+ * that predates schema 11 can be installed over this one, and the rows it inserts know nothing
+ * about the column. The condition is an index seek on `charts_added`, so an open with nothing to
+ * do costs nothing measurable.
+ *
+ * The estimate is the one catalog/added.ts defines. It always answers, so no row is left to
+ * match again. It does not look at `chart_added`, and does not need to: the two statements
+ * below run straight after it and are where an entry that already exists gets its say.
+ *
+ * What the upgrade to schema 11 costs, measured over a generated 20,000 row catalog (a 72 MB
+ * table) whose 20,000 chart folders are real: 0.9 to 1.0 s, once, before the window opens.
+ * About 0.1 s of that is the 20,000 stats, on a warm disk. The rest is two rewrites of every
+ * row, this one and the stripped backfill filling `genreStripped`, at roughly half a second
+ * each with the search triggers live. It scales with the library: a tenth of the charts is a
+ * tenth of the time. A cold disk was not measured, and there the stats are the part that grows.
+ */
+const ADDED_BACKFILL_SQL = `UPDATE charts SET addedAt = ${ADDED_FUNCTION}(path, modifiedTime)
+	WHERE addedAt IS NULL`
+
+/**
+ * Enter every titled chart that has a date and no entry, under the earliest date among its copies.
+ *
+ * Run only after the backfill above changed something. On the upgrade to schema 11 that is the
+ * whole library, and it is what turns the dates the migration estimated into entries a later
+ * move can find. On an ordinary open nothing was filled and this is skipped: `upsertChart` is
+ * the only other writer of `charts.addedAt` and it enters as it writes.
+ *
+ * A chart with no title is left out. By its three names it is every untitled chart, and
+ * catalog/added.ts says why they do not share a date.
+ */
+const ADDED_ENTER_SQL = `INSERT OR IGNORE INTO chart_added (name, artist, charter, addedAt)
+	SELECT name, artist, charter, MIN(addedAt) FROM (
+		SELECT ${identityColumn('name')} AS name, ${identityColumn('artist')} AS artist,
+			${identityColumn('charter')} AS charter, addedAt
+		FROM charts WHERE addedAt IS NOT NULL
+	) WHERE name <> ''
+	GROUP BY name COLLATE NOCASE, artist COLLATE NOCASE, charter COLLATE NOCASE`
+
+/**
+ * Bring every titled row onto its entry's date.
+ *
+ * Two cases, and both are a row the backfill dated from its own evidence when the chart already
+ * had a better answer. Two copies of one chart are estimated separately and can disagree, and
+ * the entry took the earlier of the two. And a chart an older build moved to a new path while
+ * it was the one running arrives as a new row with no date, whose names still have the entry
+ * they were given before the move. Either way the entry is the chart's date, which is what makes
+ * "a chart has one added date, however many copies of it there are" true of a migrated catalog
+ * as well as of one written since.
+ *
+ * The comparison takes its case rule from the `chart_added` columns on the left, which are
+ * declared COLLATE NOCASE, exactly as `favouritesClause` in queries.ts does for a favourite.
+ */
+const ADDED_ALIGN_SQL = `UPDATE charts SET addedAt = entry.addedAt FROM chart_added AS entry
+	WHERE entry.name = ${identityColumn('name', 'charts.')}
+		AND entry.artist = ${identityColumn('artist', 'charts.')}
+		AND entry.charter = ${identityColumn('charter', 'charts.')}
+		AND ${identityColumn('name', 'charts.')} <> ''
+		AND charts.addedAt IS NOT entry.addedAt`
 
 /** The columns `charts` currently has: the lookup that makes the ALTER migrations re-runnable. */
 function existingColumns(db: CatalogDb): Set<string> {
@@ -307,7 +415,14 @@ const ADDED_COLUMNS: { name: string; ddl: string }[] = [
   { name: 'nameStripped', ddl: 'nameStripped TEXT' },
   { name: 'artistStripped', ddl: 'artistStripped TEXT' },
   { name: 'albumStripped', ddl: 'albumStripped TEXT' },
-  { name: 'charterStripped', ddl: 'charterStripped TEXT' }
+  { name: 'charterStripped', ddl: 'charterStripped TEXT' },
+  { name: 'genreStripped', ddl: 'genreStripped TEXT' },
+  // Milliseconds since the epoch. Null means "not worked out", which only a row written by a
+  // build that predates the column can be, and only until this build next opens the file.
+  { name: 'addedAt', ddl: 'addedAt INTEGER' },
+  // Null means "not measured", never "empty": see catalog/storage.ts, which measures on demand.
+  { name: 'sizeBytes', ddl: 'sizeBytes INTEGER' },
+  { name: 'videoBytes', ddl: 'videoBytes INTEGER' }
 ]
 
 /**
@@ -327,7 +442,19 @@ const ADDED_COLUMNS: { name: string; ddl: string }[] = [
  * is in. That is harmless while every migration here is additive and idempotent, but the first
  * version-gated migration would then silently skip on that database.
  */
-function migrate(db: CatalogDb): void {
+function migrate(db: CatalogDb, options: CatalogOptions): void {
+  const now = (options.now ?? Date.now)()
+  const createdAt = options.pathCreatedAt ?? pathCreatedAt
+  // The one step here that leaves the database file: it stats the chart's path. Registered as a
+  // function so the backfill stays one statement over the rows that need it, and so the rule is
+  // the one catalog/added.ts states and not a second copy of it in SQL.
+  db.function(ADDED_FUNCTION, (path: unknown, modifiedTime: unknown) =>
+    estimateAddedAt(
+      typeof modifiedTime === 'number' ? modifiedTime : null,
+      typeof path === 'string' ? createdAt(path, now) : null,
+      now
+    )
+  )
   // Registered on the connection rather than inlined as SQL because the rules live in one place:
   // a second, SQL-shaped stripper would drift from the one the screen uses, and the two
   // disagreeing means a name the user can see and cannot find.
@@ -346,6 +473,8 @@ function migrate(db: CatalogDb): void {
     // Here for the same reason, and more sharply: this one is over the four stripped columns, which
     // a database written before schema 6 does not have at all until the ALTERs above have run.
     db.exec(IDENTITY_INDEX_SQL)
+    // Here because the column is one of the ALTERs. See ADDED_INDEX_SQL for what it is worth.
+    db.exec(ADDED_INDEX_SQL)
     // A database opened by a build that predates the view has none: openCatalog's IF NOT EXISTS
     // created it a moment ago only if this is a fresh file.
     db.exec(SEARCH_VIEW_SQL)
@@ -364,12 +493,32 @@ function migrate(db: CatalogDb): void {
       db.exec(FTS_TRIGGERS_SQL)
       db.exec(`INSERT INTO charts_fts(charts_fts) VALUES('rebuild')`)
     }
+    // After the stripped backfill, because an entry is keyed on the readable names and a row
+    // whose stripped columns were still null a moment ago would otherwise be entered under its
+    // markup, where no later scan of the chart would find it. The other two statements run only
+    // when this one dated something: its row count is what says there is anything to enter.
+    if (db.prepare(ADDED_BACKFILL_SQL).run().changes > 0) {
+      db.exec(ADDED_ENTER_SQL)
+      db.exec(ADDED_ALIGN_SQL)
+    }
     const version = db.pragma('user_version', { simple: true }) as number
     if (version < SCHEMA_VERSION) db.pragma(`user_version = ${SCHEMA_VERSION}`)
   })()
 }
 
-export function openCatalog(filePath: string): CatalogDb {
+/** What `openCatalog` can be told. Everything here has a default that is the real thing. */
+export interface CatalogOptions {
+  /**
+   * When the filesystem says a chart's path was created, for dating rows that predate `addedAt`.
+   * Defaults to `pathCreatedAt` in catalog/added.ts. A parameter so a test can migrate a catalog
+   * whose paths are not on any disk and still say what the dates should come out as.
+   */
+  pathCreatedAt?: (path: string, now: number) => number | null
+  /** The clock the same estimate reads. Defaults to `Date.now`. */
+  now?: () => number
+}
+
+export function openCatalog(filePath: string, options: CatalogOptions = {}): CatalogDb {
   mkdirSync(dirname(filePath), { recursive: true })
   const db = new Database(filePath)
   db.pragma('journal_mode = WAL')
@@ -412,7 +561,11 @@ export function openCatalog(filePath: string): CatalogDb {
 			nameStripped TEXT,
 			artistStripped TEXT,
 			albumStripped TEXT,
-			charterStripped TEXT
+			charterStripped TEXT,
+			genreStripped TEXT,
+			addedAt INTEGER,
+			sizeBytes INTEGER,
+			videoBytes INTEGER
 		);
 		-- One row per play Clone Hero recorded, accumulated by watching its scorestats.json.
 		-- That file only ever holds the MOST RECENT play, so this table is the only history
@@ -552,10 +705,35 @@ export function openCatalog(filePath: string): CatalogDb {
 			PRIMARY KEY (setlistId, name, artist, charter)
 		);
 		CREATE INDEX IF NOT EXISTS setlist_entries_list ON setlist_entries(setlistId, position);
+		-- When each chart was added to the library, keyed by what the chart IS, the same way a
+		-- favourite and a setlist entry are and through the same functions. catalog/added.ts says
+		-- what "added" means and argues every case; this is where the answer is kept.
+		--
+		-- A table of its own because charts.addedAt cannot hold it alone. The scanner deletes a
+		-- row whenever its path stops existing, which is what a moved chart, a .sng replacing a
+		-- folder and a library drive that was unplugged for one scan all look like, and each of
+		-- those would otherwise come back dated today. NOT a foreign key to charts for that reason,
+		-- and nothing here is ever deleted by a scan or by removing a chart.
+		--
+		-- addedAt is milliseconds since the epoch, an INTEGER where favourites keeps an ISO string,
+		-- because this one is compared against a cutoff and sorted across the whole library in
+		-- SQL, and charts.addedAt is a copy of it.
+		--
+		-- WITHOUT ROWID, which favourites is not, because this table has a row for every chart
+		-- the library has ever held and is only ever reached through its key. Stored the ordinary
+		-- way it is the rows plus an index repeating all three names: 3.4 MB for 20,000 charts
+		-- against 1.7 MB this way, and one tree to walk per lookup where there would be two.
+		CREATE TABLE IF NOT EXISTS chart_added (
+			name TEXT NOT NULL COLLATE NOCASE,
+			artist TEXT NOT NULL COLLATE NOCASE,
+			charter TEXT NOT NULL COLLATE NOCASE,
+			addedAt INTEGER NOT NULL,
+			PRIMARY KEY (name, artist, charter)
+		) WITHOUT ROWID;
 		${SEARCH_VIEW_SQL}
 		${FTS_SQL}
 		${FTS_TRIGGERS_SQL}
 	`)
-  migrate(db)
+  migrate(db, options)
   return db
 }

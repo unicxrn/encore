@@ -7,6 +7,7 @@ import {
 } from '../../shared/schemas'
 import { stripRichText } from '../../shared/format'
 import { chartKey, namesAChart } from '../../shared/chart-key'
+import { DAY_MS, resolveAddedAt, type AddedContext } from './added'
 import {
   identityColumn,
   readableColumn,
@@ -72,7 +73,10 @@ const COLUMNS = [
   'proDrums',
   'chartHash',
   'tempoMapHash',
-  'cloneHeroChecksum'
+  'cloneHeroChecksum',
+  // Written, but never from the record: `upsertChart` replaces it with what catalog/added.ts
+  // works out. It is in this list so it is read back and so the check below still covers it.
+  'addedAt'
 ] as const satisfies readonly (keyof ChartRecord)[]
 
 /**
@@ -135,18 +139,48 @@ function parseJsonColumn(column: string, value: unknown): unknown {
 /**
  * The stripped twins, written here rather than carried on ChartRecord.
  *
- * They are an index over `name`, `artist`, `album` and `charter`, not a field of a chart, and
- * deriving them at the one write path is what guarantees they cannot disagree with the raw text
- * they came from. On ChartRecord they would instead be four more strings for the scanner to
- * remember to set, four more crossing IPC to a renderer that strips for display anyway, and a
- * row written by any other route could carry a stripped name that was never that chart's name.
+ * They are an index over `name`, `artist`, `album`, `charter` and `genre`, not a field of a
+ * chart, and deriving them at the one write path is what guarantees they cannot disagree with
+ * the raw text they came from. On ChartRecord they would instead be five more strings for the
+ * scanner to remember to set, five more crossing IPC to a renderer that strips for display
+ * anyway, and a row written by any other route could carry a stripped name that was never that
+ * chart's name.
  */
 const DERIVED_COLUMNS = [
   STRIPPED_COLUMN.name,
   STRIPPED_COLUMN.artist,
   STRIPPED_COLUMN.album,
-  STRIPPED_COLUMN.charter
+  STRIPPED_COLUMN.charter,
+  STRIPPED_COLUMN.genre
 ] as const
+
+/**
+ * What a chart weighs on disk, written beside the row and not carried on ChartRecord.
+ *
+ * Off the record for the reason the stripped twins are: nothing that draws one chart reads
+ * these, they exist to be summed across the library (catalog/storage.ts), and two more numbers
+ * on every row crossing IPC would be paid by every list for a figure one tile shows.
+ *
+ * They are written by EVERY upsert, as null when the caller has no measurement. A row is
+ * rewritten because the chart's files changed or the scanner did, and in the first case
+ * whatever changed may have changed the size, so a rewrite that kept the old numbers would be
+ * the catalog vouching for a measurement of files that are no longer there. The scanner
+ * measures on every write, so this is for a caller that did not. Null is "not measured", and
+ * storage.ts measures it again.
+ */
+const MEASURED_COLUMNS = ['sizeBytes', 'videoBytes'] as const
+
+/** The bytes a chart occupies and how many of them are video. See MEASURED_COLUMNS. */
+export interface ChartSizes {
+  sizeBytes: number
+  videoBytes: number
+}
+
+/** What `upsertChart` takes besides the record: how to date the chart, and what it weighs. */
+export interface UpsertContext extends AddedContext {
+  /** Omitted or null writes "not measured", which is the right answer for a caller that did not. */
+  sizes?: ChartSizes | null
+}
 
 /** Null in, null out: an absent name has no stripped form, and '' would claim it has an empty one. */
 function strippedOrNull(value: string | null): string | null {
@@ -161,6 +195,7 @@ function toRow(record: ChartRecord): Record<string, unknown> {
   row[STRIPPED_COLUMN.artist] = strippedOrNull(record.artist)
   row[STRIPPED_COLUMN.album] = strippedOrNull(record.album)
   row[STRIPPED_COLUMN.charter] = strippedOrNull(record.charter)
+  row[STRIPPED_COLUMN.genre] = strippedOrNull(record.genre)
   return row
 }
 
@@ -173,7 +208,7 @@ function fromRow(row: Record<string, unknown>): ChartRecord {
 }
 
 // Hoisted: cols/placeholders/updates are invariant, so build the SQL once at module load.
-const WRITTEN_COLUMNS: readonly string[] = [...COLUMNS, ...DERIVED_COLUMNS]
+const WRITTEN_COLUMNS: readonly string[] = [...COLUMNS, ...DERIVED_COLUMNS, ...MEASURED_COLUMNS]
 const UPSERT_COLS = WRITTEN_COLUMNS.join(', ')
 const UPSERT_PLACEHOLDERS = WRITTEN_COLUMNS.map((c) => `@${c}`).join(', ')
 const UPSERT_UPDATES = WRITTEN_COLUMNS.filter((c) => c !== 'path')
@@ -182,8 +217,42 @@ const UPSERT_UPDATES = WRITTEN_COLUMNS.filter((c) => c !== 'path')
 const UPSERT_SQL = `INSERT INTO charts (${UPSERT_COLS}) VALUES (${UPSERT_PLACEHOLDERS})
 	 ON CONFLICT(path) DO UPDATE SET ${UPSERT_UPDATES}`
 
-export function upsertChart(db: CatalogDb, record: ChartRecord): void {
-  db.prepare(UPSERT_SQL).run(toRow(record))
+/**
+ * Write one chart's row, and with it the two things about a chart only the catalog decides.
+ *
+ * The added date is worked out here and nowhere else, from the names the record carries, the
+ * row already at this path and the date `chart_added` holds (catalog/added.ts). One transaction
+ * around the lookup, the entry and the row, so an interrupted write cannot leave a date entered
+ * for a chart that was never written, or a row written with a date its names do not have.
+ */
+export function upsertChart(db: CatalogDb, record: ChartRecord, context: UpsertContext = {}): void {
+  db.transaction(() => {
+    const row = toRow(record)
+    row.addedAt = resolveAddedAt(db, record, context)
+    row.sizeBytes = context.sizes?.sizeBytes ?? null
+    row.videoBytes = context.sizes?.videoBytes ?? null
+    upsertStatement(db).run(row)
+  })()
+}
+
+/**
+ * The upsert, compiled once per connection.
+ *
+ * It used to be compiled on every call. At sixty columns that is most of what writing a row
+ * costs, and keeping it is what pays for the two lookups the added date needs. Writing 20,000
+ * generated rows in one transaction took 4.6 s with neither change and takes about 2.1 s with
+ * both; rewriting all of them, which is the shape of a SCAN_VERSION bump, went from 3.8 s to
+ * about 1.2 s.
+ */
+const upserts = new WeakMap<CatalogDb, ReturnType<CatalogDb['prepare']>>()
+
+function upsertStatement(db: CatalogDb): ReturnType<CatalogDb['prepare']> {
+  let statement = upserts.get(db)
+  if (statement === undefined) {
+    statement = db.prepare(UPSERT_SQL)
+    upserts.set(db, statement)
+  }
+  return statement
 }
 
 /**
@@ -378,25 +447,49 @@ function rangeClause(
 }
 
 /**
+ * `AND` this chart was added within the last N days (empty when the filter does not ask).
+ *
+ * The cutoff is computed here, from the clock of the process that owns the catalog, and bound as
+ * a parameter: the renderer names a number of days and never a timestamp, so two windows cannot
+ * disagree about what "now" was. A NULL `addedAt` fails the comparison, which is the intent: see
+ * `ChartRecord.addedAt`.
+ *
+ * The two pages of one list are asked for a moment apart and so against cutoffs a moment apart.
+ * A chart could in principle leave the window between them. It would have to have been added
+ * exactly N days ago to the second, and the cost is one row missing from a page the user has to
+ * scroll to; holding a cutoff across requests would need the renderer to send one, which is the
+ * thing the first paragraph rules out.
+ */
+function addedWithinClause(filter: CatalogFilter, prefix: string, now: number): Clause {
+  if (filter.addedWithinDays === undefined) return NO_CLAUSE
+  return {
+    sql: ` AND ${prefix}addedAt >= ?`,
+    params: [now - filter.addedWithinDays * DAY_MS]
+  }
+}
+
+/**
  * Every non-search constraint, in the order they are ANDed onto a WHERE that already has a term.
  *
  * Artist and charter compare the readable form, because that is what `chartFacets` offers and the
  * two have to agree: a picker listing `SirMonkfish` and a filter matching only
- * `<color=#8200f3>SirMonkfish</color>` is an option that returns nothing. Genre stays raw. It is
- * neither searched nor sorted, nothing has ever been seen styling one, and a stripped column
- * exists for the four fields charters actually write markup into.
+ * `<color=#8200f3>SirMonkfish</color>` is an option that returns nothing. Genre compares the
+ * readable form too, since schema 11. It compared the raw text while nothing counted genres;
+ * `libraryComposition` now does, on the readable form, and a bar reading "Rock, 241" over a
+ * filter that returned 239 would be this same disagreement with a number on it.
  */
-function constraintClause(filter: CatalogFilter, prefix = ''): Clause {
+function constraintClause(filter: CatalogFilter, prefix = '', now: number = Date.now()): Clause {
   return joinClauses([
     missingClause(filter, prefix),
     neverPlayedClause(filter, prefix),
     favouritesClause(filter, prefix),
     exactTextClause(readableColumn('artist', prefix), filter.artist),
-    exactTextClause(`${prefix}genre`, filter.genre),
+    exactTextClause(readableColumn('genre', prefix), filter.genre),
     exactTextClause(readableColumn('charter', prefix), filter.charter),
     albumClause(filter, prefix),
     rangeClause('year', filter.yearMin, filter.yearMax, prefix),
-    rangeClause('songLength', filter.lengthMinMs, filter.lengthMaxMs, prefix)
+    rangeClause('songLength', filter.lengthMinMs, filter.lengthMaxMs, prefix),
+    addedWithinClause(filter, prefix, now)
   ])
 }
 
@@ -427,7 +520,8 @@ const SORT_COLUMN = {
   album: 'album',
   charter: 'charter',
   year: 'year',
-  length: 'songLength'
+  length: 'songLength',
+  added: 'addedAt'
 } as const satisfies Record<CatalogSortField, keyof ChartRecord>
 
 /**
@@ -473,6 +567,21 @@ function sortExpression(sort: CatalogSortField, prefix: string): { sql: string; 
  * Every text sort orders by the readable form. Sorting the raw one files a title that opens with
  * a colour tag under `<`, which is to say at the very top of the Installed list, nowhere near
  * where the name on screen says it belongs.
+ *
+ * One sort leaves the `IS NULL` term out, in one direction: newest added first. SQLite orders
+ * NULL below every value, so a descending sort already puts it last and the term changes
+ * nothing about the rows. What it changes is the plan. With the term in front, no index can
+ * serve the ORDER BY and every row in the library goes through the sorter; without it SQLite
+ * walks `charts_added` backwards and stops after a page. That is the list Home and the Library
+ * open on, and it is the sorter's worst case as well, because a catalog's rows sit roughly in
+ * the order they were added and each one read displaces something already in the top hundred.
+ * Measured over a generated 20,000 row catalog: the first page took 65 to 80 ms through the
+ * sorter and takes 2.3 ms off the index. Oldest first stays with the sorter at 21 ms, the same
+ * as the year and length sorts, and is the sorter's good case for the same reason newest first
+ * is its bad one.
+ *
+ * The other sorts keep the term in both directions. None of them has an index to walk, so
+ * dropping it would change their SQL and buy nothing.
  */
 function orderClause(filter: CatalogFilter, prefix: string, fallback: string): string {
   const sort = filter.sort
@@ -481,14 +590,23 @@ function orderClause(filter: CatalogFilter, prefix: string, fallback: string): s
   const collate = text ? ' COLLATE NOCASE' : ''
   const direction = filter.direction === 'desc' ? 'DESC' : 'ASC'
   const tiebreak = `${readableColumn('name', prefix)} COLLATE NOCASE, ${prefix}path`
-  return `${column} IS NULL, ${column}${collate} ${direction}, ${tiebreak}`
+  const nullsLast = sort === 'added' && direction === 'DESC' ? '' : `${column} IS NULL, `
+  return `${nullsLast}${column}${collate} ${direction}, ${tiebreak}`
 }
 
-export function queryCharts(db: CatalogDb, filter: CatalogFilter): ChartRecord[] {
+/**
+ * `now` is the clock `addedWithinDays` counts back from, and a parameter on both readers for one
+ * reason: a test that holds it still. Nothing else may pass it.
+ */
+export function queryCharts(
+  db: CatalogDb,
+  filter: CatalogFilter,
+  now: number = Date.now()
+): ChartRecord[] {
   const fts = ftsQuery(filter.search)
   const rows = fts
     ? ((): unknown[] => {
-        const constraint = constraintClause(filter, 'charts.')
+        const constraint = constraintClause(filter, 'charts.', now)
         const order = orderClause(filter, 'charts.', 'rank')
         return db
           .prepare(
@@ -498,7 +616,7 @@ export function queryCharts(db: CatalogDb, filter: CatalogFilter): ChartRecord[]
           .all(fts, ...constraint.params, filter.limit, filter.offset)
       })()
     : ((): unknown[] => {
-        const constraint = constraintClause(filter)
+        const constraint = constraintClause(filter, '', now)
         // The unsorted Installed list is the default view, so its fallback order is the one a
         // marked-up title was landing at the top of.
         const order = orderClause(filter, '', `${readableColumn('name')} COLLATE NOCASE, path`)
@@ -512,12 +630,16 @@ export function queryCharts(db: CatalogDb, filter: CatalogFilter): ChartRecord[]
   return (rows as Record<string, unknown>[]).map(fromRow)
 }
 
-export function countCharts(db: CatalogDb, filter: CatalogFilter): number {
+export function countCharts(
+  db: CatalogDb,
+  filter: CatalogFilter,
+  now: number = Date.now()
+): number {
   const fts = ftsQuery(filter.search)
   // The FTS count needs the charts join only when has-column constraints apply.
   let row: unknown
   if (fts) {
-    const constraint = constraintClause(filter, 'charts.')
+    const constraint = constraintClause(filter, 'charts.', now)
     row = needsChartsJoin(filter)
       ? db
           .prepare(
@@ -527,7 +649,7 @@ export function countCharts(db: CatalogDb, filter: CatalogFilter): number {
           .get(fts, ...constraint.params)
       : db.prepare(`SELECT count(*) AS n FROM charts_fts WHERE charts_fts MATCH ?`).get(fts)
   } else {
-    const constraint = constraintClause(filter)
+    const constraint = constraintClause(filter, '', now)
     row = db
       .prepare(`SELECT count(*) AS n FROM charts WHERE 1 = 1${constraint.sql}`)
       .get(...constraint.params)
@@ -546,15 +668,15 @@ export function countCharts(db: CatalogDb, filter: CatalogFilter): number {
  * Blank and whitespace-only values are dropped. song.ini carries plenty of `genre = ` lines, and
  * an empty option in a dropdown is a choice nobody can read.
  *
- * Artist and charter group on the readable form, so one charter who styles their name differently
- * in two charts is one option rather than two that each return half their work. The value offered
- * is the readable one too, which is what the filter clauses compare against.
+ * All three group on the readable form, so one charter who styles their name differently in two
+ * charts is one option rather than two that each return half their work. The value offered is the
+ * readable one too, which is what the filter clauses compare against.
  *
  * No album list, by design: see CatalogFacets.
  */
 export function chartFacets(db: CatalogDb): CatalogFacets {
   const distinctText = (column: 'artist' | 'genre' | 'charter'): string[] => {
-    const value = column === 'genre' ? column : readableColumn(column)
+    const value = readableColumn(column)
     return (
       db
         .prepare(

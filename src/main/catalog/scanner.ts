@@ -8,9 +8,16 @@ import { ChartRecordSchema, type JobProgress } from '../../shared/schemas'
 import { isParsedByScanChart, readSngEntriesForScan } from '../downloads/sng-read-selective'
 import { writeAlbumArt } from './art-cache'
 import { cloneHeroChecksum } from './chart-checksum'
+import { measureFolder, measureSng } from './chart-size'
 import { SCAN_VERSION, type CatalogDb } from './db'
 import { ALBUM_ART_RE, VIDEO_RE } from './media-re'
-import { deleteChartByPath, getChartFreshness, upsertChart, type ChartFreshness } from './queries'
+import {
+  deleteChartByPath,
+  getChartFreshness,
+  upsertChart,
+  type ChartFreshness,
+  type ChartSizes
+} from './queries'
 
 /**
  * Where cached covers go, and how to encode them.
@@ -345,6 +352,21 @@ function isUpToDate(existing: ChartFreshness | null, hash: string): boolean {
   return existing?.folderHash === hash && existing.scanVersion === SCAN_VERSION
 }
 
+/**
+ * A chart folder's size for the row about to be written, or null when it cannot be taken.
+ *
+ * Null, not a throw: the chart has just been read and parsed, and a size that could not be
+ * measured must not cost it its row. catalog/storage.ts tries a null again when the figure is
+ * next asked for.
+ */
+function folderSizes(dir: string): ChartSizes | null {
+  try {
+    return measureFolder(dir)
+  } catch {
+    return null
+  }
+}
+
 function isUnder(path: string, root: string): boolean {
   return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep)
 }
@@ -391,7 +413,11 @@ export async function scanChart(
         folderHash: hash,
         modifiedTime: Date.now(),
         scanVersion: SCAN_VERSION
-      })
+      }),
+      // One more listing of a folder this function has already listed three times. It is the
+      // walk the storage figure would otherwise make later, moved to the one moment the catalog
+      // knows the chart changed.
+      { sizes: folderSizes(chart.path) }
     )
     return
   }
@@ -405,7 +431,7 @@ export async function scanChart(
   // from the list entirely. That is a correction, not a regression: a .sng holding audio used to
   // scan as `noAudio` and `playable: false`. Neither reaches the catalog: scannedFields stores
   // neither, and mediaFlags reads names, which is what it now gets more of.
-  const { entries } = await readSngEntriesForScan(chart.path)
+  const { entries, layout } = await readSngEntriesForScan(chart.path)
   const scanned = scanChartFolder(entries, { includeMd5: false, includeBTrack: false })
   upsertChart(
     db,
@@ -422,7 +448,9 @@ export async function scanChart(
       folderHash: String(s.mtimeMs),
       modifiedTime: Date.now(),
       scanVersion: SCAN_VERSION
-    })
+    }),
+    // Free: the stat above and the header the selective read has already parsed.
+    { sizes: measureSng(s.size, layout) }
   )
 }
 
