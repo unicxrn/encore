@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { flushSync, onMount } from 'svelte'
   import Assets from './lib/components/Assets.svelte'
   import Browse from './lib/components/Browse.svelte'
   import Detail from './lib/components/Detail.svelte'
@@ -49,57 +49,75 @@
   import { globalQuery } from './lib/stores/global-search'
   import { togglePlay } from './lib/stores/preview-controller'
   import { matchShortcut, renderKeys, type ShortcutView } from './lib/shortcuts'
-  import { railOnScreen } from './lib/rail-visible'
+  import { railOnScreen, railWanted } from './lib/rail-visible'
   import { surprise } from './lib/stores/surprise'
 
   let view = $state<ViewId>('home')
-  // The chart page's subject: opened from Installed's rows, from the rail's All details, or by
-  // `selectChart` falling through at a width with no rail. While set, Detail replaces the
+  // The chart page's subject: opened from Library's rows, from the panel's All details, or by
+  // `selectChart` falling through at a width with no panel. While set, Detail replaces the
   // current view; Back clears it and returns to the view underneath.
   let detailChart = $state<ChartTarget | null>(null)
   /**
-   * The rail's subject: the last chart this launch picked out, and null before the first one.
+   * The selected chart, which is the chart panel's subject, and null while nothing is selected.
    *
-   * Written four ways now. An Explore row picks a chart without navigating anywhere, a Home row
-   * does the same, an Installed row's Preview button does the same, and opening a chart page
-   * still points the rail at what the page is showing.
+   * Written four ways. An Explore row picks a chart without navigating anywhere, a Home row
+   * does the same, a Library row's Preview button does the same, and opening a chart page
+   * still selects what the page is showing. Cleared one way: the panel's own close control.
    *
-   * Deliberately NOT cleared when Detail closes, and deliberately not cleared by navigating to
-   * Settings or Stats. The rail is "what you are previewing", which is the same subject the
-   * player bar directly beneath it already holds across every view; a rail that emptied on the
-   * two views with nothing to select would be contradicting the bar under it on the same
-   * screen. What it costs is that the rail is empty until the first chart of the session, which
-   * is a state that ends and does not come back.
+   * Deliberately NOT cleared when Detail closes, and deliberately not cleared by navigating,
+   * including to the three views that never draw the panel (see `panelOpen`). A selection is
+   * something the user made, and walking through Settings on the way back to the list is not
+   * the user unmaking it: the panel is gone while they are there and is holding the same chart
+   * when they return.
    */
   let railChart = $state<ChartTarget | null>(null)
+  /**
+   * Whether the chart panel is in the document.
+   *
+   * The panel opens on demand. It used to be a permanent third column, 374px on every view,
+   * which was a blank placeholder until the first chart of a session and stood beside Settings
+   * and Insights with nothing to say about either. `railWanted` is the whole rule: a chart is
+   * selected, and the view is not one of the three that never draw it.
+   *
+   * Width is not part of this and must not become part of it. Below the shell's breakpoint the
+   * panel is still mounted and the stylesheet hides it, exactly as it always did, so the number
+   * stays written down once, in the media query at the bottom of this file.
+   *
+   * Everything that turns this false unmounts the panel, and unmounting is what gives a playing
+   * preview back (see the cleanup in Rail.svelte's `onMount`). That is the guarantee: closing
+   * it, navigating to a view without it, and anything added later that hides it all go through
+   * the one teardown, so none of them can leave a chart playing with nothing on screen to stop
+   * it. The resize case is the one that does not unmount, and the panel handles that itself.
+   */
+  const panelOpen = $derived(railWanted(view, railChart !== null))
   let downloadsOpen = $state(false)
   let shortcutsOpen = $state(false)
   let searchEl = $state<HTMLInputElement | null>(null)
 
-  // The sidebar's labels, not the view ids. A bug report that says "Issues view" can be matched
+  // The sidebar's labels, not the view ids. A bug report that says "Health view" can be matched
   // against what the user was looking at; one that says "tools" cannot, because that word appears
-  // nowhere in the interface.
+  // nowhere in the interface. Duplicates has no sidebar row and is named by its own heading.
   const VIEW_NAMES: Record<ViewId, string> = {
     home: 'Home',
     browse: 'Explore',
-    library: 'Installed',
+    library: 'Library',
     setlists: 'Setlists',
     assets: 'Asset Studio',
-    stats: 'Statistics',
-    tools: 'Issues',
+    stats: 'Insights',
+    tools: 'Health',
     duplicates: 'Duplicates',
-    metadata: 'Metadata editor',
+    metadata: 'Metadata',
     settings: 'Settings'
   }
 
   /**
    * Identity of what the content pane is currently showing.
    *
-   * Two jobs. It names the broken screen in the error report, and "Tools view" is worth more to
+   * Two jobs. It names the broken screen in the error report, and "Health view" is worth more to
    * whoever reads it than a minified stack alone. It also keys the view boundary below, which is
    * what makes navigating away from a broken screen work: a `<svelte:boundary>` that has failed
    * keeps rendering its fallback until something resets it, so without this key a user who
-   * clicked Home would still be looking at the Tools crash.
+   * clicked Home would still be looking at the Health crash.
    */
   const viewKey = $derived<unknown>(detailChart ?? view)
   const viewName = $derived(detailChart === null ? `${VIEW_NAMES[view]} view` : 'Chart detail')
@@ -209,7 +227,7 @@
    *
    * Navigating first rather than when the answer arrives. The press has to be visibly heard, the
    * roll's own note is on the view it is navigating to, and a failure then lands beside the list
-   * rather than in a sidebar tile with no room for a sentence.
+   * rather than on a title bar button with no room for a sentence.
    */
   const surpriseMe = (): void => {
     goTo('browse')
@@ -217,27 +235,45 @@
   }
 
   /**
-   * Point the rail at a chart, without taking the list away.
+   * Select a chart, which opens the panel on it without taking the list away.
    *
-   * What Explore's rows do, what Home's rows do, and what Installed's per-row Preview button
+   * What Explore's rows do, what Home's rows do, and what Library's per-row Preview button
    * does. Browsing is a scanning task: the pips, the health dot, the statistics and the highway
-   * in the rail are the whole of "is this the version I want", and a page swap per chart is the
-   * wrong weight for a question answered that often. The chart page is still there, reached from the rail once a
-   * chart is in it, for the four things only it has.
+   * in the panel are the whole of "is this the version I want", and a page swap per chart is the
+   * wrong weight for a question answered that often. The chart page is still there, reached from
+   * the panel once a chart is in it, for the four things only it has.
    *
-   * The fallback is the width case. Below the shell's breakpoint the rail is `display: none`, so
-   * filling it would be a click with nothing to show for it; there the chart page is the only
-   * place the answer can go, and the rail is pointed at it anyway so widening the window later
+   * The fallback is the width case. Below the shell's breakpoint the panel is `display: none`,
+   * so filling it would be a click with nothing to show for it; there the chart page is the only
+   * place the answer can go, and the selection is kept anyway so widening the window later
    * finds the column already holding the right chart. `railOnScreen` asks the element rather
    * than the window, so the breakpoint stays written down once, in the media query below.
    *
-   * Installed cannot reach the fallback: its Preview button is hidden by the same query that
-   * hides the rail. It shares this handler regardless, because a second copy of the rule is a
+   * `flushSync` is what makes that question askable. The panel is not in the document until a
+   * chart is selected, so the selection has to reach the DOM before anything can read whether
+   * the stylesheet let it be drawn; without the flush the first click of a session would ask a
+   * document with no panel in it and open the chart page at every width. This runs from click
+   * handlers and never from an effect, which is the one place a flush is not allowed.
+   *
+   * Library cannot reach the fallback: its Preview button is hidden by the same query that
+   * hides the panel. It shares this handler regardless, because a second copy of the rule is a
    * second place for it to go wrong.
    */
   const selectChart = (target: ChartTarget): void => {
     railChart = target
+    flushSync()
     if (!railOnScreen()) detailChart = target
+  }
+
+  /**
+   * Clear the selection, which is the panel's close control and the only thing that does this.
+   *
+   * The panel unmounts on the next flush because `panelOpen` goes false, and a preview playing
+   * in it is given back by that unmount. The chart page, if one is open, stays: closing the
+   * panel beside a page is not leaving the page.
+   */
+  const closePanel = (): void => {
+    railChart = null
   }
 
   /**
@@ -326,8 +362,8 @@
     openOfferedWhatsNew(updateOffer.version)
   }
 
-  // The rail follows what the user opens, and holds it afterwards. Written here rather than at
-  // each caller for the reason the downloads effect below gives: the callers are many.
+  // The selection follows what the user opens, and holds it afterwards. Written here rather than
+  // at each caller for the reason the downloads effect below gives: the callers are many.
   $effect(() => {
     if (detailChart !== null) railChart = detailChart
   })
@@ -336,8 +372,8 @@
    * Navigating closes the downloads panel.
    *
    * Keyed on `viewKey` rather than wired into each caller, because the callers are many and
-   * scattered: the sidebar, `Mod+1-7`, the search field, Home's links, an Installed row, the
-   * rail's All details, Detail's Back and the error fallback's Go to Home. One of those forgetting to close
+   * scattered: the sidebar, `Mod+1-9`, the search field, Home's links, a Library row, the
+   * panel's All details, Detail's Back and the error fallback's Go to Home. One of those forgetting to close
    * the panel would be the bug this exists to prevent, so the closing is attached to the one
    * thing every one of them does: change what the content pane shows.
    *
@@ -388,7 +424,7 @@
       return true
     }
     // Any OTHER modal dialog on screen owns the keyboard, including Escape. The
-    // Issues repair confirmation is one, and it has its own handler. Found
+    // Health repair confirmation is one, and it has its own handler. Found
     // by role rather than by a flag because the dialogs belong to view
     // components App does not, and must not, keep state for.
     if (document.querySelector('[role="dialog"][aria-modal="true"]') !== null) return false
@@ -456,14 +492,16 @@
     const offDownloads = initDownloads()
     const offScan = initScan()
     const offAssets = initAssets()
-    // Read once for the launch rather than once per visit to the view, because the sidebar draws
-    // a count off it and the sidebar is always mounted. See the store for what one read costs.
+    // Read once for the launch rather than once per visit, because two views draw off it: Health
+    // counts the spare copies on its Open Duplicates card, and Duplicates is the report itself.
+    // App recreates a view on every navigation, so a read per mount would be a read per look.
+    // See the store for what one read costs.
     const offDuplicates = initDuplicates()
-    // Once for the launch, for the reason the store gives: the rail asks which chart is hearted
-    // on every navigation, and App destroys the rail's neighbours on each one.
+    // Once for the launch, for the reason the store gives: the panel asks which chart is hearted
+    // every time it opens, and App destroys the views beside it on each navigation.
     void loadFavourites()
     // Once for the launch, and for the same reason: the sidebar draws how many setlists there are
-    // the whole time, and the rail asks which of them hold a chart on every navigation. The
+    // the whole time, and the panel asks which of them hold a chart every time it opens. The
     // failure is swallowed here and reported by the Setlists view, which re-reads on mount; a
     // message about a list nobody has asked to see would be an alarm for an absent count.
     void loadSetlists().catch(() => {})
@@ -536,14 +574,15 @@
       onLeave={() => window.location.reload()}
     />
   {:else}
-    <div class="app">
+    <!-- `with-panel` is what gives the grid its third column, and it is the same boolean the
+       panel is rendered from further down, so the column and the thing in it cannot disagree. -->
+    <div class="app" class:with-panel={panelOpen}>
       <Sidebar
         {view}
         {downloadsOpen}
         onNavigate={goTo}
         onToggleDownloads={() => (downloadsOpen = !downloadsOpen)}
         onShowShortcuts={() => (shortcutsOpen = true)}
-        onSurprise={surpriseMe}
       />
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -562,6 +601,40 @@
              has no way to act on from inside the field's announcement. -->
           <span class="kbd" aria-hidden="true">{searchHint.join(' ').toUpperCase()}</span>
         </div>
+        <!-- Surprise me, beside the field it is the other half of: the search box is how a user
+           asks Explore for something, and this is how they ask it for anything. It was a tile
+           in the sidebar, 50px tall above the navigation, and it is a glyph here because this
+           is a stopover. Its home is Explore's own header, which a later step of the redesign
+           builds; until then it has to stay one press away from every view, and the title bar
+           is the only chrome that is on every view and has room.
+
+           It goes to Explore and fills it, which is why the tooltip says where: an action that
+           changes the view has to say so before it is pressed, or the list the user was looking
+           at appears to have been replaced by five charts for no reason. The name is on the
+           control, as it has to be for a button that draws no word. -->
+        <button
+          class="surprise"
+          aria-label="Surprise me"
+          title="Surprise me. Five charts you do not have, drawn at random. Opens Explore."
+          onclick={surpriseMe}
+          ondblclick={(e) => e.stopPropagation()}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="15"
+            height="15"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="m18 14 4 4-4 4m0-20 4 4-4 4M2 18h1.97a4 4 0 0 0 3.3-1.7l5.46-8.6a4 4 0 0 1 3.3-1.7H22M2 6h1.97a4 4 0 0 1 3.6 2.2M22 18h-6.04a4 4 0 0 1-3.3-1.8l-.36-.45"
+            />
+          </svg>
+        </button>
         <!-- The two things the title bar can do about the world outside Encore, in the order the
            approved design puts them: the game first, then the folder the charts are in, then the
            window controls. Both are `no-drag`, or a press would begin a window move instead. -->
@@ -618,8 +691,8 @@
          already creates a fresh component (and a fresh root element) on every navigation, and an
          earlier {#key} around a wrapper div was removed for adding a second teardown to each one.
          What it buys back is that a boundary which has caught an error keeps showing its fallback
-         until it is reset, so without this, clicking Home while Tools is broken would leave the
-         Tools crash on screen. Keyed on the chart object rather than the view id so opening a
+         until it is reset, so without this, clicking Home while Health is broken would leave the
+         Health crash on screen. Keyed on the chart object rather than the view id so opening a
          different chart clears a failed Detail too. The fade still rides on the new root element
          via CSS; {#key} adds no element of its own. -->
       {#key viewKey}
@@ -658,23 +731,23 @@
                 <Welcome onNavigate={(id) => (view = id)} />
               {:else}
                 <!-- Home's chart rows land where Explore's do. Both are places a chart is
-                   scanned rather than read, so both hand the rail the chart and leave the page
+                   scanned rather than read, so both hand the panel the chart and leave the page
                    where it is; `selectChart` is also what falls through to the chart page at a
-                   width where there is no rail to fill. -->
+                   width where there is no panel to fill. -->
                 <Home onNavigate={(id) => (view = id)} onSelectChart={selectChart} />
               {/if}
             {:else if view === 'browse'}
-              <!-- Explore has one way out of a row and it does not navigate: the rail is where a
+              <!-- Explore has one way out of a row and it does not navigate: the panel is where a
                  result lands. Nothing here opens the chart page, which is why Browse is handed
-                 no way to; the route to it is the rail's own, beside the chart it is showing. -->
+                 no way to; the route to it is the panel's own, beside the chart it is showing. -->
               <Browse onSelectChart={selectChart} />
             {:else if view === 'library'}
-              <!-- Two ways out of a row, and only one of them navigates. Preview writes the rail's
-                 subject directly, which is the same slot Detail's effect above writes and the
-                 same one the rail reads, so a previewed chart survives leaving Installed exactly
+              <!-- Two ways out of a row, and only one of them navigates. Preview writes the
+                 selection directly, which is the same slot Detail's effect above writes and the
+                 same one the panel reads, so a previewed chart survives leaving Library exactly
                  as an opened one does.
 
-                 Explore differs deliberately: an Installed row is a chart the user already has,
+                 Explore differs deliberately: a Library row is a chart the user already has,
                  so opening it is a visit to a file they own and the page is the right weight for
                  that. An Explore row is a candidate among 95,000, and the question is which one
                  to take. -->
@@ -684,7 +757,7 @@
               />
             {:else if view === 'setlists'}
               <!-- Given `selectChart` and not `onOpenChart`: a setlist row's job is to let a reader
-                 check a chart without leaving the order they are reading, which is the rail's
+                 check a chart without leaving the order they are reading, which is the panel's
                  whole purpose, and the chart page is one navigation away from there. -->
               <Setlists onSelectChart={selectChart} />
             {:else if view === 'assets'}
@@ -692,9 +765,9 @@
             {:else if view === 'stats'}
               <Stats />
             {:else if view === 'tools'}
-              <!-- Issues points at Duplicates rather than holding it. The report moved out to a
-                 destination of its own, and a view that simply stopped mentioning what it used to
-                 answer would leave the user hunting for it. -->
+              <!-- Health points at Duplicates rather than holding it, and that card is the only
+                 way in: Duplicates is a view with no sidebar row and no digit. `goTo` is what
+                 the card is handed, so it lands there the way any navigation does. -->
               <Tools onNavigate={goTo} />
             {:else if view === 'duplicates'}
               <Duplicates />
@@ -706,28 +779,46 @@
           </svelte:boundary>
         </main>
       {/key}
-      <!-- Its own boundary, and a third one rather than a wider one: the rail reads a chart
-         record and renders a preview, so it can throw for reasons the content pane never
-         would, and a rail that throws must cost the user the rail and not the app. -->
-      <svelte:boundary>
-        {#snippet failed(error: unknown, reset: () => void)}
-          <!-- Deliberately not `ErrorFallback`: that draws a whole pane, and this column is
-             374px wide. The message the rail can afford is one line, with the reason in the
-             tooltip for whoever is reporting it. -->
-          <aside class="rail rail-failed" aria-label="Chart detail">
-            <p title={error instanceof Error ? error.message : String(error)}>
-              The rail stopped working.
-            </p>
-            <button class="btn-ghost" onclick={reset}>Try again</button>
-          </aside>
-        {/snippet}
-        <!-- The one route from the rail to the chart page, and it is the rail's rather than
-           Explore's on purpose: a control on every row would be thirty invitations to leave the
-           list, which is the thing this arrangement exists to stop. Here there is one, beside
-           the chart it would open, and it goes with the column below the breakpoint, where the
-           row click opens the page directly and nothing needs routing. -->
-        <Rail target={railChart} onOpenDetail={(target) => (detailChart = target)} />
-      </svelte:boundary>
+      <!-- Drawn on demand: only while a chart is selected, and never on the three views
+         `panelOpen` names. The `{#if}` is the visibility and there is no second one. Nothing
+         hides this column by style except the breakpoint query below, so "the panel went away"
+         and "the panel was destroyed" are the same event everywhere above 1120px, and the
+         preview it may be holding is given back by that destruction (see `panelOpen`).
+
+         `railChart !== null` is repeated here only to narrow the type for the props;
+         `panelOpen` has already required it. -->
+      {#if panelOpen && railChart !== null}
+        <!-- Its own boundary, and a third one rather than a wider one: the panel reads a chart
+           record and renders a preview, so it can throw for reasons the content pane never
+           would, and a panel that throws must cost the user the panel and not the app. -->
+        <svelte:boundary>
+          {#snippet failed(error: unknown, reset: () => void)}
+            <!-- Deliberately not `ErrorFallback`: that draws a whole pane, and this column is
+               374px wide. The message the panel can afford is one line, with the reason in the
+               tooltip for whoever is reporting it. Close is here as well as Try again, because
+               a panel that cannot draw must still be dismissible or it holds the column. -->
+            <aside class="rail rail-failed" aria-label="Chart detail">
+              <p title={error instanceof Error ? error.message : String(error)}>
+                The chart panel stopped working.
+              </p>
+              <div class="rail-failed-actions">
+                <button class="btn-ghost" onclick={reset}>Try again</button>
+                <button class="btn-ghost" onclick={closePanel}>Close</button>
+              </div>
+            </aside>
+          {/snippet}
+          <!-- The one route from the panel to the chart page, and it is the panel's rather than
+             Explore's on purpose: a control on every row would be thirty invitations to leave
+             the list, which is the thing this arrangement exists to stop. Here there is one,
+             beside the chart it would open, and it goes with the column below the breakpoint,
+             where the row click opens the page directly and nothing needs routing. -->
+          <Rail
+            target={railChart}
+            onOpenDetail={(target) => (detailChart = target)}
+            onClose={closePanel}
+          />
+        </svelte:boundary>
+      {/if}
       <!-- One positioned box for the strip and the bar together. The downloads panel (rendered
          inside PlayerBar) sets `bottom: calc(100% + 10px)` against its containing block, and
          that block has to be this wrapper, not the bar: the strip stacks ABOVE the bar, so a
@@ -776,7 +867,7 @@
 </svelte:boundary>
 
 <style>
-  /* The window frame: three columns, three rows, and every child placed by hand.
+  /* The window frame: two columns or three, three rows, and every child placed by hand.
      
      The placement is the whole of this rule and none of it is optional. A grid with fewer
      explicit rows than it has children auto-places the overflow into implicit rows, and the
@@ -789,35 +880,41 @@
 
      The four launch overlays (the tour, what's new, the update prompt, the shortcut sheet) are
      `position: fixed` in their own components, so they are out of flow and are not grid items
-     at all. They are the reason the belt exists rather than a reason to widen the template. */
+     at all. They are the reason the belt exists rather than a reason to widen the template.
+
+     Two columns is the resting shape: the sidebar and the view, which takes everything the
+     sidebar leaves. The third exists only while the chart panel does. It was permanent, and a
+     permanent 374px is what a 1280px window paid on Settings and Insights for a column with
+     nothing in it. */
   .app {
     display: grid;
-    grid-template-columns: 238px 1fr 374px;
+    grid-template-columns: 212px 1fr;
     grid-template-rows: 50px 1fr 70px;
     grid-auto-rows: 0;
     height: 100vh;
     position: relative;
   }
-  /* Below this the rail is more chrome than the content column can pay for: at the 960px
-     minimum window width the three fixed tracks leave 348px for the view, which is narrower
-     than the rail beside it. The rail is the thing that goes, because it is the only one of
-     the five that repeats what another screen already shows. */
+  .app.with-panel {
+    grid-template-columns: 212px 1fr 374px;
+  }
+  /* Below this the panel is more chrome than the content column can pay for: at the 960px
+     minimum window width the three tracks would leave 374px for the view, which is exactly as
+     wide as the panel beside it. The panel is the thing that goes, because it is the only one of
+     the five that repeats what another screen already shows, and a row click opens that screen
+     instead (see `selectChart`). It is hidden rather than unmounted, so widening the window
+     finds it holding the chart that was picked while it was away. */
   @media (max-width: 1120px) {
-    .app {
-      grid-template-columns: 238px 1fr;
+    .app.with-panel {
+      grid-template-columns: 212px 1fr;
     }
     .app > :global(.rail) {
       display: none;
     }
-    /* Anything whose only job is to point the rail at a chart goes with the rail. Installed's
+    /* Anything whose only job is to open the panel on a chart goes with the panel. Library's
        per-row Preview button is the one such control; it lives in Library.svelte and is hidden
        from here so this width stays written down once, in the query above it. */
     .app :global(.to-rail) {
       display: none;
-    }
-    .topbar,
-    .foot {
-      grid-column: 2 / 3;
     }
   }
   /* Column 1, all three rows: the sidebar runs from the window's top edge to its bottom one,
@@ -828,8 +925,10 @@
     grid-row: 1 / 4;
     min-height: 0;
   }
+  /* `2 / -1`, to the last line the template has, and not `2 / 4`. With two columns there is no
+     line 4, and naming one makes the grid invent a third track to put it on. */
   .topbar {
-    grid-column: 2 / 4;
+    grid-column: 2 / -1;
     grid-row: 1 / 2;
     display: flex;
     align-items: center;
@@ -886,6 +985,29 @@
     border-radius: 4px;
     padding: 2px 5px;
     pointer-events: none;
+  }
+  /* One glyph, the height of the two buttons at the other end of the row and drawn like them,
+     so the bar has one kind of button. `flex-shrink: 0` because the search field beside it is
+     the thing that gives way in a narrow window; a 29px control has nothing to give. */
+  .surprise {
+    width: 29px;
+    height: 29px;
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-sm);
+    background: var(--surface-1);
+    color: var(--text-2);
+    cursor: pointer;
+    -webkit-app-region: no-drag;
+    transition:
+      border-color var(--t-fast) var(--ease),
+      color var(--t-fast) var(--ease);
+  }
+  .surprise:hover {
+    border-color: var(--accent);
+    color: var(--text-1);
   }
   /* `margin-left: auto` here rather than on `.controls`: one auto margin puts everything from
      this point on against the right edge, where two would split the free space and float the
@@ -995,7 +1117,7 @@
      off the window the way a stretched 70px item would. The downloads panel anchors to this
      box (see DownloadsPanel's `.panel`), so it keeps clearing the strip by the same 10px. */
   .foot {
-    grid-column: 2 / 4;
+    grid-column: 2 / -1;
     grid-row: 3 / 4;
     align-self: end;
     position: relative;
@@ -1008,8 +1130,9 @@
     min-height: 0;
     overflow: auto;
   }
-  /* The rail's own column. The component paints it; this rule only places it, for the same
-     reason every other child here carries a placement. */
+  /* The panel's own column, which the template only has while `with-panel` is set. The
+     component paints it; this rule only places it, for the same reason every other child here
+     carries a placement. */
   .app > :global(.rail) {
     grid-column: 3 / 4;
     grid-row: 2 / 3;
@@ -1024,6 +1147,10 @@
     border-left: 1px solid var(--hairline);
     font-size: var(--fs-secondary);
     color: var(--text-2);
+  }
+  .rail-failed-actions {
+    display: flex;
+    gap: 8px;
   }
   .rail-failed .btn-ghost {
     background: var(--surface-2);

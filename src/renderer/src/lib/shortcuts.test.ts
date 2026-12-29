@@ -124,7 +124,7 @@ describe('matchShortcut: the bindings', () => {
     expect(matchShortcut(chord({ key: 'k', code: 'KeyK', ctrlKey: true, altKey: true }))).toBeNull()
   })
 
-  it('maps Mod+1…9 onto the first nine views in sidebar order', () => {
+  it('maps Mod+1…9 onto the nine destinations in sidebar order', () => {
     for (const [i, view] of SHORTCUT_VIEWS.slice(0, SHORTCUT_DIGITS).entries()) {
       expect(
         matchShortcut(chord({ key: String(i + 1), code: `Digit${i + 1}`, ctrlKey: true }))
@@ -132,17 +132,11 @@ describe('matchShortcut: the bindings', () => {
     }
   })
 
-  // The loop above cannot catch this, because it only walks the views that have a digit. What is
-  // pinned here is that the views past the ninth have none rather than quietly sharing one.
-  it('leaves the views past the ninth without a digit at all', () => {
-    const reached = new Set(
-      Array.from({ length: SHORTCUT_DIGITS }, (_, i) =>
-        matchShortcut(chord({ key: String(i + 1), code: `Digit${i + 1}`, ctrlKey: true }))
-      )
-    )
-    for (const view of SHORTCUT_VIEWS.slice(SHORTCUT_DIGITS)) {
-      expect(reached.has(`go:${view}`)).toBe(false)
-    }
+  // The loop above walks whatever the list holds, so it would pass on a list that had quietly
+  // grown a tenth entry or lost its ninth. Nine destinations and nine digits, pinned as numbers.
+  it('has exactly as many destinations as digits, so none shares a key and none goes without', () => {
+    expect(SHORTCUT_VIEWS).toHaveLength(SHORTCUT_DIGITS)
+    expect(new Set(SHORTCUT_VIEWS).size).toBe(SHORTCUT_DIGITS)
   })
 
   it('reads the digit off `code`, so AZERTY reaches the views too', () => {
@@ -152,31 +146,44 @@ describe('matchShortcut: the bindings', () => {
   })
 
   /**
-   * Settings moved from the seventh digit to the ninth as Duplicates and the metadata editor took
-   * the rows above it, and then off the end when Setlists took the fourth. Each is pinned rather
-   * than only the last: the digits are the sidebar read top to bottom, and a view that took a
-   * digit it is not drawn at would satisfy the loop above and still be wrong.
+   * The whole table, written out. The digits are the sidebar read top to bottom: the LIBRARY
+   * group, the MAINTAIN group, then Settings in the footer. Each is pinned rather than only the
+   * ends, because a view that took a digit it is not drawn at would satisfy the loop above and
+   * still be wrong, and six of these nine moved when Duplicates stopped being a row.
    */
-  it('reaches the fourth view, which is Setlists', () => {
-    expect(matchShortcut(chord({ key: '4', code: 'Digit4', ctrlKey: true }))).toBe('go:setlists')
+  it.each([
+    [1, 'home'],
+    [2, 'browse'],
+    [3, 'library'],
+    [4, 'setlists'],
+    [5, 'stats'],
+    [6, 'tools'],
+    [7, 'assets'],
+    [8, 'metadata'],
+    [9, 'settings']
+  ])('reaches the view at position %i, which is %s', (digit, view) => {
+    expect(matchShortcut(chord({ key: String(digit), code: `Digit${digit}`, ctrlKey: true }))).toBe(
+      `go:${view}`
+    )
   })
 
-  it('reaches the eighth view, which Duplicates was pushed onto', () => {
-    expect(matchShortcut(chord({ key: '8', code: 'Digit8', ctrlKey: true }))).toBe('go:duplicates')
+  // Settings lost its digit twice while the sidebar held ten views, and has the ninth again now
+  // that it holds nine. Said on its own because it is the one a user was told had no key.
+  it('gives Settings its digit back', () => {
+    expect(matchShortcut(chord({ key: '9', code: 'Digit9', ctrlKey: true }))).toBe('go:settings')
   })
 
-  it('reaches the ninth view, which is where the metadata editor went', () => {
-    expect(matchShortcut(chord({ key: '9', code: 'Digit9', ctrlKey: true }))).toBe('go:metadata')
-  })
-
-  // The cost of the insert, stated. Settings is reachable from its own sidebar row and from the
-  // footer link under it, which is why it is the one that pays.
-  it('leaves Settings with no digit, and does not give Mod+0 to it or to anyone', () => {
+  // Duplicates is still a view. It has no row in the sidebar, so it has no place in a list that
+  // is the sidebar, and no digit: it is reached from Health.
+  it('gives Duplicates no digit, because it is not a sidebar row any more', () => {
     for (let digit = 1; digit <= SHORTCUT_DIGITS; digit++) {
       expect(
         matchShortcut(chord({ key: String(digit), code: `Digit${digit}`, ctrlKey: true }))
-      ).not.toBe('go:settings')
+      ).not.toBe('go:duplicates')
     }
+  })
+
+  it('gives Mod+0 to nobody', () => {
     expect(matchShortcut(chord({ key: '0', code: 'Digit0', ctrlKey: true }))).toBeNull()
   })
 
@@ -204,8 +211,8 @@ describe('matchShortcut: the bindings', () => {
 })
 
 describe('the sheet is generated from the bindings', () => {
-  // The views a digit reaches, and only those. A sheet row for the tenth view would print a
-  // shortcut with nothing to press, which is worse than leaving it off a list of shortcuts.
+  // The views a digit reaches, and only those. A sheet row for a view with no digit would print
+  // a shortcut with nothing to press, which is worse than leaving it off a list of shortcuts.
   it('lists every shortcut matchShortcut can return, and nothing it cannot', () => {
     const listed = new Set(SHORTCUTS.map((s) => s.id))
     const expected = new Set<string>([
@@ -224,12 +231,22 @@ describe('the sheet is generated from the bindings', () => {
 
   it('names the views the way the sidebar does, not by their view ids', () => {
     const what = SHORTCUTS.filter((s) => s.id.startsWith('go:')).map((s) => s.what)
-    expect(what).toContain('Go to Issues')
-    expect(what).toContain('Go to Explore')
-    expect(what).toContain('Go to Statistics')
-    expect(what).toContain('Go to Setlists')
-    expect(what).toContain('Go to Duplicates')
-    expect(what).not.toContain('Go to tools')
+    expect(what).toEqual([
+      'Go to Home',
+      'Go to Explore',
+      'Go to Library',
+      'Go to Setlists',
+      'Go to Insights',
+      'Go to Health',
+      'Go to Asset Studio',
+      'Go to Metadata',
+      'Go to Settings'
+    ])
+    // The three names the sidebar no longer uses, and the view with no row. A sheet that still
+    // said any of them would be sending the user to look for a row that is not there.
+    for (const gone of ['Installed', 'Statistics', 'Issues', 'Duplicates', 'tools']) {
+      expect(what).not.toContain(`Go to ${gone}`)
+    }
   })
 })
 

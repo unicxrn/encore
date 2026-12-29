@@ -1,5 +1,5 @@
 /**
- * Measure the sidebar's nav rows, and what the figures beside them cost, in a real engine.
+ * Measure the sidebar, and the chart panel's effect on the view beside it, in a real engine.
  *
  *     npm run build
  *     env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE TMPDIR="$PWD/.build-tmp" \
@@ -7,29 +7,45 @@
  *       node_modules/electron/dist/electron scripts/measure-sidebar.mjs \
  *       --ozone-platform=x11 --disable-gpu --disable-software-rasterizer
  *
+ *     SHOTS=/some/dir ...   also writes a PNG of each state, for a look rather than a number
+ *
  * A sibling of `measure-top-bar.mjs` and built the same way, for the same reason: the jsdom tests
- * apply no CSS and compute no layout, so a nav row there is zero pixels wide and no label can run
- * out of room. This runs the built renderer in an offscreen window and reads the geometry back.
+ * apply no CSS and compute no layout, so a nav row there is zero pixels wide, no label can run
+ * out of room, every row is "visible" and no column has a width to give back. This runs the
+ * built renderer in an offscreen window and reads the geometry back.
  *
- * The sidebar is a fixed 238px column with 12px of padding either side, which leaves 214px for a
- * row, and a row is an icon, a gap, a label and now a figure. So the questions are:
+ * The sidebar is a fixed 212px column with 10px of padding either side, which leaves 192px for a
+ * row, and a row is a glyph, a gap, a label and sometimes a figure. The questions:
  *
- *   clipped    A label whose box is narrower than its text. The label declares `nowrap` and
+ *   visible    How many of the eight nav rows are WHOLLY on screen before anyone scrolls, and
+ *              whether the footer under them is. This is the number the column was rebuilt for:
+ *              the one it replaced spent its first 400px on tiles and a source list, and showed
+ *              five of eleven rows in a 600px window. It is asked in the resting state and again
+ *              in the worst one, with a download running and an update lit, because both of
+ *              those make the footer taller and the footer takes its height from the list.
+ *   clipped    A label whose box is narrower than its text. Every label declares `nowrap` and
  *              `text-overflow: ellipsis`, so the symptom is an ellipsis rather than a wrap, and
- *              `scrollWidth - clientWidth` is what says it happened.
+ *              `scrollWidth - clientWidth` is what says it happened. Asked of every line of text
+ *              in the column, not only the nav rows.
  *   sideways   A row pushed wider than the column, which is what would happen if the figure
  *              could not shrink and the label refused to.
  *   headroom   Per label, the widest figure it can take before the first pixel is lost. The
- *              sweep at the bottom answers this for every row, including the ones that carry no
- *              figure at all, so "what happens to Asset Studio" has a number rather than a guess.
+ *              sweep answers this for every row, including the ones that carry no figure at all.
+ *   panel      The view's width with no chart selected, with one selected, after the panel is
+ *              closed, and on Settings with a chart still selected. The panel is drawn on
+ *              demand, and the claim is that the view has the whole width whenever it is not.
+ *              Below the shell's 1120px breakpoint the panel is never drawn and a row click
+ *              opens the chart page instead, which this checks as well.
  *
- * The live half drives the figures through the fake preload: a library count, a download queue,
- * a duplicate report with spare copies in it, a list of setlists, and an issue report. The issue
- * pill is the one that cannot be set from the preload alone, because the Issues view is what
- * publishes it, so the script navigates there and back the way a user would.
+ * The live half drives the figures through the fake preload: a library count, a list of
+ * setlists and an issue report at load, then a download queue and an update state pushed down
+ * the same two subscriptions main uses. The Health pill is the one figure that cannot be set
+ * from the preload alone, because the Health view is what publishes it, so the script navigates
+ * there and back the way a user would.
  *
  * What it touches: a throwaway user-data directory, and nothing else. No network, no catalogue,
- * no library, no settings: the preload it writes below answers every call from memory.
+ * no library, no settings: the preload it writes below answers every call from memory, and
+ * `fetch` is stubbed so Home's row of new charts asks nobody.
  */
 
 import { app, BrowserWindow } from 'electron'
@@ -37,39 +53,45 @@ import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { clickNav, evalIn, exitOnFailure, sleep, waitFor } from './harness-lib.mjs'
+import { clickNav, evalIn, exitOnFailure, navRow, sleep, waitFor } from './harness-lib.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 
-// The sidebar is a fixed track, so width should change nothing and the four widths are here to
-// show that the column does not move. HEIGHT is the axis that does change something, because the
-// scroller is inside the column now: 600 is the window minimum (src/main/index.ts), and it is the
-// case where the nav has least room left after the brand, the tiles and the footer have taken
-// theirs. The count of rows visible at each is printed by `room` below.
+// The sidebar is a fixed track, so width changes nothing about the column itself; the widths are
+// here for the panel, which is drawn above 1120px and not below it. HEIGHT is the axis the column
+// answers to: 600 is the window minimum (src/main/index.ts), and it is the case where the list
+// has least room left after the brand, the library label and the footer have taken theirs.
 const SIZES = (process.env.SIZES || '960x600,960x800,1280x800,1920x1080')
   .split(',')
   .map((s) => s.trim().split('x').map(Number))
 
 // Deliberately large. A library of 99,999 charts is past anything real (Chorus itself lists about
-// 95,000), a queue of 9,999 is a selection nobody would make, and the two report figures are
-// bounded by the library. If the row survives these it survives what users have.
+// 95,000), a queue of 9,999 is a selection nobody would make, and the report figure is bounded by
+// the library. If the row survives these it survives what users have.
 const LIBRARY = Number(process.env.LIBRARY || 99999)
 const QUEUED = Number(process.env.QUEUED || 9999)
-const SPARE = Number(process.env.SPARE || 9999)
 const BROKEN = Number(process.env.BROKEN || 99999)
 // Setlists are made one at a time by hand, so there is no population figure to size this against
 // the way LIBRARY is sized against Chorus. 9,999 is four digits, which is past any list a person
-// would build and keep apart in their head, and the sweep at the bottom prices the label against
-// six digits regardless.
+// would build and keep apart in their head, and the sweep prices the label against six digits
+// regardless.
 const SETLISTS = Number(process.env.SETLISTS || 9999)
+// A version longer than any Encore has shipped: two digits in two of its three parts. The lit
+// strip sets it in the mono face, and this is the string most likely to run out of room there.
+const NEXT_VERSION = process.env.NEXT_VERSION || '10.12.13'
+const SHOTS = process.env.SHOTS || ''
+// The version this checkout is, so the settings below can say it has been seen. Any other value
+// is a launch after an update, and the what's new panel opens over the window being measured.
+const THIS_VERSION = JSON.parse(
+  fs.readFileSync(path.join(here, '..', 'package.json'), 'utf8')
+).version
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'encore-sidebar-'))
 const preloadPath = path.join(scratch, 'preload.cjs')
 fs.writeFileSync(
   preloadPath,
   `const LIBRARY = ${LIBRARY}
-const QUEUED = ${QUEUED}
-const SPARE = ${SPARE}
+const THIS_VERSION = ${JSON.stringify(THIS_VERSION)}
 const BROKEN = ${BROKEN}
 const SETLISTS = ${SETLISTS}
 
@@ -81,28 +103,41 @@ const settings = {
   chartFolderName: '{artist} - {name} ({charter})',
   previewVolume: 50,
   tourSeen: true,
-  lastSeenVersion: '9.9.9',
+  lastSeenVersion: THIS_VERSION,
   scoreFolder: '',
   gamePath: ''
 }
 
-// One identical set holding SPARE + 1 copies, which is SPARE copies the report calls spare.
-const copy = (i) => ({
-  path: '/home/someone/.clonehero/Songs/Rush - YYZ (' + i + ')',
-  chartType: 'folder',
-  name: 'YYZ',
-  artist: 'Rush',
-  charter: 'Ann',
-  album: null,
-  songLength: 300000,
-  modifiedTime: 1,
-  cloneHeroChecksum: 'a'.repeat(32),
-  hasAlbumArt: false,
-  hasVideo: false,
-  hasBackground: false,
-  hasLyrics: false,
-  sizeBytes: null
-})
+// One chart for Home to list, so there is a row to select and a panel to open on it.
+const records = [
+  {
+    path: '/home/someone/.clonehero/Songs/Rush - YYZ',
+    chartType: 'folder',
+    name: 'YYZ',
+    artist: 'Rush',
+    album: 'Moving Pictures',
+    genre: 'Rock',
+    year: 1981,
+    charter: 'Ann',
+    diffGuitar: 5,
+    diffBass: 4,
+    diffDrums: 6,
+    songLength: 265000,
+    albumArtMd5: null,
+    modifiedTime: 1750000000000,
+    cloneHeroChecksum: 'a1b2c3d4e5f60718293a4b5c6d7e8f90',
+    chartHash: 'bXlDaGFydEhhc2hWYWx1ZUFzQmFzZTY0PT0=',
+    tempoMapHash: 'deadbeefdeadbeefdeadbeefdeadbeef',
+    folderHash: 'h',
+    instruments: ['guitar', 'bass', 'drums'],
+    noteCounts: [],
+    maxNps: [],
+    hasVideo: false,
+    hasBackground: false,
+    hasAlbumArt: false,
+    hasLyrics: false
+  }
+]
 
 // BROKEN charts each carrying one blocking finding, which is what the pill counts.
 const issueRows = Array.from({ length: BROKEN }, (_, i) => ({
@@ -114,16 +149,48 @@ const issueRows = Array.from({ length: BROKEN }, (_, i) => ({
 
 const answers = {
   settingsGet: () => settings,
-  catalogQuery: () => [],
+  catalogQuery: () => records,
   catalogCount: () => LIBRARY,
   catalogFacets: () => ({ artists: [], genres: [], charters: [], years: [] }),
   catalogDuplicates: () => ({
-    identical: [{ checksum: 'a'.repeat(32), copies: Array.from({ length: SPARE + 1 }, (_, i) => copy(i)) }],
+    identical: [],
     versions: [],
     alternates: [],
     totalCharts: LIBRARY,
     unidentifiedCharts: 0
   }),
+  playSummaries: () => [],
+  // No score files, in the shape Insights reads: it is one of the three views walked through
+  // with a chart selected, and a view that throws on the way would measure a crash screen.
+  playLifetime: () => ({
+    status: {
+      available: false,
+      reason: 'noFile',
+      scoreDataPath: null,
+      scoresExtPath: null,
+      lastImportAt: null,
+      usedBackup: false,
+      pairRefused: false,
+      folderSource: 'probe'
+    },
+    totals: null,
+    charts: []
+  }),
+  // Settings is another of the three, and asks these two as it mounts.
+  scoreFolderReport: () => ({
+    folder: null,
+    exists: false,
+    lookedFor: ['scoredata.bin', 'scoresext.bin'],
+    found: [],
+    quarantined: [],
+    usable: false
+  }),
+  sidecarStatus: () => ({ installed: true, version: '2024.08.06', path: '/s/bin' }),
+  existsByMeta: (keys) => (Array.isArray(keys) ? keys.map(() => false) : []),
+  // The chart page asks these two on mount, and it is where a row click lands below the
+  // breakpoint. Without an answer it throws and the view draws its crash screen instead.
+  chartLyricLines: () => ({ none: 'No vocals track in this chart' }),
+  updatesCheck: () => ({ verdicts: [] }),
   favouritesList: () => [],
   setlistsList: () =>
     Array.from({ length: SETLISTS }, (_, i) => ({
@@ -132,21 +199,13 @@ const answers = {
       createdAt: '2026-09-16T00:00:00.000Z',
       entries: []
     })),
-  downloadList: () =>
-    Array.from({ length: QUEUED }, (_, i) => ({
-      md5: String(i).padStart(32, '0'),
-      url: 'https://example.invalid/' + i,
-      folderName: 'chart-' + i,
-      status: i === 0 ? 'running' : 'queued',
-      percent: null,
-      message: null,
-      finalPath: null
-    })),
+  // Idle at load. The queue is pushed later, down the subscription main uses, so the resting
+  // column and the busy one are both measured in one window.
+  downloadList: () => [],
   issuesLast: () => issueRows,
   issuesFixable: () => [],
   backupsList: () => ({ backups: [], totalBytes: 0 }),
   playStatus: () => ({ available: false, reason: 'noFile', path: null, playCount: 0 }),
-  sidecarStatus: () => ({ installed: true, version: '2024.08.06' }),
   appUpdateStatus: () => ({
     currentVersion: '0.3.1',
     target: 'unpackaged',
@@ -163,17 +222,31 @@ const answers = {
     usable: false
   })
 }
+// The two things main pushes that the footer draws. Each subscription's callback is kept so the
+// harness can call it the way main would, and the stores under test cannot tell the difference.
+window.__push = { downloads: null, update: null }
 window.encore = new Proxy(
   {},
   {
     get(_target, key) {
       if (typeof key !== 'string') return undefined
       if (key === 'platform') return process.platform
+      if (key === 'onDownloadUpdate') return (cb) => ((window.__push.downloads = cb), () => {})
+      if (key === 'onAppUpdate') return (cb) => ((window.__push.update = cb), () => {})
       if (key.startsWith('on')) return () => () => {}
       return (...args) => Promise.resolve(answers[key] ? answers[key](...args) : undefined)
     }
   }
 )
+// Home asks Chorus Encore for its newest charts on mount. Answered from here with none, so this
+// run makes no request and Home draws the one row the catalog gave it.
+window.fetch = () =>
+  Promise.resolve(
+    new Response(JSON.stringify({ found: 0, out_of: 0, page: 1, data: [] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    })
+  )
 `
 )
 app.setPath('userData', path.join(scratch, 'userdata'))
@@ -182,15 +255,18 @@ app.commandLine.appendSwitch('disable-gpu')
 exitOnFailure('measure-sidebar')
 
 /**
- * Every nav row as layout has it, plus the room its label has left.
+ * Every row of the column as layout has it, plus the room its label has left.
  *
  * `clippedBy` is the number this script exists for: the label declares `nowrap` and an ellipsis,
  * so a positive value is text the user cannot read. `spare` is the same question asked the other
  * way round, in pixels the label still has, which is what makes the sweep below readable.
+ *
+ * The rows are every `.item` in the column, which is the eight in the list plus Downloads and
+ * Settings in the footer: all ten are the same control drawn by the same rule.
  */
 const SHAPE = `(() => {
   const nav = document.querySelector('nav.sidebar')
-  const rows = [...nav.querySelectorAll('.section .item')]
+  const rows = [...nav.querySelectorAll('.item')]
 
   // Width to two decimals as well as rounded: a label box 52.46px wide against text that needs
   // 52.46px is not short by half a pixel, and rounding one of the pair and not the other says it
@@ -219,25 +295,23 @@ const SHAPE = `(() => {
     rows: rows.map((row) => {
       const label = row.querySelector('.label')
       const count = row.querySelector('.count')
-      const glyph = row.querySelector('svg')
       return {
         says: label.textContent.trim(),
+        where: row.closest('.foot') === null ? 'list' : 'footer',
         figure: count === null ? null : count.textContent.trim(),
         pill: count !== null && count.classList.contains('pill'),
         row: box(row),
         label: box(label),
-        count: count === null ? null : box(count),
-        glyph: box(glyph),
         // What the label needs against what its box gives it.
         needs: textWidth(label, label.textContent.trim()),
         clippedBy: Math.max(0, label.scrollWidth - label.clientWidth),
         rowSideways: Math.round(row.scrollWidth - row.clientWidth)
       }
     }),
-    // One row's fixed furniture, which is what the sweep prices the label against: the row's own
-    // padding, the glyph, and the flex gaps either side of the label.
+    // One list row's fixed furniture, which is what the sweep prices the label against: the
+    // row's own padding, the glyph, and the flex gap either side of the label.
     frame: (() => {
-      const row = rows[0]
+      const row = nav.querySelector('.section .item')
       const s = getComputedStyle(row)
       return {
         track: Math.round(row.getBoundingClientRect().width),
@@ -247,65 +321,44 @@ const SHAPE = `(() => {
       }
     })(),
     // The mono face the figures are set in, priced per digit count, so the sweep can ask what a
-    // label has left beside a figure that is not on screen right now.
+    // label has left beside a figure that is not on screen right now. The pill is priced
+    // separately because it carries padding the quiet figures do not.
     figureWidths: (() => {
-      const count = nav.querySelector('.section .item .count')
-      if (count === null) return null
-      const s = getComputedStyle(count)
-      const pad = Math.round(parseFloat(s.paddingLeft) + parseFloat(s.paddingRight))
-      const samples = {}
-      for (const [digits, text] of [[1,'9'],[2,'99'],[3,'999'],[4,'9,999'],[5,'99,999'],[6,'999,999']]) {
-        samples[digits] = Math.round((textWidth(count, text) + pad) * 100) / 100
+      const quiet = nav.querySelector('.section .item .count:not(.pill)')
+      const pill = nav.querySelector('.section .item .count.pill')
+      const price = (count) => {
+        if (count === null) return null
+        const s = getComputedStyle(count)
+        const pad = parseFloat(s.paddingLeft) + parseFloat(s.paddingRight)
+        const samples = {}
+        for (const [digits, text] of [[1,'9'],[2,'99'],[3,'999'],[4,'9,999'],[5,'99,999'],[6,'999,999']]) {
+          samples[digits] = Math.round((textWidth(count, text) + pad) * 100) / 100
+        }
+        return samples
       }
-      return samples
+      return { quiet: price(quiet), pill: price(pill) }
     })(),
     labelWidths: (() => {
-      const label = nav.querySelector('.section .item .label')
       const out = {}
-      for (const row of rows) out[row.querySelector('.label').textContent.trim()] =
-        textWidth(label, row.querySelector('.label').textContent.trim())
+      for (const row of nav.querySelectorAll('.section .item')) {
+        const label = row.querySelector('.label')
+        out[label.textContent.trim()] = textWidth(label, label.textContent.trim())
+      }
       return out
     })()
   }
 })()`
 
 /**
- * The one row that can carry a figure and a chevron at once.
+ * Every block of the column, and whether any line of text in it is cut off.
  *
- * Downloads is not a destination: it opens a panel, and the open state draws a chevron at the
- * row's far edge (`.item.open::after`). The figure sits at that edge too, so the two would be
- * drawn on top of each other without the margin `.item.open .count` adds. Positive `clearance`
- * is the gap between them.
- */
-const CHEVRON = `(() => {
-  const row = [...document.querySelectorAll('nav.sidebar .section .item')]
-    .find(b => b.querySelector('.label').textContent.trim() === 'Downloads')
-  const count = row.querySelector('.count')
-  if (count === null) return null
-  const after = getComputedStyle(row, '::after')
-  const rowBox = row.getBoundingClientRect()
-  const chevronRight = rowBox.right - parseFloat(after.right)
-  const chevronLeft = chevronRight - parseFloat(after.width)
-  return {
-    open: row.classList.contains('open'),
-    countRight: Math.round(count.getBoundingClientRect().right * 10) / 10,
-    chevronLeft: Math.round(chevronLeft * 10) / 10,
-    clearance: Math.round((chevronLeft - count.getBoundingClientRect().right) * 10) / 10
-  }
-})()`
-
-/**
- * Every block above and below the nav, and whether any of its text is cut off.
- *
- * The nav rows have had a sweep since the figures went in; the five blocks around them had
- * nothing, which is how three source segments reached a build ellipsised to "Chorus Enc...",
- * "RhythmVe..." and "B...". Same three questions per line of text as the nav rows get: the box
- * layout gave it, the width the string actually needs in the face it is set in, and whether the
- * element is scrolling its own content, which is what an ellipsis is.
+ * The same three questions per line as the nav rows get: the box layout gave it, the width the
+ * string actually needs in the face it is set in, and whether the element is scrolling its own
+ * content, which is what an ellipsis is.
  *
  * `cut` is the one that decides. A line with `white-space: nowrap` reports `scrollWidth` past
- * `clientWidth` when it is ellipsised; a line that is allowed to wrap reports neither, so `needs`
- * being wider than the box is expected there and is reported as `wraps` rather than as a fault.
+ * `clientWidth` when it is ellipsised; a line that is allowed to wrap reports neither, so it is
+ * reported by how many lines it took instead.
  */
 const BLOCKS = `(() => {
   const nav = document.querySelector('nav.sidebar')
@@ -313,6 +366,7 @@ const BLOCKS = `(() => {
     const b = el.getBoundingClientRect()
     return {
       left: Math.round(b.left),
+      top: Math.round(b.top * 100) / 100,
       width: Math.round(b.width * 100) / 100,
       height: Math.round(b.height * 100) / 100
     }
@@ -352,99 +406,146 @@ const BLOCKS = `(() => {
   const all = (sel) => [...nav.querySelectorAll(sel)]
 
   const lines = []
-  lines.push(line('brand wordmark', one('.brand .wordmark')))
-  lines.push(line('brand sub', one('.brand .brand-sub')))
-  all('.game').forEach((g, i) => {
-    lines.push(line('game ' + i + ' label', g.querySelector('.game-label')))
-    lines.push(line('game ' + i + ' note', g.querySelector('.game-note')))
+  lines.push(line('wordmark', one('.brand .wordmark')))
+  lines.push(line('library', one('.library-name')))
+  all('.section-header').forEach((h, i) => lines.push(line('group ' + i, h)))
+  all('.item').forEach((row) => {
+    const name = row.querySelector('.label')
+    const count = row.querySelector('.count')
+    lines.push(line('row', name))
+    if (count !== null) lines.push(line('  its figure', count))
   })
-  all('.quick-btn').forEach((q, i) => {
-    lines.push(line('quick ' + i + ' label', q.querySelector('.quick-text b')))
-    lines.push(line('quick ' + i + ' note', q.querySelector('.quick-note')))
-  })
-  lines.push(line('source label', one('.group-label')))
-  all('.seg').forEach((seg, i) => lines.push(line('source ' + i, seg.querySelector('.seg-label'))))
-  lines.push(line('source note', one('.source-note')))
-  all('.section-header').forEach((h, i) => lines.push(line('section ' + i, h)))
-  lines.push(line('update line', one('.status-card .status-line')))
-  lines.push(line('sidecar line', one('.status-card .status-line.sub')))
-  all('.settings-link').forEach((b, i) => lines.push(line('link ' + i, b)))
-  lines.push(line('version', one('.version')))
+  lines.push(line('update label', one('.update .update-label')))
+  lines.push(line('update figure', one('.update .update-figure')))
 
   const blocks = [
     ['brand', '.brand'],
-    ['games', '.games'],
-    ['quick', '.quick'],
-    ['navwrap', '.navwrap'],
-    ['source well', '.source'],
+    ['library', '.library'],
+    ['list', '.navwrap'],
     ['footer', '.foot'],
-    ['status card', '.status-card']
-  ].map(([what, sel]) => ({ what, ...box(one(sel)) }))
+    ['downloads', '.item.downloads'],
+    ['update strip', '.update'],
+    ['settings row', '.settings-row']
+  ]
+    .map(([what, sel]) => [what, one(sel)])
+    .filter(([, el]) => el !== null)
+    .map(([what, el]) => ({ what, ...box(el) }))
 
-  const tiles = [
-    ['mark tile', '.mark-tile'],
-    ['game tile', '.game'],
-    ['quick row', '.quick-btn'],
-    ['quick icon', '.quick-icon'],
-    ['source row', '.seg'],
-    ['nav row', '.item']
-  ].map(([what, sel]) => ({ what, ...box(one(sel)) }))
-
-  return { lines: lines.filter(Boolean), blocks, tiles, column: box(nav) }
+  // Where the list begins, which is the other half of the finding: the old column's first nav
+  // row was 400px down.
+  const firstRow = nav.querySelector('.section .item')
+  return {
+    lines: lines.filter(Boolean),
+    blocks,
+    column: box(nav),
+    firstRowTop: Math.round(firstRow.getBoundingClientRect().top)
+  }
 })()`
 
 /**
- * What the nav has room for once the chrome around it has taken its share.
+ * What is on screen before anyone scrolls.
  *
- * The scroller is `.navwrap` and not the column, so the brand, the two tiles, the two quick
- * actions and the footer card are always on screen and the list is what gives way. `visible` is
- * the number that matters at a short window: how many nav rows are WHOLLY inside the scroller's
- * viewport before anyone scrolls, counted against the box rather than estimated from row heights.
+ * The list is the scroller and the blocks either side of it are not, so the brand, the library
+ * label and the footer are always on screen and the list is what gives way. `visible` is how
+ * many nav rows are WHOLLY inside the scroller's box, counted against the box rather than
+ * estimated from row heights, and `footer` is the same question asked of each footer control
+ * against the window.
  */
 const ROOM = `(() => {
   const nav = document.querySelector('nav.sidebar')
   const wrap = nav.querySelector('.navwrap')
-  // Both, because which of the two is the scroller depends on the column's height (see the
-  // media query in Sidebar.svelte). Counted against whichever box is actually clipping.
-  nav.scrollTop = 0
   wrap.scrollTop = 0
-  const navBox = nav.getBoundingClientRect()
-  const wrapBox = wrap.getBoundingClientRect()
-  const port = {
-    top: Math.max(navBox.top, wrapBox.top),
-    bottom: Math.min(navBox.bottom, wrapBox.bottom),
-    height: Math.min(navBox.bottom, wrapBox.bottom) - Math.max(navBox.top, wrapBox.top)
-  }
-  const rows = [...wrap.querySelectorAll('.section .item')]
+  const port = wrap.getBoundingClientRect()
+  const rows = [...wrap.querySelectorAll('.item')]
   const inside = rows.filter((r) => {
     const b = r.getBoundingClientRect()
     return b.top >= port.top - 0.5 && b.bottom <= port.bottom + 0.5
   })
-  const chrome = ['.brand', '.games', '.quick', '.foot'].map((sel) => {
-    const el = nav.querySelector(sel)
-    const s = getComputedStyle(el)
-    return Math.round((el.getBoundingClientRect().height + parseFloat(s.marginTop) + parseFloat(s.marginBottom)) * 10) / 10
+  // The list's own height, from the top of its first group to the bottom of its last.
+  // \`scrollHeight\` cannot say this: it is never less than the box, so a list with room to spare
+  // reports the box and the spare room reads as none.
+  const groups = [...wrap.children]
+  const content =
+    groups[groups.length - 1].getBoundingClientRect().bottom - groups[0].getBoundingClientRect().top
+  // The focus ring is drawn 4px outside a row: 2px of offset and 2px of line. The list is a
+  // scroller and clips what it holds, so the room between a row and the scroller's padding box
+  // is what decides whether the ring is whole. Every side of every row, worst case reported.
+  const RING = 4
+  const clip = {
+    left: port.left,
+    right: port.left + wrap.clientWidth,
+    top: port.top,
+    bottom: port.bottom
+  }
+  const ringRoom = Math.min(
+    ...rows.map((r) => {
+      const b = r.getBoundingClientRect()
+      return Math.min(b.left - clip.left, clip.right - b.right)
+    })
+  )
+  const last = rows[rows.length - 1].getBoundingClientRect()
+  const ringRoomBelow = wrap.scrollHeight - (last.bottom - port.top + wrap.scrollTop)
+  const footer = [...nav.querySelectorAll('.foot .item, .foot .update, .foot .keys')].map((el) => {
+    const b = el.getBoundingClientRect()
+    return {
+      what: el.classList.contains('update')
+        ? 'update strip'
+        : el.classList.contains('keys')
+          ? 'shortcuts cap'
+          : el.classList.contains('downloads')
+            ? 'Downloads'
+            : 'Settings',
+      whole: b.top >= -0.5 && b.bottom <= window.innerHeight + 0.5 && b.height > 0
+    }
   })
   return {
     column: Math.round(nav.getBoundingClientRect().height),
-    chrome,
-    chromeTotal: Math.round(chrome.reduce((a, b) => a + b, 0) * 10) / 10,
     port: Math.round(port.height * 10) / 10,
-    content: Math.round(wrap.scrollHeight * 10) / 10,
-    scrolls: wrap.scrollHeight > wrap.clientHeight + 0.5 || nav.scrollHeight > nav.clientHeight + 0.5,
+    content: Math.round(content * 10) / 10,
+    slack: Math.round((port.height - content) * 10) / 10,
+    scrolls: wrap.scrollHeight > wrap.clientHeight + 0.5,
+    columnScrolls: nav.scrollHeight > nav.clientHeight + 0.5,
     rows: rows.length,
     visible: inside.length,
-    lastVisible: inside.length === 0 ? null : inside[inside.length - 1].querySelector('.label').textContent.trim(),
-    columnScrolls: nav.scrollHeight > nav.clientHeight + 0.5,
-    columnContent: Math.round(nav.scrollHeight * 10) / 10
+    lastVisible:
+      inside.length === 0 ? null : inside[inside.length - 1].querySelector('.label').textContent.trim(),
+    ring: RING,
+    ringRoom: Math.round(ringRoom * 10) / 10,
+    ringRoomBelow: Math.round(ringRoomBelow * 10) / 10,
+    footer
   }
 })()`
 
-// Eleven rows: the ten views, of which the first nine carry Mod+1 to Mod+9, plus Downloads,
-// which opens a panel rather than a view and so carries no digit. A count rather than a
-// wait-for-any, because the sweep measures every label and a screenshot taken mid-render would
-// report boxes nobody will see.
-const NAV_READY = `document.querySelectorAll('nav.sidebar .section .item').length === 11`
+/**
+ * The view's width, and whether the chart panel is drawn beside it.
+ *
+ * `panel` is null when the panel is not in the document, 'hidden' when it is there and the
+ * breakpoint query has turned it off, and its width when it is drawn. `page` says whether the
+ * chart page is what the view is showing, which is where a row click lands below the breakpoint.
+ */
+const PANEL = `(() => {
+  const view = document.querySelector('.view')
+  const rail = document.querySelector('.app > .rail')
+  const bar = document.querySelector('.topbar')
+  const foot = document.querySelector('.app > .foot')
+  const width = (el) => Math.round(el.getBoundingClientRect().width)
+  return {
+    view: width(view),
+    panel: rail === null ? null : getComputedStyle(rail).display === 'none' ? 'hidden' : width(rail),
+    sidebar: width(document.querySelector('nav.sidebar')),
+    bar: width(bar),
+    foot: width(foot),
+    window: window.innerWidth,
+    page: document.querySelector('.view .detail') !== null,
+    crashed: document.querySelector('.view .fallback') !== null,
+    sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth
+  }
+})()`
+
+// Ten rows: eight in the list, which with Settings are the nine `Mod+1` to `Mod+9` reach, plus
+// Downloads, which opens a panel rather than a view. A count rather than a wait-for-any, because
+// the sweep measures every label and a reading taken mid-render would report boxes nobody sees.
+const NAV_READY = `document.querySelectorAll('nav.sidebar .item').length === 10`
 
 function report(label, shape) {
   console.log(`  ${label}`)
@@ -452,52 +553,54 @@ function report(label, shape) {
   for (const r of shape.rows) {
     const fig =
       r.figure === null ? '   -   ' : `${r.figure.padStart(7)}${r.pill ? ' pill' : '     '}`
-    const spare = Math.round((r.label.widthExact - r.needs) * 10) / 10
+    // No "spare" figure here: the label's box shrinks to its text, so the two are equal on every
+    // row that is not ellipsised and the difference says nothing. The sweep below is where the
+    // headroom is priced.
     console.log(
-      `    ${r.says.padEnd(13)} label ${String(r.label.width).padStart(3)}px, needs ${String(r.needs).padStart(6)}px, ` +
-        `${spare < 0 ? `SHORT BY ${-spare}px` : `${spare}px spare`}  ${
-          r.clippedBy > 0 ? `ELLIPSISED BY ${r.clippedBy}px` : 'whole'
-        }  figure ${fig}  ${r.rowSideways === 0 ? '' : 'ROW SCROLLS'}`
+      `    ${r.says.padEnd(22)} ${r.where.padEnd(6)} label ${String(r.label.width).padStart(3)}px, needs ${String(r.needs).padStart(6)}px  ` +
+        `${r.clippedBy > 0 ? `ELLIPSISED BY ${r.clippedBy}px` : 'whole'}  figure ${fig}  ${
+          r.rowSideways === 0 ? '' : 'ROW SCROLLS'
+        }`
     )
   }
 }
 
-/** Every block around the nav, its box, and every line of text it holds. */
+/** Every block of the column, its box, and every line of text it holds. */
 function blocks(shape) {
-  console.log('  blocks')
+  console.log(`  blocks        first nav row starts ${shape.firstRowTop}px down the column`)
   for (const b of shape.blocks) {
     console.log(
-      `    ${b.what.padEnd(13)} ${String(b.width).padStart(6)} x ${String(b.height).padStart(6)}`
-    )
-  }
-  console.log('  tiles')
-  for (const t of shape.tiles) {
-    console.log(
-      `    ${t.what.padEnd(13)} ${String(t.width).padStart(6)} x ${String(t.height).padStart(6)}`
+      `    ${b.what.padEnd(13)} ${String(b.width).padStart(6)} x ${String(b.height).padStart(6)} at y ${b.top}`
     )
   }
   console.log('  text')
+  let cut = 0
   for (const l of shape.lines) {
+    if (l.cut > 0) cut++
     const verdict =
       l.cut > 0 ? `CUT OFF BY ${l.cut}px` : l.lines > 1 ? `${l.lines} lines` : 'one line, whole'
     console.log(
-      `    ${l.what.padEnd(16)} box ${String(l.width).padStart(6)}px, needs ${String(l.needs).padStart(6)}px  ${verdict.padEnd(16)} "${l.says}"`
+      `    ${l.what.padEnd(14)} box ${String(l.width).padStart(6)}px, needs ${String(l.needs).padStart(6)}px  ${verdict.padEnd(16)} "${l.says}"`
     )
   }
+  console.log(`    ${cut === 0 ? 'no line is cut' : `${cut} LINE${cut === 1 ? '' : 'S'} CUT`}`)
 }
 
-/** The nav's share of the column once the four fixed blocks have taken theirs. */
-function room(r) {
+/** What is on screen without scrolling: the list's rows, and the footer under them. */
+function room(label, r) {
+  const footer = r.footer.map((f) => `${f.what} ${f.whole ? 'whole' : 'CUT'}`).join(', ')
   console.log(
-    `  room          column ${r.column}px, chrome ${r.chromeTotal}px ` +
-      `(brand ${r.chrome[0]}, games ${r.chrome[1]}, quick ${r.chrome[2]}, foot ${r.chrome[3]})`
+    `  room, ${label.padEnd(18)} column ${r.column}px, list port ${r.port}px holding ${r.content}px ` +
+      `(${r.slack >= 0 ? `${r.slack}px to spare` : `${-r.slack}px over`}), ` +
+      `${r.visible} of ${r.rows} nav rows whole without scrolling` +
+      (r.visible === r.rows || r.lastVisible === null ? '' : `, last is ${r.lastVisible}`) +
+      `  ${r.scrolls ? 'list scrolls' : 'list fits'}${r.columnScrolls ? '  COLUMN SCROLLS' : ''}`
   )
+  console.log(`                           footer: ${footer}`)
   console.log(
-    `                nav port ${r.port}px holding ${r.content}px, ` +
-      `${r.visible} of ${r.rows} rows whole without scrolling` +
-      (r.lastVisible === null ? '' : `, last is ${r.lastVisible}`) +
-      `  ${r.scrolls ? 'scrolls' : 'fits'}  ${r.columnScrolls ? 'column is the scroller' : 'navwrap is the scroller'}` +
-      `  column content ${r.columnContent}px`
+    `                           focus ring: ${r.ring}px drawn outside a row, the scroller leaves ` +
+      `${r.ringRoom}px at the sides and ${r.ringRoomBelow}px under the last row  ` +
+      `${r.ringRoom >= r.ring && r.ringRoomBelow >= r.ring ? 'whole' : 'CLIPPED'}`
   )
 }
 
@@ -507,19 +610,72 @@ function sweep(shape) {
   const room = frame.track - frame.padding - frame.glyph - frame.gap
   console.log(`  label sweep (row track ${frame.track}px, ${room}px for label plus figure)`)
   const digits = [0, 1, 2, 3, 4, 5, 6]
-  console.log(
-    `    ${'label'.padEnd(13)}${digits.map((d) => (d === 0 ? 'none' : `${d}d`).padStart(9)).join('')}`
-  )
-  for (const [name, width] of Object.entries(labelWidths)) {
-    const cells = digits.map((d) => {
-      const figure = d === 0 ? 0 : figureWidths[d] + frame.gap
-      const spare = Math.round((room - figure - width) * 10) / 10
-      return (spare < 0 ? `-${-spare}` : `${spare}`).padStart(9)
-    })
-    console.log(`    ${name.padEnd(13)}${cells.join('')}`)
+  for (const [kind, widths] of Object.entries(figureWidths)) {
+    if (widths === null) continue
+    console.log(
+      `    ${`beside a ${kind} figure`.padEnd(22)}${digits.map((d) => (d === 0 ? 'none' : `${d}d`).padStart(9)).join('')}`
+    )
+    for (const [name, width] of Object.entries(labelWidths)) {
+      const cells = digits.map((d) => {
+        const figure = d === 0 ? 0 : widths[d] + frame.gap
+        const spare = Math.round((room - figure - width) * 10) / 10
+        return (spare < 0 ? `-${-spare}` : `${spare}`).padStart(9)
+      })
+      console.log(`    ${name.padEnd(22)}${cells.join('')}`)
+    }
   }
   console.log('    negative is the pixels of label the ellipsis eats at that figure width')
 }
+
+function panel(label, p) {
+  const drawn =
+    p.panel === null
+      ? 'not in the document'
+      : p.panel === 'hidden'
+        ? 'hidden by the breakpoint'
+        : `${p.panel}px`
+  const adds = p.sidebar + p.view + (typeof p.panel === 'number' ? p.panel : 0)
+  console.log(
+    `    ${label.padEnd(34)} view ${String(p.view).padStart(4)}px, panel ${drawn.padEnd(24)} ` +
+      `sidebar ${p.sidebar} + view + panel = ${adds} of ${p.window}  ${adds === p.window ? 'ok' : 'DOES NOT ADD UP'}` +
+      `  bar ${p.bar}px, player ${p.foot}px${p.page ? '  chart page open' : ''}${p.crashed ? '  THE VIEW CRASHED' : ''}${p.sideways === 0 ? '' : '  DOCUMENT SCROLLS SIDEWAYS'}`
+  )
+}
+
+let shot = 0
+async function capture(win, width, height, name) {
+  if (SHOTS === '') return
+  fs.mkdirSync(SHOTS, { recursive: true })
+  const image = await win.webContents.capturePage()
+  shot += 1
+  fs.writeFileSync(
+    path.join(SHOTS, `${String(shot).padStart(2, '0')}-${width}x${height}-${name}.png`),
+    image.toPNG()
+  )
+}
+
+const push = (win, which, value) =>
+  evalIn(win, `window.__push.${which}(${JSON.stringify(value)}), 1`)
+
+const queue = Array.from({ length: QUEUED }, (_, i) => ({
+  md5: String(i).padStart(32, '0'),
+  url: 'https://example.invalid/' + i,
+  folderName: 'chart-' + i,
+  // A third finished, three running part-way, the rest waiting: every branch of the sentence
+  // the row draws, at the widest numbers it will ever have to hold.
+  status: i < QUEUED / 3 ? 'done' : i < QUEUED / 3 + 3 ? 'running' : 'queued',
+  percent: i >= QUEUED / 3 && i < QUEUED / 3 + 3 ? 50 : null,
+  message: null,
+  finalPath: null
+}))
+
+const update = (state) => ({
+  currentVersion: '0.5.0',
+  target: 'appimage',
+  canApply: true,
+  note: 'note',
+  state
+})
 
 app.on('window-all-closed', () => {})
 
@@ -540,40 +696,137 @@ app.whenReady().then(async () => {
     win.webContents.setFrameRate(30)
     await win.loadFile(path.join(here, '..', 'out', 'renderer', 'index.html'))
     await waitFor(win, NAV_READY, {
-      what: 'eleven nav rows',
-      context: `document.querySelectorAll('nav.sidebar .section .item').length + ' drawn'`
+      what: 'ten sidebar rows',
+      context: `document.querySelectorAll('nav.sidebar .item').length + ' drawn'`
     })
+    await waitFor(win, `document.querySelector('.home .row')`, { what: "Home's chart row" })
     await sleep(900)
 
-    console.log(`window ${width}x${height}`)
+    console.log(`\nwindow ${width}x${height}`)
     report('resting', await evalIn(win, SHAPE))
     blocks(await evalIn(win, BLOCKS))
-    room(await evalIn(win, ROOM))
+    room('resting', await evalIn(win, ROOM))
+    await capture(win, width, height, 'resting')
 
-    // The pill is published by the Issues view, not by the bridge, so it takes a visit. Back to
+    // The pill is published by the Health view, not by the bridge, so it takes a visit. Back to
     // Home afterwards, because what is being measured is the sidebar on an ordinary screen.
-    await clickNav(win, 'Issues')
+    await clickNav(win, 'Health')
     await waitFor(win, `document.querySelector('nav.sidebar .count.pill')`, {
-      what: "the Issues row's pill"
+      what: "the Health row's pill"
     })
     await clickNav(win, 'Home')
-    await sleep(600)
+    await waitFor(win, `document.querySelector('.home .row')`, { what: "Home's chart row" })
+    await sleep(400)
     const withPill = await evalIn(win, SHAPE)
     report('after a scan has been seen', withPill)
+    sweep(withPill)
 
-    // The downloads panel open, which is the only state where a figure and a chevron share a row.
-    await clickNav(win, 'Downloads')
-    await waitFor(win, `document.querySelector('nav.sidebar .item.open')`, {
-      what: 'the downloads row marked open'
+    // A queue, pushed the way main pushes one. The row becomes a card with a bar in it, which
+    // is taller than the row it was, and that height comes out of the list.
+    await push(win, 'downloads', queue)
+    await waitFor(win, `document.querySelector('nav.sidebar .item.downloads.busy')`, {
+      what: 'the Downloads row drawing progress'
     })
     await sleep(300)
-    const chevron = await evalIn(win, CHEVRON)
-    console.log(
-      `    downloads open  figure ends ${chevron.countRight}px, chevron starts ${chevron.chevronLeft}px, ` +
-        `${chevron.clearance < 0 ? `OVERLAPPING BY ${-chevron.clearance}px` : `${chevron.clearance}px clear`}`
-    )
+    report('while a queue is running', await evalIn(win, SHAPE))
+    room('queue running', await evalIn(win, ROOM))
 
-    sweep(withPill)
+    // The three states that light the strip above Settings, each at its longest.
+    for (const [name, state] of [
+      ['update offered', { kind: 'available', version: NEXT_VERSION }],
+      ['update coming down', { kind: 'downloading', version: NEXT_VERSION, percent: 100 }],
+      ['update ready', { kind: 'ready', version: NEXT_VERSION }]
+    ]) {
+      await push(win, 'update', update(state))
+      await waitFor(win, `document.querySelector('nav.sidebar .update')`, {
+        what: 'the lit update strip'
+      })
+      await sleep(200)
+      console.log(`  ${name}`)
+      blocks(await evalIn(win, BLOCKS))
+      // The worst case for height: the queue is still running under it.
+      room(`queue + ${name.replace('update ', '')}`, await evalIn(win, ROOM))
+    }
+    await capture(win, width, height, 'queue-and-update')
+
+    // The downloads panel open, which is the row's third state.
+    await evalIn(win, `document.querySelector('nav.sidebar .item.downloads').click(), 1`)
+    await waitFor(win, `document.querySelector('nav.sidebar .item.downloads.open')`, {
+      what: 'the Downloads row marked open'
+    })
+    await sleep(200)
+    const open = await evalIn(win, SHAPE)
+    const downloadsRow = open.rows.find((r) => r.where === 'footer' && r.says.endsWith(' done'))
+    console.log(
+      `  downloads panel open       row ${downloadsRow.row.width}x${downloadsRow.row.height}px, ` +
+        `${downloadsRow.clippedBy > 0 ? `LABEL ELLIPSISED BY ${downloadsRow.clippedBy}px` : 'label whole'}`
+    )
+    await evalIn(win, `document.querySelector('nav.sidebar .item.downloads').click(), 1`)
+
+    // Back to the quiet footer for the panel leg, so the two measurements do not share a state.
+    await push(win, 'downloads', [])
+    await push(win, 'update', update({ kind: 'current' }))
+    await waitFor(win, `document.querySelector('nav.sidebar .update') === null`, {
+      what: 'the update strip going quiet'
+    })
+    await sleep(200)
+
+    // The chart panel, and what the view is given back when it is not drawn.
+    console.log('  chart panel')
+    const before = await evalIn(win, PANEL)
+    panel('nothing selected', before)
+    await evalIn(win, `document.querySelector('.home .row').click(), 1`)
+    await sleep(500)
+    const selected = await evalIn(win, PANEL)
+    panel('a chart selected on Home', selected)
+    await capture(win, width, height, 'chart-selected')
+
+    if (typeof selected.panel === 'number') {
+      const close = `document.querySelector('.rail button.close')`
+      await waitFor(win, close, { what: "the chart panel's close control" })
+      await evalIn(win, `${close}.click(), 1`)
+      await waitFor(win, `document.querySelector('.app > .rail') === null`, {
+        what: 'the chart panel leaving the document'
+      })
+      await sleep(200)
+      const closed = await evalIn(win, PANEL)
+      panel('after its close control', closed)
+
+      await evalIn(win, `document.querySelector('.home .row').click(), 1`)
+      await waitFor(win, `document.querySelector('.app > .rail')`, {
+        what: 'the chart panel opening again'
+      })
+      for (const label of ['Settings', 'Insights', 'Metadata']) {
+        await clickNav(win, label)
+        await waitFor(win, `${navRow(label)}.getAttribute('aria-current') === 'page'`, {
+          what: `the ${label} row marked as the page`
+        })
+        await sleep(300)
+        const there = await evalIn(win, PANEL)
+        panel(`on ${label}, chart still selected`, there)
+        if (there.crashed) throw new Error(`${label} drew its crash screen under this fake bridge`)
+      }
+      await capture(win, width, height, 'metadata-no-panel')
+      await clickNav(win, 'Home')
+      await waitFor(win, `document.querySelector('.app > .rail')`, {
+        what: 'the chart panel coming back on Home'
+      })
+      await sleep(300)
+      const back = await evalIn(win, PANEL)
+      panel('back on Home', back)
+      console.log(
+        `    verdict                            the view is ${before.view}px without the panel and ${selected.view}px with it; ` +
+          `${closed.view === before.view && back.view === selected.view ? 'it gets the width back' : 'THE WIDTH DID NOT COME BACK'}`
+      )
+    } else {
+      console.log(
+        `    verdict                            under the breakpoint: ${
+          selected.page && selected.view === before.view
+            ? 'the row opened the chart page and the view kept its width'
+            : 'THE ROW DID NOT OPEN THE CHART PAGE'
+        }`
+      )
+    }
 
     win.destroy()
   }

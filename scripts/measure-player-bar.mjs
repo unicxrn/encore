@@ -435,14 +435,14 @@ app.whenReady().then(async () => {
     console.log(`window ${width}x${height}`)
     report('idle', await evalIn(win, SHAPE))
 
-    // Installed, then the chart, then its Preview tab, then Play. The rail is not in this path on
+    // Library, then the chart, then its Preview tab, then Play. The rail is not in this path on
     // purpose: below the shell's breakpoint there is no rail to press Play in.
     //
     // The signal that a chart has landed is the track on the second line and not the title
     // above it: the bar draws a title whether or not anything is previewing now, so waiting on
     // that would pass at once and report the resting bar as the playing one.
-    await clickNav(win, 'Installed')
-    await waitFor(win, `document.querySelector('button.row')`, { what: 'a row in Installed' })
+    await clickNav(win, 'Library')
+    await waitFor(win, `document.querySelector('button.row')`, { what: 'a row in Library' })
     await evalIn(win, `document.querySelector('button.row').click(), 1`)
     // Kept and kept non-fatal: it is the only route to a preview at 960 and 1120, where the
     // rail is `display: none` and has no Play to press. See the note at the top for what
@@ -472,11 +472,15 @@ app.whenReady().then(async () => {
     // one most previews come from. It registers a viewport of its own, so the answer to `ceded`
     // has to be the same one; this is what checks that rather than assuming it. Above the
     // shell's breakpoint only: below it the column is `display: none` and has no Play button.
-    if (await evalIn(win, `getComputedStyle(document.querySelector('.rail')).display !== 'none'`)) {
-      await clickNav(win, 'Installed')
-      await waitFor(win, `document.querySelector('button.row')`, { what: 'a row in Installed' })
-      const fill = `[...document.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') || '').startsWith('Preview '))`
-      await waitFor(win, fill, { what: "a row's Preview button" })
+    //
+    // The question is put to a row's Preview button and not to the rail. The rail is drawn on
+    // demand, so before a chart is selected there may be no rail to ask; the button is hidden
+    // by the same media query that hides the rail, and it is always in the list.
+    await clickNav(win, 'Library')
+    await waitFor(win, `document.querySelector('button.row')`, { what: 'a row in Library' })
+    const fill = `[...document.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') || '').startsWith('Preview '))`
+    await waitFor(win, fill, { what: "a row's Preview button" })
+    if (await evalIn(win, `getComputedStyle(${fill}).display !== 'none'`)) {
       await evalIn(win, `${fill}.click(), 1`)
       await waitFor(win, `document.querySelector('.rail .preview button.play')`, {
         what: "the rail's Play"

@@ -424,7 +424,7 @@ app.whenReady().then(async () => {
 
   const view = process.env.VIEW || 'list'
   if (view === 'installed') {
-    await clickNav(win, 'Installed')
+    await clickNav(win, 'Library')
   } else {
     // The store's default layout is grid, so both of these are chosen rather than assumed.
     await openExplore(win, { mode: view === 'grid' ? 'Grid' : 'List' })

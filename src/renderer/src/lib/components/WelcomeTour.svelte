@@ -38,13 +38,17 @@
    * sidebar icon fails there instead of drifting here.
    *
    * Copy is written to be read once by someone who has never opened the app. No screen says more
-   * than the view it describes can do; the Issues claims are the ones fix.ts enforces, and the
-   * Stats screen's "only reads them" is what src/main/play/read-only.test.ts holds to.
+   * than the view it describes can do; the Health claims are the ones fix.ts enforces, and the
+   * Insights screen's "only reads them" is what src/main/play/read-only.test.ts holds to.
    *
-   * Two screens were rewritten when the shell moved under them. Installed gained filters and
+   * Two screens were rewritten when the shell moved under them. Library gained filters and
    * Explore's rows stopped opening a page, so "a filter box" and "open a chart" had both gone
-   * false; the preview both of them now point at is the rail beside the list, named here by
+   * false; the preview both of them now point at is the panel beside the list, named here by
    * what it does rather than by where it sits, because below 1120px it is not beside anything.
+   *
+   * Three titles are the sidebar's newer names for the same views: Library was Installed, Health
+   * was Issues and Insights was Statistics. Only the names moved; each screen still opens the
+   * view it always did.
    */
   const SCREENS: readonly Screen[] = [
     {
@@ -56,12 +60,12 @@
       glyph: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z'
     },
     {
-      title: 'Installed',
+      title: 'Library',
       view: 'library',
       body:
         'Every chart in your library, with filters to narrow it down by artist, charter, year ' +
         'or length. Pick one to see its difficulties and hear a preview.',
-      glyph: 'M4 5h16M4 12h16M4 19h10'
+      glyph: 'M4 5h16M4 10h16M4 15h10M4 20h7'
     },
     {
       title: 'Explore',
@@ -69,17 +73,16 @@
       body:
         'Search Chorus Encore, the community chart database. Pick a result to see what it holds ' +
         'and hear it before you download, or tick several rows and take them all at once.',
-      glyph: 'M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14Zm9 16-3.5-3.5'
+      glyph: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zm9 16-3.6-3.6'
     },
     {
-      title: 'Issues',
+      title: 'Health',
       view: 'tools',
       body:
         'A scan finds problems in your charts and offers a fix for the ones it can correct ' +
         'safely. Fixes never change the identity Clone Hero matches charts by, so multiplayer ' +
         'keeps working, and every fix can be undone.',
-      glyph:
-        'M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm7 4.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z'
+      glyph: 'M12 3 5 6v5.5c0 4.4 3 8.3 7 9.5 4-1.2 7-5.1 7-9.5V6z'
     },
     {
       title: 'Asset Studio',
@@ -87,17 +90,16 @@
       body:
         'Adds album art, a background image or video, and lyrics to charts that lack them. It ' +
         'lists the charts still missing something, so you can work through them.',
-      glyph:
-        'M12 3v10.5M9.5 12.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7ZM12 6c2 0 3-1 5-1v4c-2 0-3 1-5 1'
+      glyph: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4'
     },
     {
-      title: 'Statistics',
+      title: 'Insights',
       view: 'stats',
       body:
         'What Clone Hero says you have played, read from its own score files: how much of your ' +
         'library you have touched, the charters you go back to, and what you played last. ' +
         'Encore only reads them.',
-      glyph: 'M4 19.5h16M7 19V11m5 8V5.5m5 13.5v-6'
+      glyph: 'M4 20V10m6 10V4m6 16v-7m6 7H2'
     }
   ]
 
@@ -139,7 +141,7 @@
 
   /**
    * Whether the screen on show has a door: a view of its own, and a library for that view to
-   * show. On a first run there is no folder yet and the picker is underneath, so opening Installed
+   * show. On a first run there is no folder yet and the picker is underneath, so opening Library
    * would put an empty list over the question that fills it; `hasLibrary` is false until the
    * folder is set, and false before settings load, so the buttons never flash on a cold start.
    */
@@ -217,7 +219,14 @@
     {#key step}
       <div class="screen">
         <div class="glyph" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
             <path d={screen.glyph} />
           </svg>
         </div>
@@ -251,7 +260,7 @@
 </div>
 
 <style>
-  /* Same overlay geometry as the shortcut sheet and the Issues confirmation: one modal shape.
+  /* Same overlay geometry as the shortcut sheet and Health's repair confirmation: one modal shape.
      Stacked one step BELOW the sheet (60) so that ? can open the sheet over this, which the last
      screen promises. */
   .tour {
@@ -325,7 +334,7 @@
        the two-line screens and the three-line ones. Measured in the running app at the card's
        one width (560px, at both 960 and 1280 wide): 9px text offset + 23px title + 8px gap +
        67px of body (three lines at 14px x 1.6) + the 18px padding below = 125px. Without it the
-       card was 217px on Installed and 234px on Issues, and Next moved 17px between them. */
+       card was 217px on Library and 234px on Health, and Next moved 17px between them. */
     min-height: 125px;
     padding-bottom: 18px;
     animation: fade-in var(--t-fast) var(--ease);

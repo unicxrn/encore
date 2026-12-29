@@ -29,26 +29,34 @@ export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 export const evalIn = (win, code) => win.webContents.executeJavaScript(code, true)
 
 /**
- * A sidebar nav row, addressed by the label beside its glyph.
+ * A sidebar row, addressed by the label beside its glyph.
  *
- * The row is `<button class="item">` holding a glyph, `<span class="label">` and, on five of the
- * eleven rows, a `<span class="count">`. The count is why matching the button's whole text broke:
- * it is inside the button, so `textContent` carries it. The label span never does, and neither
- * does it carry the row's `aria-label`, which spells the same figure out in words for a screen
- * reader. Reading the label alone is therefore immune to a row gaining, losing or changing a
- * count, which is the change that actually keeps happening.
+ * The row is `<button class="item">` holding a glyph, `<span class="label">` and, on some rows,
+ * a `<span class="count">`. The count is why matching the button's whole text broke: it is
+ * inside the button, so `textContent` carries it. The label span never does, and neither does it
+ * carry the row's `aria-label`, which spells the same figure out in words for a screen reader.
+ * Reading the label alone is therefore immune to a row gaining, losing or changing a count,
+ * which is the change that actually keeps happening.
  *
- * A row renamed outright ("Assets" became "Asset Studio", "Stats" became "Statistics") still
- * misses, because nothing in the DOM identifies a row except what it says. That is the reason
- * `clickNav` prints the labels it did find: a rename then costs one legible error instead of
- * forty seconds of silence and a wrong diagnosis.
+ * Every `.item` in the column and not only the ones in the two groups: Downloads and Settings
+ * are drawn in the footer under the list, and they are rows like any other to a harness that
+ * wants to press one. The Downloads row's label reads "Downloads" only while nothing is
+ * downloading; with a queue running it draws the progress instead, so a harness that fills the
+ * queue should press `nav.sidebar .item.downloads` and not look for it by name.
+ *
+ * A row renamed outright still misses, because nothing in the DOM identifies a row except what
+ * it says: "Installed" became "Library", "Statistics" became "Insights", "Issues" became
+ * "Health" and "Metadata editor" became "Metadata", and Duplicates stopped being a row at all:
+ * it is opened from the card on Health. That is the reason `clickNav` prints the labels it did
+ * find: a rename then costs one legible error instead of forty seconds of silence and a wrong
+ * diagnosis.
  */
 export const navRow = (label) =>
-  `[...document.querySelectorAll('nav.sidebar .section .item')]` +
+  `[...document.querySelectorAll('nav.sidebar .item')]` +
   `.find(b => b.querySelector('.label')?.textContent.trim() === ${JSON.stringify(label)})`
 
-/** Every nav label on screen, for the message a missed row prints. */
-const NAV_LABELS = `[...document.querySelectorAll('nav.sidebar .section .item .label')].map(e => e.textContent.trim()).join(', ')`
+/** Every row label on screen, for the message a missed row prints. */
+const NAV_LABELS = `[...document.querySelectorAll('nav.sidebar .item .label')].map(e => e.textContent.trim()).join(', ')`
 
 /**
  * A button whose whole visible text is `text`.
@@ -61,16 +69,13 @@ export const buttonNamed = (text) =>
   `[...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(text)})`
 
 /**
- * One of the sidebar's quick action tiles, addressed by its own name.
+ * The title bar's Surprise me button.
  *
- * The same shape of problem as the nav rows, and it bit at the same time: the tile draws a name
- * in a `<b>` over a note in a `<span>`, so "Surprise me" is "Surprise me Five charts at random"
- * to `textContent`, and every exact match on the whole tile stopped matching when the note was
- * added. The `<b>` is the name on its own.
+ * It was a tile in the sidebar, addressed by the name in its `<b>`; the tiles are gone and it is
+ * a glyph beside the search field now, so there is no text to match at all. Its `aria-label` is
+ * the name, and its class is the shorter way to say the same thing.
  */
-export const quickAction = (label) =>
-  `[...document.querySelectorAll('.quick-btn')]` +
-  `.find(b => b.querySelector('.quick-text b')?.textContent.trim() === ${JSON.stringify(label)})`
+export const SURPRISE = `document.querySelector('.topbar button.surprise')`
 
 /** A button whose `aria-label` is exactly `label`. */
 export const buttonLabelled = (label) =>
