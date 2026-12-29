@@ -3,7 +3,8 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { tmpDir } from '../../../test/helpers/tmp'
 import type { DuplicateCopy, DuplicateReport } from '../../shared/duplicates'
-import { chartSizeOnDisk, withCopySizes } from './chart-size'
+import { chartSizeOnDisk, measureFolder, measureSng, withCopySizes } from './chart-size'
+import { VIDEO_ON_DISK_RE, VIDEO_RE } from './media-re'
 
 const copy = (path: string): DuplicateCopy => ({
   path,
@@ -102,5 +103,132 @@ describe('withCopySizes', () => {
     expect(after.versions[0].copies[0].sizeBytes).toBeNull()
     expect(after.alternates[0].charters[0].copies[0].sizeBytes).toBeNull()
     expect(sizeOf.mock.calls).toEqual([['/lib/a'], ['/lib/b']])
+  })
+})
+
+/**
+ * A video by what is on the disk, which is a wider thing than a video Clone Hero will play.
+ */
+describe('VIDEO_ON_DISK_RE', () => {
+  it('matches everything VIDEO_RE matches', () => {
+    for (const name of ['video.mp4', 'VIDEO.MP4', 'bg.webm', 'a.b.mkv', 'x.avi', 'clip.mov']) {
+      expect(VIDEO_RE.test(name), name).toBe(true)
+      expect(VIDEO_ON_DISK_RE.test(name), name).toBe(true)
+    }
+  })
+
+  it('also matches a video switched off by renaming it', () => {
+    // The file the scanner's own notes single out: not a video to the game, and 2.36 GiB of a
+    // 207 chart library.
+    for (const name of [
+      'video.mp4.disabled',
+      'video.webm.bak',
+      'Video.MKV.off',
+      'video.mp4.part'
+    ]) {
+      expect(VIDEO_RE.test(name), name).toBe(false)
+      expect(VIDEO_ON_DISK_RE.test(name), name).toBe(true)
+    }
+  })
+
+  it('does not match what is not a video', () => {
+    for (const name of [
+      'notes.chart',
+      'song.ogg',
+      'album.png',
+      'mp4',
+      'video',
+      'video.mp4.a.b',
+      'mp4.txt'
+    ]) {
+      expect(VIDEO_ON_DISK_RE.test(name), name).toBe(false)
+    }
+  })
+})
+
+describe('measureFolder', () => {
+  const chartDir = (files: Record<string, number>): string => {
+    const dir = join(tmpDir('measure'), 'Rush - YYZ')
+    for (const [name, bytes] of Object.entries(files)) {
+      mkdirSync(join(dir, name, '..'), { recursive: true })
+      writeFileSync(join(dir, name), 'x'.repeat(bytes))
+    }
+    return dir
+  }
+
+  it('sums every file, and the videos among them', () => {
+    const dir = chartDir({ 'notes.chart': 60, 'song.ini': 40, 'song.ogg': 900, 'video.mp4': 5000 })
+    expect(measureFolder(dir)).toEqual({ sizeBytes: 6000, videoBytes: 5000 })
+  })
+
+  it('counts a video that has been switched off as video', () => {
+    const dir = chartDir({ 'notes.chart': 100, 'video.mp4.disabled': 7000 })
+    expect(measureFolder(dir)).toEqual({ sizeBytes: 7100, videoBytes: 7000 })
+  })
+
+  it('counts every video when a chart keeps more than one', () => {
+    const dir = chartDir({ 'notes.chart': 100, 'video.mp4': 3000, 'video.webm': 2000 })
+    expect(measureFolder(dir)).toEqual({ sizeBytes: 5100, videoBytes: 5000 })
+  })
+
+  it('reports no video for a chart that has none', () => {
+    expect(measureFolder(chartDir({ 'notes.chart': 100 }))).toEqual({
+      sizeBytes: 100,
+      videoBytes: 0
+    })
+  })
+
+  it('walks subfolders for both numbers', () => {
+    const dir = chartDir({ 'notes.chart': 100, 'extras/video.mp4': 400, 'extras/readme.txt': 10 })
+    expect(measureFolder(dir)).toEqual({ sizeBytes: 510, videoBytes: 400 })
+  })
+
+  it('is the same total the duplicate report prints for the same folder', () => {
+    // One definition of a chart's size. Two screens printing two numbers for one chart is the
+    // failure this pins against.
+    const dir = chartDir({ 'notes.chart': 100, 'video.mp4': 400, 'extras/album.png': 33 })
+    expect(measureFolder(dir).sizeBytes).toBe(chartSizeOnDisk(dir))
+  })
+
+  it('does not follow a symlink out of the chart, for either number', () => {
+    const root = tmpDir('measure-link')
+    const elsewhere = join(root, 'elsewhere')
+    mkdirSync(elsewhere)
+    writeFileSync(join(elsewhere, 'video.mp4'), 'v'.repeat(5000))
+    const dir = join(root, 'chart')
+    mkdirSync(dir)
+    writeFileSync(join(dir, 'notes.chart'), 'x'.repeat(10))
+    symlinkSync(join(elsewhere, 'video.mp4'), join(dir, 'video.mp4'))
+    expect(measureFolder(dir)).toEqual({ sizeBytes: 10, videoBytes: 0 })
+  })
+
+  it('throws for a folder it cannot read, so "could not look" is not stored as "empty"', () => {
+    expect(() => measureFolder(join(tmpDir('measure-missing'), 'gone'))).toThrow()
+  })
+})
+
+describe('measureSng', () => {
+  it('is the size of the archive, with its video entries as the video share', () => {
+    expect(
+      measureSng(10_000, [
+        { fileName: 'notes.mid', byteLength: 500 },
+        { fileName: 'song.opus', byteLength: 3000 },
+        { fileName: 'video.webm', byteLength: 6000 }
+      ])
+    ).toEqual({ sizeBytes: 10_000, videoBytes: 6000 })
+  })
+
+  it('counts a switched-off video packed into an archive too', () => {
+    expect(measureSng(900, [{ fileName: 'video.mp4.disabled', byteLength: 800 }])).toEqual({
+      sizeBytes: 900,
+      videoBytes: 800
+    })
+  })
+
+  it('reports no video for an archive without one', () => {
+    expect(measureSng(900, [{ fileName: 'notes.chart', byteLength: 800 }])).toEqual({
+      sizeBytes: 900,
+      videoBytes: 0
+    })
   })
 })

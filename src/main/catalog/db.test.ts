@@ -1,8 +1,14 @@
 import Database from 'better-sqlite3'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { mkdirSync } from 'node:fs'
+import {
+  createShippedCatalog,
+  SHIPPED_SCHEMA_VERSIONS,
+  type ShippedRow
+} from '../../../test/helpers/schema-catalog'
 import { createV1Catalog } from '../../../test/helpers/v1-catalog'
-import { openCatalog, SCHEMA_VERSION } from './db'
+import { openCatalog, SCAN_VERSION, SCHEMA_VERSION } from './db'
 import {
   EIGHT_TAG_CHARTER,
   EIGHT_TAG_CHARTER_TEXT,
@@ -458,6 +464,378 @@ describe('stripped name migration', () => {
       })
       expect(search(db, EIGHT_TAG_CHARTER_TEXT)).toEqual(['/lib/late'])
       expect(search(db, 'color')).toEqual([])
+      db.close()
+    })
+  })
+})
+
+/**
+ * Schema 11 against the catalogs users actually have.
+ *
+ * `test/fixtures/catalog-schemas/` holds `sqlite_master` as each published revision's own
+ * `openCatalog` wrote it, so these open the real thing at every version from 0.1.0's 4 to the
+ * 10 that 0.4.1 shipped, and not a shape rebuilt from this revision's memory of it.
+ */
+describe('a catalog left behind by every published schema version', () => {
+  const NOW = Date.UTC(2026, 11, 29, 12)
+  const rows: ShippedRow[] = [
+    {
+      path: '/lib/firestarter',
+      chartType: 'folder',
+      modifiedTime: NOW - 5_000,
+      name: `${TAGGED_CHARTER} theme`,
+      artist: 'The Prodigy',
+      charter: EIGHT_TAG_CHARTER,
+      genre: '<color=#ff0000>Big Beat</color>'
+    },
+    { path: '/lib/plain.sng', chartType: 'sng', modifiedTime: NOW - 9_000, name: 'Everlong' },
+    { path: '/lib/untitled', chartType: 'folder', modifiedTime: NOW - 7_000 }
+  ]
+
+  for (const version of SHIPPED_SCHEMA_VERSIONS) {
+    describe(`version ${version}`, () => {
+      const open = (): Database.Database => {
+        const file = tmpDb()
+        createShippedCatalog(file, version, rows)
+        return openCatalog(file, { now: () => NOW, pathCreatedAt: () => null })
+      }
+
+      it('opens into exactly the shape a fresh catalog has, at the current version', () => {
+        const db = open()
+        const fresh = openCatalog(tmpDb())
+        expect(columnNames(db).sort()).toEqual(columnNames(fresh).sort())
+        expect(indexNames(db).sort()).toEqual(indexNames(fresh).sort())
+        expect(db.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION)
+        const tables = (d: Database.Database): string[] =>
+          (
+            d
+              .prepare(`SELECT name FROM sqlite_master WHERE type IN ('table', 'view', 'trigger')`)
+              .all() as { name: string }[]
+          )
+            .map((r) => r.name)
+            .sort()
+        expect(tables(db)).toEqual(tables(fresh))
+        db.close()
+        fresh.close()
+      })
+
+      it('keeps every row, and what each one said', () => {
+        const db = open()
+        expect(
+          db.prepare(`SELECT path, name, charter, genre FROM charts ORDER BY path`).all()
+        ).toEqual([
+          {
+            path: '/lib/firestarter',
+            name: `${TAGGED_CHARTER} theme`,
+            charter: EIGHT_TAG_CHARTER,
+            genre: '<color=#ff0000>Big Beat</color>'
+          },
+          { path: '/lib/plain.sng', name: 'Everlong', charter: null, genre: null },
+          { path: '/lib/untitled', name: null, charter: null, genre: null }
+        ])
+        db.close()
+      })
+
+      it('leaves the rows at the scan version they had, so nothing is re-read', () => {
+        // The claim SCAN_VERSION's comment makes for schema 11, held to: the migration fills
+        // every new column that can be filled without a scan, and asks for no scan to do it.
+        expect(SCAN_VERSION).toBe(7)
+        const db = open()
+        expect(db.prepare(`SELECT DISTINCT scanVersion AS v FROM charts`).all()).toEqual([{ v: 7 }])
+        db.close()
+      })
+
+      it('finds a chart by the name on screen', () => {
+        const db = open()
+        const found = db
+          .prepare(
+            `SELECT charts.path AS p FROM charts_fts JOIN charts ON charts.id = charts_fts.rowid
+						 WHERE charts_fts MATCH ?`
+          )
+          .all(`"${EIGHT_TAG_CHARTER_TEXT}"*`)
+        expect(found).toEqual([{ p: '/lib/firestarter' }])
+        db.close()
+      })
+
+      it('dates every row, strips every genre, and measures nothing', () => {
+        const db = open()
+        expect(
+          db
+            .prepare(
+              `SELECT path, addedAt, genreStripped, sizeBytes, videoBytes FROM charts ORDER BY path`
+            )
+            .all()
+        ).toEqual([
+          {
+            path: '/lib/firestarter',
+            addedAt: NOW - 5_000,
+            genreStripped: 'Big Beat',
+            sizeBytes: null,
+            videoBytes: null
+          },
+          {
+            path: '/lib/plain.sng',
+            addedAt: NOW - 9_000,
+            genreStripped: null,
+            sizeBytes: null,
+            videoBytes: null
+          },
+          {
+            path: '/lib/untitled',
+            addedAt: NOW - 7_000,
+            genreStripped: null,
+            sizeBytes: null,
+            videoBytes: null
+          }
+        ])
+        db.close()
+      })
+
+      it('enters each titled chart under its readable names, and the untitled one not at all', () => {
+        // Readable even from a version that predates the stripped columns: the entry is made
+        // after the backfill that computes them, or this chart would be entered under eight
+        // colour tags and no later scan of it would find the entry.
+        const db = open()
+        expect(
+          db.prepare(`SELECT name, artist, charter, addedAt FROM chart_added ORDER BY name`).all()
+        ).toEqual([
+          { name: 'Everlong', artist: '', charter: '', addedAt: NOW - 9_000 },
+          {
+            name: `${TAGGED_CHARTER_TEXT} theme`,
+            artist: 'The Prodigy',
+            charter: EIGHT_TAG_CHARTER_TEXT,
+            addedAt: NOW - 5_000
+          }
+        ])
+        db.close()
+      })
+
+      it('changes nothing the second time it is opened', () => {
+        const file = tmpDb()
+        createShippedCatalog(file, version, rows)
+        openCatalog(file, { now: () => NOW, pathCreatedAt: () => null }).close()
+        const before = new Database(file)
+        const snapshot = before.prepare(`SELECT * FROM charts ORDER BY path`).all()
+        const entries = before.prepare(`SELECT * FROM chart_added ORDER BY name`).all()
+        before.close()
+        // A different clock and different evidence, both earlier: a second open that
+        // re-estimated would move every date.
+        const db = openCatalog(file, { now: () => NOW - 60_000, pathCreatedAt: () => 1 })
+        expect(db.prepare(`SELECT changes() AS n`).get()).toEqual({ n: 0 })
+        expect(db.prepare(`SELECT * FROM charts ORDER BY path`).all()).toEqual(snapshot)
+        expect(db.prepare(`SELECT * FROM chart_added ORDER BY name`).all()).toEqual(entries)
+        db.close()
+      })
+    })
+  }
+})
+
+/**
+ * What a library sees the first time 0.5 opens it: when each chart was added.
+ *
+ * Nothing recorded that before schema 11, so the migration has to estimate it, and the estimate
+ * that makes the feature useless is the easy one: every chart dated at the moment of the
+ * upgrade. catalog/added.ts says what is used instead and why. The clock and the filesystem are
+ * both handed in here, so each case states its evidence and nothing depends on the disk the
+ * suite happens to run on.
+ */
+describe('dating the charts of a catalog that predates the added date', () => {
+  const NOW = Date.UTC(2026, 11, 29, 12)
+  const DAY = 86_400_000
+
+  const migrate = (
+    rows: ShippedRow[],
+    created: Record<string, number | null> = {}
+  ): Database.Database => {
+    const file = tmpDb()
+    createShippedCatalog(file, 10, rows)
+    return openCatalog(file, { now: () => NOW, pathCreatedAt: (path) => created[path] ?? null })
+  }
+
+  const dates = (db: Database.Database): Record<string, number | null> =>
+    Object.fromEntries(
+      (
+        db.prepare(`SELECT path, addedAt FROM charts`).all() as { path: string; addedAt: number }[]
+      ).map((r) => [r.path, r.addedAt])
+    )
+
+  const chart = (path: string, name: string | null, modifiedTime: number): ShippedRow => ({
+    path,
+    chartType: 'folder',
+    name,
+    artist: name === null ? null : 'Rush',
+    charter: name === null ? null : 'Ann',
+    modifiedTime
+  })
+
+  it('uses the creation time of the path when that is the earlier evidence', () => {
+    // The ordinary case, and the reason the migration looks at the disk at all. Every one of
+    // these rows was last written on the same afternoon (a SCAN_VERSION bump rewrites the whole
+    // library), and the charts arrived over two years.
+    const rescanned = NOW - 30 * DAY
+    const db = migrate(
+      [
+        chart('/lib/a', 'A', rescanned),
+        chart('/lib/b', 'B', rescanned + 1),
+        chart('/lib/c', 'C', rescanned + 2)
+      ],
+      { '/lib/a': NOW - 700 * DAY, '/lib/b': NOW - 400 * DAY, '/lib/c': NOW - 31 * DAY }
+    )
+    expect(dates(db)).toEqual({
+      '/lib/a': NOW - 700 * DAY,
+      '/lib/b': NOW - 400 * DAY,
+      '/lib/c': NOW - 31 * DAY
+    })
+    db.close()
+  })
+
+  it('uses the time the row was last written when that is earlier than the path', () => {
+    // A library copied to a new disk last week: every path was created then, and Encore had
+    // already read each chart months before.
+    const db = migrate([chart('/lib/a', 'A', NOW - 200 * DAY)], { '/lib/a': NOW - 7 * DAY })
+    expect(dates(db)).toEqual({ '/lib/a': NOW - 200 * DAY })
+    db.close()
+  })
+
+  it('falls back to the time the row was written when the path cannot be read', () => {
+    // An unplugged library drive at the moment of the upgrade. Not today, and not null.
+    const db = migrate([chart('/lib/a', 'A', NOW - 200 * DAY)])
+    expect(dates(db)).toEqual({ '/lib/a': NOW - 200 * DAY })
+    db.close()
+  })
+
+  it('does not date the whole library today', () => {
+    const db = migrate(
+      Array.from({ length: 50 }, (_, i) => chart(`/lib/${i}`, `Song ${i}`, NOW - (i + 1) * DAY))
+    )
+    const all = Object.values(dates(db))
+    expect(all.filter((at) => at === NOW)).toEqual([])
+    expect(new Set(all).size).toBe(50)
+    db.close()
+  })
+
+  it('refuses evidence from the future, and a time that is no time', () => {
+    // A clock that was wrong when the file was made, and a filesystem that reports zero for a
+    // birth time it does not keep. Either one taken at face value sorts the chart to the wrong
+    // end of the library for good.
+    const db = migrate(
+      [chart('/lib/future', 'A', NOW - 3 * DAY), chart('/lib/zero', 'B', NOW - 4 * DAY)],
+      { '/lib/future': NOW + DAY, '/lib/zero': 0 }
+    )
+    expect(dates(db)).toEqual({ '/lib/future': NOW - 3 * DAY, '/lib/zero': NOW - 4 * DAY })
+    db.close()
+  })
+
+  it('dates a row at the upgrade itself when it has no usable evidence at all', () => {
+    const db = migrate([chart('/lib/a', 'A', NOW + 5 * DAY)])
+    expect(dates(db)).toEqual({ '/lib/a': NOW })
+    db.close()
+  })
+
+  it('gives every copy of one chart the earliest date among them', () => {
+    // One chart, three paths, and the names differ only in capitals and markup. The identity
+    // every other feature uses says that is one chart, so it has one date.
+    const db = migrate(
+      [
+        chart('/lib/copy-1', 'YYZ', NOW - 10 * DAY),
+        chart('/lib/copy-2', 'yyz', NOW - 90 * DAY),
+        { ...chart('/lib/copy-3', '<b>YYZ</b>', NOW - 40 * DAY) }
+      ],
+      { '/lib/copy-1': NOW - 5 * DAY }
+    )
+    expect(dates(db)).toEqual({
+      '/lib/copy-1': NOW - 90 * DAY,
+      '/lib/copy-2': NOW - 90 * DAY,
+      '/lib/copy-3': NOW - 90 * DAY
+    })
+    expect(db.prepare(`SELECT addedAt FROM chart_added`).all()).toEqual([
+      { addedAt: NOW - 90 * DAY }
+    ])
+    db.close()
+  })
+
+  it('dates two untitled charts separately, and enters neither', () => {
+    const db = migrate([
+      chart('/lib/one', null, NOW - 10 * DAY),
+      chart('/lib/two', null, NOW - 20 * DAY)
+    ])
+    expect(dates(db)).toEqual({ '/lib/one': NOW - 10 * DAY, '/lib/two': NOW - 20 * DAY })
+    expect(db.prepare(`SELECT count(*) AS n FROM chart_added`).get()).toEqual({ n: 0 })
+    db.close()
+  })
+
+  it('reads the real filesystem when nothing is handed in', () => {
+    // The one case here that touches the disk, to hold the default to the same contract the
+    // injected one is held to: a folder made a moment ago is dated a moment ago, and not at
+    // the year-old time its row claims.
+    const dir = join(tmpDir('added'), 'chart')
+    const before = Date.now()
+    mkdirSync(dir)
+    const file = tmpDb()
+    createShippedCatalog(file, 10, [
+      chart(dir, 'A', before - 400 * DAY),
+      chart('/lib/gone', 'B', before - 400 * DAY)
+    ])
+    const db = openCatalog(file)
+    const all = dates(db)
+    // The row's own time is the earlier evidence for both, so both land on it: the folder's
+    // creation a moment ago does not pull the first one forward.
+    expect(all[dir]).toBe(before - 400 * DAY)
+    expect(all['/lib/gone']).toBe(before - 400 * DAY)
+    db.close()
+
+    const second = tmpDb()
+    createShippedCatalog(second, 10, [chart(dir, 'A', before + 400 * DAY)])
+    const fromDisk = openCatalog(second)
+    const at = dates(fromDisk)[dir] as number
+    // Here the row's time is unusable (it is in the future), so the folder's own creation is
+    // all there is. Two seconds of slack below for filesystems that keep whole seconds.
+    expect(at).toBeGreaterThanOrEqual(before - 2_000)
+    expect(at).toBeLessThanOrEqual(Date.now())
+    fromDisk.close()
+  })
+
+  /**
+   * A build that predates schema 11 installed over this one. It inserts rows knowing nothing
+   * about `addedAt`, in a catalog whose user_version is already 11, so a version-gated
+   * migration would never look at them again.
+   */
+  describe('a row written since by an older build', () => {
+    const insertRaw = (file: string, path: string, name: string, modifiedTime: number): void => {
+      const raw = new Database(file)
+      raw
+        .prepare(
+          `INSERT INTO charts (path, chartType, name, artist, charter, folderHash, modifiedTime)
+					 VALUES (?, 'folder', ?, 'Rush', 'Ann', 'h', ?)`
+        )
+        .run(path, name, modifiedTime)
+      raw.close()
+    }
+
+    it('is dated by the next open, from the same evidence', () => {
+      const file = tmpDb()
+      openCatalog(file).close()
+      insertRaw(file, '/lib/late', 'Late', NOW - 3 * DAY)
+      const db = openCatalog(file, { now: () => NOW, pathCreatedAt: () => null })
+      expect(dates(db)).toEqual({ '/lib/late': NOW - 3 * DAY })
+      expect(db.prepare(`SELECT name, addedAt FROM chart_added`).all()).toEqual([
+        { name: 'Late', addedAt: NOW - 3 * DAY }
+      ])
+      db.close()
+    })
+
+    it('gets its own date back when the older build only moved a chart this one had dated', () => {
+      // The older build's scan deleted the row at the old path and inserted one at the new
+      // path, today. The names still have their entry, and the entry is what the chart gets.
+      const file = tmpDb()
+      createShippedCatalog(file, 10, [chart('/lib/old-place', 'YYZ', NOW - 300 * DAY)])
+      openCatalog(file, { now: () => NOW, pathCreatedAt: () => null }).close()
+      const raw = new Database(file)
+      raw.prepare(`DELETE FROM charts WHERE path = ?`).run('/lib/old-place')
+      raw.close()
+      insertRaw(file, '/lib/new-place', 'YYZ', NOW)
+      const db = openCatalog(file, { now: () => NOW, pathCreatedAt: () => NOW })
+      expect(dates(db)).toEqual({ '/lib/new-place': NOW - 300 * DAY })
       db.close()
     })
   })

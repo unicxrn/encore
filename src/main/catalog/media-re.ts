@@ -24,3 +24,17 @@ export const VIDEO_RE = /\.(mp4|avi|webm|mkv|mov)$/i
  * that would otherwise sit next to the new cover forever.
  */
 export const ALBUM_ART_RE = /^album\.(png|jpe?g)$/i
+
+/**
+ * A video by what is on the disk, as opposed to by what Clone Hero will play.
+ *
+ * `VIDEO_RE` with one more extension allowed after it. Clone Hero users switch a background
+ * video off by renaming it, and `video.mp4.disabled` is then not a video to the game or to
+ * `hasVideo`, which is right for both: nothing will play it. It is still several hundred
+ * megabytes of video in the chart's folder, and "how much of my library is video" is a question
+ * about the folder. Three such files were 2.36 GiB of a 207 chart reference library, which is
+ * the size of the mistake a storage figure built on `VIDEO_RE` would make.
+ *
+ * Built from `VIDEO_RE`'s own source so the two cannot come to list different extensions.
+ */
+export const VIDEO_ON_DISK_RE = new RegExp(VIDEO_RE.source.replace(/\$$/, '(\\.[^.]+)?$'), 'i')
