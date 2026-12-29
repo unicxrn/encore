@@ -195,7 +195,7 @@
     border: 0;
     border-radius: 6px;
     background: var(--accent-grad);
-    color: #fff;
+    color: var(--on-accent);
     font-weight: 600;
     font-size: var(--fs-secondary);
     padding: 6px 14px;
@@ -223,6 +223,6 @@
   }
   .hairline:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
 </style>

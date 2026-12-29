@@ -422,7 +422,7 @@
        what you have, what still needs something done to it, and how big the catalog you can pull
        from is. Each figure is a count the app can actually produce; see `libraryTotal` for the
        three that were considered and left out. -->
-  <section class="hero" aria-labelledby="hero-heading">
+  <section class="hero fixed-dark" aria-labelledby="hero-heading">
     <div class="hero-main">
       <h1 id="hero-heading">YOUR LIBRARY</h1>
       {#if gap === undefined}
@@ -604,6 +604,12 @@
   /* Hero: accent gradient with a left-weighted dark overlay so the figures and the heading keep
      large-text contrast.
 
+     It is `fixed-dark` in the markup, which is what keeps it this picture in every theme. The
+     gradient and the white on it do not follow the theme, so the two neutrals the primary button
+     reads must not either: on a Light window --text-1 is near-black and --bg is near-white, and
+     a button drawn in those on this ground is a dark slab whose hover turns its own label
+     invisible. Inside the class both names give Violet's answer.
+
      It is the one block on this page whose height answers to nothing but its own content, so it
      is the one that can push the first chart off the window. Measured across every width the
      shell supports: 121px at 960, 1120 and 1920 wide, 144px at 1280 where the two facts wrap to
@@ -625,7 +631,11 @@
     content: '';
     position: absolute;
     inset: 0;
-    background: linear-gradient(90deg, rgba(0, 0, 0, 0.62) 0%, rgba(0, 0, 0, 0.18) 100%);
+    background: linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--shade) 62%, transparent) 0%,
+      color-mix(in srgb, var(--shade) 18%, transparent) 100%
+    );
     z-index: -1;
   }
   .hero-main {
@@ -640,7 +650,7 @@
     font-weight: 500;
     letter-spacing: var(--ls-caps);
     line-height: var(--lh-tight);
-    color: rgba(255, 255, 255, 0.72);
+    color: color-mix(in srgb, var(--on-accent) 72%, transparent);
   }
   /* 46px is the 40px figure at its own leading, so the line is the same height before the count
      lands as after it. */
@@ -650,7 +660,7 @@
     gap: 8px;
     min-height: 46px;
     margin-top: 4px;
-    color: #fff;
+    color: var(--on-accent);
   }
   .n {
     font-size: var(--fs-hero);
@@ -666,7 +676,7 @@
   }
   .unit {
     font-size: var(--fs-emphasis);
-    color: rgba(255, 255, 255, 0.78);
+    color: color-mix(in srgb, var(--on-accent) 78%, transparent);
   }
   .facts {
     display: flex;
@@ -676,7 +686,7 @@
     margin-top: 6px;
     font-size: var(--fs-secondary);
     line-height: var(--lh-tight);
-    color: rgba(255, 255, 255, 0.78);
+    color: color-mix(in srgb, var(--on-accent) 78%, transparent);
   }
   /* A figure that leads somewhere is a button, and one that does not is text. The two are drawn
      alike on purpose: both are facts about the library, and only one of them has an answer to
@@ -688,16 +698,16 @@
     font-family: var(--font-ui);
     font-size: var(--fs-secondary);
     line-height: var(--lh-tight);
-    color: rgba(255, 255, 255, 0.78);
+    color: color-mix(in srgb, var(--on-accent) 78%, transparent);
     cursor: pointer;
     transition: color var(--t-fast) var(--ease);
   }
   .fact-link:hover {
-    color: #fff;
+    color: var(--on-accent);
     text-decoration: underline;
   }
   .live {
-    color: #fff;
+    color: var(--on-accent);
   }
   .hero-actions {
     display: flex;
@@ -724,7 +734,7 @@
     font-weight: 600;
   }
   .btn-primary:hover:not(:disabled) {
-    background: #fff;
+    background: var(--on-accent);
   }
   .btn-primary:disabled {
     opacity: 0.6;
@@ -732,12 +742,12 @@
   }
   .btn-ghost {
     background: transparent;
-    border: 1px solid rgba(255, 255, 255, 0.34);
-    color: #fff;
+    border: 1px solid color-mix(in srgb, var(--on-accent) 34%, transparent);
+    color: var(--on-accent);
   }
   .btn-ghost:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.12);
-    border-color: rgba(255, 255, 255, 0.55);
+    background: color-mix(in srgb, var(--on-accent) 12%, transparent);
+    border-color: color-mix(in srgb, var(--on-accent) 55%, transparent);
   }
 
   /* Rows */
@@ -838,7 +848,7 @@
     align-items: center;
     width: 100%;
     padding: 7px 8px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.035);
+    border-bottom: 1px solid var(--row-rule);
     cursor: pointer;
     /* On the row, not on `:hover`: declared only under the hover rule, the fade played on the
        way in and snapped on the way out. */

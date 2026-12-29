@@ -1122,7 +1122,7 @@
     transition: border-color var(--t-fast) var(--ease);
   }
   input:focus {
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   .count {
     margin-left: auto;
@@ -1166,7 +1166,7 @@
   .chip:hover,
   .chip:focus {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   /* Wide enough for a four-digit year and the caret, and no wider. */
   .chip.narrow {
@@ -1209,7 +1209,7 @@
   }
   .text-filter:focus,
   .num:focus {
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   /* Explore's pressed-mode treatment: the lit one is the only lit thing in the row, which is
      what makes "on" readable at a glance rather than by comparison. */
@@ -1235,7 +1235,7 @@
   .dir:hover,
   .clear:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   .toggle[aria-pressed='true'],
   .dir[aria-pressed='true'] {
@@ -1272,7 +1272,7 @@
     background: var(--accent-grad);
     border: 0;
     border-radius: 7px;
-    color: #fff;
+    color: var(--on-accent);
     font-size: var(--fs-secondary);
     font-weight: 600;
     padding: 7px 15px;
@@ -1303,7 +1303,7 @@
   }
   .cancel:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   .mono-num {
     font-family: var(--font-mono);
@@ -1386,7 +1386,7 @@
     padding: 7px 16px;
     background: none;
     border: 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.035);
+    border-bottom: 1px solid var(--row-rule);
     cursor: pointer;
     color: inherit;
     font-family: inherit;
@@ -1551,14 +1551,14 @@
   }
   .more:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   /* The row keeps its own five-column grid; the wrapper only puts the Remove button beside it
      and takes over the rule between rows, so a row and its action share one boundary. */
   .row-wrap {
     display: flex;
     align-items: center;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.035);
+    border-bottom: 1px solid var(--row-rule);
   }
   .row-wrap .row {
     flex: 1;
@@ -1568,7 +1568,7 @@
   .row-wrap:hover .remove,
   .row-wrap:hover .to-rail {
     color: var(--text-2);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   /* Present on every row rather than appearing on hover: a control that only exists while the
      pointer is over it cannot be reached by keyboard or found by someone looking for it. Low
@@ -1595,7 +1595,7 @@
   .to-rail:hover,
   .to-rail:focus-visible {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   .remove:disabled {
     cursor: default;
@@ -1666,7 +1666,7 @@
     flex-direction: column;
     gap: 6px;
     padding: 10px 16px 12px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.035);
+    border-bottom: 1px solid var(--row-rule);
     background: var(--surface-1);
   }
   .cf-text {
@@ -1700,7 +1700,7 @@
   .cf-go:hover,
   .cf-no:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   .removed {
     margin: 0;

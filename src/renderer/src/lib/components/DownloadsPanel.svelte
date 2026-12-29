@@ -109,7 +109,7 @@
   }
   .clear:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   /* Box, colour and hit area come from the global `.icon-btn` (tokens.css). The 8px gap is
      the hit area's own reach, so the halo stops exactly at Clear's edge instead of over it. */
@@ -126,7 +126,7 @@
     align-items: center;
     gap: 8px;
     padding: 7px 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.035);
+    border-bottom: 1px solid var(--row-rule);
   }
   .item:last-child {
     border-bottom: 0;
@@ -181,6 +181,6 @@
   }
   .item button:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
 </style>

@@ -131,7 +131,7 @@
   .backdrop {
     position: absolute;
     inset: 0;
-    background: rgba(0, 0, 0, 0.55);
+    background: var(--scrim);
     border: 0;
     padding: 0;
     cursor: default;
@@ -190,7 +190,7 @@
     padding: 5px 0;
   }
   .row + .row {
-    border-top: 1px solid rgba(255, 255, 255, 0.035);
+    border-top: 1px solid var(--row-rule);
   }
   .what {
     flex: 1;

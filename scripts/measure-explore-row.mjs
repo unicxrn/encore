@@ -426,7 +426,7 @@ app.whenReady().then(async () => {
   if (view === 'installed') {
     await clickNav(win, 'Library')
   } else {
-    // The store's default layout is grid, so both of these are chosen rather than assumed.
+    // Both are chosen rather than assumed: the store's default is a setting now, and was grid.
     await openExplore(win, { mode: view === 'grid' ? 'Grid' : 'List' })
   }
   await waitFor(win, `document.querySelectorAll('.row, .card').length > 0`, {

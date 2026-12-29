@@ -660,7 +660,7 @@
     border: 0;
     border-radius: var(--radius-sm);
     background: var(--accent-grad);
-    color: #fff;
+    color: var(--on-accent);
     font-weight: 600;
     font-size: var(--fs-secondary);
     font-family: var(--font-ui);

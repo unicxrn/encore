@@ -393,7 +393,7 @@ app.whenReady().then(async () => {
   if (source === 'remote') {
     // Explore's row fills the rail where there is one, so the way through is the rail's own
     // "All details"; below the breakpoint the same click opens the page directly.
-    // The store's default layout is grid, so the list is chosen rather than assumed.
+    // The list is chosen rather than assumed: the store's default is a setting now, and was grid.
     await openExplore(win, { mode: 'List' })
     await evalIn(win, `document.querySelector('.table .row, .table .card').click(), 1`)
     await sleep(1200)

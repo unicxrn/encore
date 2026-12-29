@@ -166,7 +166,7 @@
   .backdrop {
     position: absolute;
     inset: 0;
-    background: rgba(0, 0, 0, 0.55);
+    background: var(--scrim);
     border: 0;
     padding: 0;
     cursor: default;
@@ -315,7 +315,7 @@
     border: 0;
     border-radius: 6px;
     background: var(--accent-grad);
-    color: #fff;
+    color: var(--on-accent);
     font-weight: 600;
     font-size: var(--fs-secondary);
     font-family: var(--font-ui);

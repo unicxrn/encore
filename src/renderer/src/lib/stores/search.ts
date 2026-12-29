@@ -8,6 +8,7 @@ import {
   type AdvancedQuery
 } from '../api/advanced'
 import { globalQuery } from './global-search'
+import { SETTINGS_DEFAULTS } from '../../../../shared/settings-defaults'
 
 export interface SearchConfig {
   fetchFn?: typeof fetch
@@ -102,9 +103,11 @@ export interface SearchStore {
    * are dropped when a run replaces them, while the mode is a statement about
    * how the user wants results shown and survives every new query.
    *
-   * It does NOT survive a restart. Persisting it would mean a `Settings` field,
-   * its zod default and the IPC round trip that writes it, which is a larger
-   * change than this view, so a fresh launch opens in the default below.
+   * It does NOT survive a restart, and switching it here is never written
+   * anywhere. What a fresh launch opens in is the `exploreLayout` setting, which
+   * `lib/appearance.ts` hands to `setMode` once the settings have loaded and
+   * again whenever that setting itself is changed. Between those two moments the
+   * choice made in the view is the one that holds.
    */
   mode: Readable<BrowseMode>
   /**
@@ -339,11 +342,12 @@ export function createSearch(config: SearchConfig = {}): SearchStore {
   const filters = writable<SearchFilters>({ instrument: null, difficulty: null })
   const expanded = writable<ReadonlySet<number>>(new Set())
   const selected = writable<ReadonlySet<number>>(new Set())
-  // Grid, not list: remote charts carry album art (`albumArtUrl`), and a wall of covers is
-  // both faster to scan and the reason the grid was built. The list is a click away and is
-  // still the better answer for comparing charters and difficulty tiers across versions of one
-  // song, which is why both exist.
-  const mode = writable<BrowseMode>('grid')
+  // The setting's own default, so the store and a settings.json with no such field agree before
+  // the settings have loaded and after. It is list: the grid is a wall of covers, and the list is
+  // the layout that puts the charter and the difficulty of every part beside each result, which
+  // is what choosing between versions of one song turns on. The grid is a click away, or one
+  // setting away for anyone who wants it every time.
+  const mode = writable<BrowseMode>(SETTINGS_DEFAULTS.exploreLayout)
   const advancedApplied = writable<AdvancedQuery>(emptyAdvanced())
   const advancedDraft = writable<AdvancedQuery>(emptyAdvanced())
   const advancedOpen = writable(false)

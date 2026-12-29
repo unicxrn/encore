@@ -251,7 +251,7 @@
     border: 0;
     border-radius: var(--radius-sm);
     background: var(--accent-grad);
-    color: #fff;
+    color: var(--on-accent);
     font-weight: 600;
     font-size: var(--fs-secondary);
     font-family: var(--font-ui);
@@ -287,7 +287,7 @@
   }
   .ghost:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   .hint {
     font-size: var(--fs-caption);

@@ -629,7 +629,7 @@
   }
   .seg:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   /* Active scope carries the accent: it changes what the list means, unlike the chips. */
   .seg.on {
@@ -649,7 +649,7 @@
     transition: border-color var(--t-fast) var(--ease);
   }
   input:focus {
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   .count {
     margin-left: auto;
@@ -686,12 +686,12 @@
   }
   .chip:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   /* Chip-on: brighter text + border on surface-2, with no accent (informational filter). */
   .chip.on {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.25);
+    border-color: var(--border-hover);
     background: var(--surface-2);
   }
   .batch {
@@ -731,7 +731,7 @@
     padding: 8px 16px;
     background: none;
     border: 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.035);
+    border-bottom: 1px solid var(--row-rule);
     cursor: pointer;
     position: relative;
     color: inherit;
@@ -797,7 +797,7 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    border: 1px solid rgba(255, 255, 255, 0.16);
+    border: 1px solid var(--border-hover);
     border-radius: 5px;
     padding: 3px 7px;
     font-family: var(--font-ui);
@@ -864,7 +864,7 @@
   }
   .more:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   .empty {
     padding: 24px 16px;
@@ -917,7 +917,7 @@
     align-items: center;
     gap: 10px;
     padding: 9px 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.035);
+    border-bottom: 1px solid var(--row-rule);
   }
   .c-row:last-child {
     border-bottom: 0;
@@ -968,7 +968,7 @@
   }
   .hairline:hover:not(:disabled) {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   .hairline:disabled {
     opacity: 0.4;
@@ -979,7 +979,7 @@
     border: 0;
     border-radius: 6px;
     background: var(--accent-grad);
-    color: #fff;
+    color: var(--on-accent);
     font-weight: 600;
     font-size: var(--fs-secondary);
     padding: 5px 12px;

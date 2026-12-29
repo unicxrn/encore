@@ -489,7 +489,10 @@
     </section>
 
     <div class="stage">
-      <div class="screen">
+      <!-- `fixed-dark`: this box is a screen showing a game, and it is black in every theme.
+           The class gives it Violet's tokens, so its own border is the dark one and it reads as
+           the edge of a screen on a Light card and not as a light frame round a hole. -->
+      <div class="screen fixed-dark">
         <div class="viewport" bind:this={viewportEl}></div>
         <!-- The still lane, over the viewport rather than inside it: `.viewport` is what the
              controller appends the player element into and Svelte never renders into it, and
@@ -740,7 +743,7 @@
     border-color: transparent;
   }
   .toggle input:checked + .switch::after {
-    background: #fff;
+    background: var(--on-accent);
     transform: translateX(14px);
   }
   /* The checkbox is 0×0 and transparent, so the app's global focus ring would be
@@ -790,8 +793,8 @@
     margin-inline: auto;
     padding: 6px 14px;
     border-radius: var(--radius-sm);
-    background: rgba(0, 0, 0, 0.6);
-    color: #fff;
+    background: color-mix(in srgb, var(--shade) 60%, transparent);
+    color: var(--on-accent);
     font-family: var(--font-ui);
     font-size: var(--fs-heading);
     font-weight: 500;

@@ -139,11 +139,14 @@ beforeEach(() => {
       canvases.push(canvas)
       return canvas
     }
+    // The element the lane skin resolves its tokens on and then removes. It is put on the root
+    // for as long as the read takes; see `laneColours`.
+    if (tag === 'span') return { className: '', hidden: false, remove: () => {} }
     return fakeElement
   })
   ;(globalThis as { document?: unknown }).document = {
     createElement,
-    documentElement: {},
+    documentElement: { append: () => {} },
     defaultView: {
       getComputedStyle: () => ({ getPropertyValue: (name: string) => tokens[name] ?? '' })
     }

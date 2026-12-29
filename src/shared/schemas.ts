@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { SETTINGS_DEFAULTS } from './settings-defaults'
+import { EXPLORE_LAYOUTS, INTERFACE_SIZES, SETTINGS_DEFAULTS, THEMES } from './settings-defaults'
 
 export const LibraryFolderSchema = z.object({
   path: z.string(),
@@ -29,7 +29,21 @@ export const SettingsSchema = z.object({
   scoreFolder: z.string().default(SETTINGS_DEFAULTS.scoreFolder),
   // The program the Launch button starts. Empty means nothing has been chosen; there is no probe
   // behind it, so empty is not "look for it" the way scoreFolder's empty is.
-  gamePath: z.string().default(SETTINGS_DEFAULTS.gamePath)
+  gamePath: z.string().default(SETTINGS_DEFAULTS.gamePath),
+  // The three appearance fields fall back instead of failing, which no other field here does.
+  // `loadSettings` treats a file that does not parse as unreadable: it renames it aside and
+  // starts from defaults, library folders included. A theme name this build has never heard of
+  // (a settings.json written by a later Encore and opened by this one) must not cost somebody
+  // the folders their catalog is scoped to, so an unknown value reads as the default.
+  theme: z.enum(THEMES).default(SETTINGS_DEFAULTS.theme).catch(SETTINGS_DEFAULTS.theme),
+  interfaceSize: z
+    .enum(INTERFACE_SIZES)
+    .default(SETTINGS_DEFAULTS.interfaceSize)
+    .catch(SETTINGS_DEFAULTS.interfaceSize),
+  exploreLayout: z
+    .enum(EXPLORE_LAYOUTS)
+    .default(SETTINGS_DEFAULTS.exploreLayout)
+    .catch(SETTINGS_DEFAULTS.exploreLayout)
 })
 export type Settings = z.infer<typeof SettingsSchema>
 export { defaultSettings } from './settings-defaults'

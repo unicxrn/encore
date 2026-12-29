@@ -17,6 +17,15 @@
   import { resolveChartFolderName } from '../../../../shared/naming'
   import { describeScoreFolder, type ScoreFolderReport } from '../../../../shared/score-folder'
   import { describeGameExecutable, type GameExecutableReport } from '../../../../shared/game-launch'
+  import {
+    EXPLORE_LAYOUTS,
+    INTERFACE_SIZES,
+    THEMES,
+    type ExploreLayout,
+    type InterfaceSize,
+    type Theme
+  } from '../../../../shared/settings-defaults'
+  import { exploreLayoutOf, themeOf } from '../appearance'
 
   interface SidecarStatus {
     installed: boolean
@@ -161,6 +170,34 @@
     $settings.downloadFormat === 'sng' ? `${folderNameExample}.sng` : folderNameExample
   )
 
+  // ── appearance ─────────────────────────────────────────────────────────────
+  /**
+   * What each choice is called on its button.
+   *
+   * Keyed by the stored value, so adding a fourth theme to the list without naming it here does
+   * not compile. The words are the design's, and they are names and not descriptions: what
+   * Midnight looks like is answered by pressing it, which costs nothing and can be pressed back.
+   */
+  const THEME_NAMES: Record<Theme, string> = {
+    violet: 'Violet',
+    midnight: 'Midnight',
+    light: 'Light'
+  }
+  const SIZE_NAMES: Record<InterfaceSize, string> = {
+    compact: 'Compact',
+    default: 'Default',
+    large: 'Large'
+  }
+  const LAYOUT_NAMES: Record<ExploreLayout, string> = { list: 'List', grid: 'Grid' }
+
+  // Read through the same two functions the applier reads through, so the button that is lit is
+  // the theme that is drawn even for a record that predates the field.
+  const theme = $derived(themeOf($settings))
+  const exploreLayout = $derived(exploreLayoutOf($settings))
+  const interfaceSize = $derived<InterfaceSize>(
+    INTERFACE_SIZES.includes($settings.interfaceSize) ? $settings.interfaceSize : 'default'
+  )
+
   // ── sidecar tools ──────────────────────────────────────────────────────────
   let ytdlpStatus = $state<SidecarStatus | null>(null)
   let ffmpegStatus = $state<SidecarStatus | null>(null)
@@ -277,8 +314,8 @@
    * alone.
    *
    * Undoing a specific repair lives in the Issues tab, beside the repairs. This is the
-   * housekeeping half: what it costs, and how to stop paying it. Last of the four groups for
-   * that reason, and because it holds the only action here that cannot be taken back.
+   * housekeeping half: what it costs, and how to stop paying it. Last of the groups for that
+   * reason, and because it holds the only action here that cannot be taken back.
    */
   let backupCount = $state(0)
   let backupBytes = $state(0)
@@ -334,9 +371,9 @@
 </script>
 
 <!--
-  Four groups, named for what somebody came here to do rather than for the subsystem that owns
-  the value: where my songs are, what happens when Encore downloads, which Encore this is, and
-  what the repairs are costing me on disk.
+  Five groups, named for what somebody came here to do rather than for the subsystem that owns
+  the value: where my songs are, what happens when Encore downloads, what Encore looks like,
+  which Encore this is, and what the repairs are costing me on disk.
 
   What that moved. The two sidecar rows used to sit beside Encore's own update row, on the
   grounds that yt-dlp, ffmpeg and Encore are the three things this app fetches and installs. That
@@ -640,6 +677,89 @@
     </div>
   </section>
 
+  <!-- Three choices, each one of a few, so each is a row of buttons with all its answers on
+       screen and not a menu that hides two of them. Real radios underneath: one tab stop per
+       group, arrow keys within it, and a screen reader is told how many there are and which is
+       chosen, none of which a row of `<button>`s gives without rebuilding it by hand.
+
+       No explanation under Theme, on purpose. Pressing a theme draws it, immediately and
+       reversibly, which is a better description than a sentence. -->
+  <section class="group" aria-labelledby="settings-appearance">
+    <div class="group-head">
+      <h2 id="settings-appearance">Appearance</h2>
+      <p class="group-note prose">
+        The colours Encore is drawn in, how large it draws, and which way Explore lays out what it
+        finds.
+      </p>
+    </div>
+
+    <div class="block">
+      <div class="row choice">
+        <div class="row-text">
+          <span class="row-label" id="appearance-theme">Theme</span>
+        </div>
+        <div class="seg" role="radiogroup" aria-labelledby="appearance-theme">
+          {#each THEMES as value (value)}
+            <label class="seg-opt">
+              <input
+                type="radio"
+                name="appearance-theme"
+                {value}
+                checked={theme === value}
+                onchange={() => void patchSettings({ theme: value })}
+              />
+              <span>{THEME_NAMES[value]}</span>
+            </label>
+          {/each}
+        </div>
+      </div>
+
+      <div class="row choice">
+        <div class="row-text">
+          <span class="row-label" id="appearance-size">Interface size</span>
+          <p class="hint">Scales everything in the window, text and spacing together.</p>
+        </div>
+        <div class="seg" role="radiogroup" aria-labelledby="appearance-size">
+          {#each INTERFACE_SIZES as value (value)}
+            <label class="seg-opt">
+              <input
+                type="radio"
+                name="appearance-size"
+                {value}
+                checked={interfaceSize === value}
+                onchange={() => void patchSettings({ interfaceSize: value })}
+              />
+              <span>{SIZE_NAMES[value]}</span>
+            </label>
+          {/each}
+        </div>
+      </div>
+
+      <div class="row choice">
+        <div class="row-text">
+          <span class="row-label" id="appearance-explore">Open Explore as</span>
+          <p class="hint">
+            Switching layout in Explore itself still works, and holds until Encore is closed.
+          </p>
+        </div>
+        <div class="seg" role="radiogroup" aria-labelledby="appearance-explore">
+          {#each EXPLORE_LAYOUTS as value (value)}
+            <label class="seg-opt">
+              <input
+                type="radio"
+                name="appearance-explore"
+                {value}
+                checked={exploreLayout === value}
+                onchange={() => void patchSettings({ exploreLayout: value })}
+              />
+              <span>{LAYOUT_NAMES[value]}</span>
+            </label>
+          {/each}
+        </div>
+      </div>
+    </div>
+  </section>
+
   <section class="group" aria-labelledby="settings-encore">
     <div class="group-head">
       <h2 id="settings-encore">Encore</h2>
@@ -940,7 +1060,7 @@
     border: 0;
     border-radius: var(--radius-sm);
     background: var(--accent-grad);
-    color: #fff;
+    color: var(--on-accent);
     font-weight: 600;
     font-size: var(--fs-secondary);
     font-family: var(--font-ui);
@@ -1014,6 +1134,75 @@
   .row input.wide {
     flex: 1 1 260px;
     min-width: 0;
+  }
+  /* A row whose control is a row of buttons. Its label is a word or two, so it gives up the
+     200px the other rows hold for theirs: at the narrowest column this view gets (509px, which
+     is a 410px card interior) that floor pushed Theme's three buttons onto a line of their own
+     under a five-letter label. Measured with scripts/measure-settings.mjs at 1121px: all three
+     rows keep the control beside the label. */
+  .row.choice .row-text {
+    flex-basis: 120px;
+  }
+  /* A segmented control: one well holding every answer, with the chosen one lifted out of it.
+     The well is --ground-0 and the lifted segment is --ground-4, which is the scale used the way
+     it says it is for: step 0 is recessed, step 4 is a control. Those two are the two ends that
+     are never adjacent in any theme, so the chosen segment is told from the rest by its surface
+     and not only by the weight of its label. */
+  .seg {
+    display: flex;
+    flex: 0 0 auto;
+    margin-left: auto;
+    gap: 2px;
+    padding: 3px;
+    background: var(--ground-0);
+    border: 1px solid var(--border-1);
+    border-radius: var(--radius);
+  }
+  .seg-opt {
+    position: relative;
+    display: flex;
+    cursor: pointer;
+  }
+  /* The radio stays in the document and focusable, and is drawn by the span beside it. Sized
+     to the whole segment and not to nothing: a 0px input is one a screen reader's touch
+     exploration cannot land on. */
+  .seg-opt input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+  .seg-opt span {
+    padding: 5px 12px;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-secondary);
+    font-weight: 500;
+    line-height: var(--lh-tight);
+    color: var(--text-2);
+    white-space: nowrap;
+    transition:
+      color var(--t-fast) var(--ease),
+      background var(--t-fast) var(--ease);
+  }
+  .seg-opt:hover span {
+    color: var(--text-1);
+  }
+  .seg-opt input:checked + span {
+    background: var(--ground-4);
+    color: var(--text-1);
+    font-weight: 600;
+    box-shadow: var(--elev-1);
+  }
+  /* The input is invisible, so the app's ring would be drawn on nothing. It moves to the span
+     that is the segment on screen, in the same colour and at the same offset as everywhere. */
+  .seg-opt input:focus-visible + span {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
   }
   .example {
     margin-top: 10px;

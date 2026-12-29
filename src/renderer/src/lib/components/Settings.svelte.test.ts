@@ -547,19 +547,22 @@ describe('Settings: Clone Hero score folder', () => {
  * The four groups.
  *
  * jsdom applies no CSS, so nothing here says the page looks grouped; what it pins is that the
- * four regions exist and are named, which is what a screen reader navigates by and what the
+ * five regions exist and are named, which is what a screen reader navigates by and what the
  * previous seven-section version was rearranged into. The names are the claim: each one is a
  * thing somebody came here to do, not a subsystem that owns a value.
  */
 describe('Settings: the groups', () => {
-  it('names four regions, in the order a visit tends to want them', async () => {
+  it('names five regions, in the order a visit tends to want them', async () => {
     stubEncore()
     render(Settings)
     await screen.findByText('NOTHING TO UNDO')
 
+    // Appearance is the fifth, since 0.5, and sits where the approved design puts it: after the
+    // two groups that decide what Encore does and before the two about Encore itself.
     expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
       'Library',
       'Downloads',
+      'Appearance',
       'Encore',
       'Undo history'
     ])
@@ -748,5 +751,112 @@ describe('Settings: Clone Hero itself', () => {
 
     expect(await screen.findByText(/does not launch Clone Hero on macOS/)).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Choose Clone Hero' })).toBeNull()
+  })
+})
+
+/**
+ * The Appearance group: three choices, each written to the settings store and nowhere else.
+ *
+ * What is not here is any claim that pressing Light makes the window light. This view writes the
+ * setting; `lib/appearance.ts` is what puts it on the root and has its own tests, and what the
+ * palette then looks like is a claim about tokens.css that jsdom cannot see at all. What can go
+ * wrong in THIS file is narrower and is what these pin: a control wired to the wrong field, a
+ * button lit for a value the store does not hold, or a group a screen reader cannot name.
+ */
+describe('Settings: appearance', () => {
+  const group = (name: string): HTMLElement => screen.getByRole('radiogroup', { name })
+  const options = (name: string): string[] =>
+    [...group(name).querySelectorAll('label')].map((l) => l.textContent?.trim() ?? '')
+  const chosen = (name: string): string =>
+    group(name).querySelector('input:checked')?.parentElement?.textContent?.trim() ?? ''
+  const press = (name: string, option: string): Promise<boolean> =>
+    fireEvent.click(
+      [...group(name).querySelectorAll('label')]
+        .find((l) => l.textContent?.trim() === option)!
+        .querySelector('input')!
+    )
+
+  it('offers the three choices the design names, each with every answer on screen', async () => {
+    stubEncore()
+    render(Settings)
+    await screen.findByText('NOTHING TO UNDO')
+
+    expect(options('Theme')).toEqual(['Violet', 'Midnight', 'Light'])
+    expect(options('Interface size')).toEqual(['Compact', 'Default', 'Large'])
+    expect(options('Open Explore as')).toEqual(['List', 'Grid'])
+  })
+
+  it('lights the defaults for settings that have never been touched', async () => {
+    stubEncore()
+    render(Settings)
+    await screen.findByText('NOTHING TO UNDO')
+
+    expect(chosen('Theme')).toBe('Violet')
+    expect(chosen('Interface size')).toBe('Default')
+    expect(chosen('Open Explore as')).toBe('List')
+  })
+
+  /**
+   * A settings record from before 0.5 has none of the three fields, and the measurement harnesses
+   * answer `settingsGet` with exactly such a record. Nothing lit would be a group with no answer,
+   * and a throw here would take the whole view down for the sake of a row of buttons.
+   */
+  it('lights the defaults for a record that predates the fields', async () => {
+    stubEncore()
+    render(Settings)
+    await screen.findByText('NOTHING TO UNDO')
+    const old: Record<string, unknown> = { ...defaultSettings() }
+    for (const field of ['theme', 'interfaceSize', 'exploreLayout']) delete old[field]
+    settings.set(old as unknown as ReturnType<typeof defaultSettings>)
+
+    await waitFor(() => expect(chosen('Theme')).toBe('Violet'))
+    expect(chosen('Interface size')).toBe('Default')
+    expect(chosen('Open Explore as')).toBe('List')
+  })
+
+  it('lights what the store holds', async () => {
+    stubEncore()
+    render(Settings)
+    await screen.findByText('NOTHING TO UNDO')
+    settings.set({
+      ...defaultSettings(),
+      theme: 'light',
+      interfaceSize: 'compact',
+      exploreLayout: 'grid'
+    })
+
+    await waitFor(() => expect(chosen('Theme')).toBe('Light'))
+    expect(chosen('Interface size')).toBe('Compact')
+    expect(chosen('Open Explore as')).toBe('Grid')
+  })
+
+  // One field per control, and the right one. Each is its own case so a control wired to its
+  // neighbour's field fails by name. Mutation: pointing Interface size at `theme` fails the second.
+  it.each([
+    ['Theme', 'Midnight', { theme: 'midnight' }],
+    ['Interface size', 'Large', { interfaceSize: 'large' }],
+    ['Open Explore as', 'Grid', { exploreLayout: 'grid' }]
+  ] as const)('writes %s to the settings, and only that', async (name, option, patch) => {
+    const settingsSet = vi.fn().mockResolvedValue(undefined)
+    stubEncore({ settingsSet })
+    render(Settings)
+    await screen.findByText('NOTHING TO UNDO')
+
+    await press(name, option)
+
+    await waitFor(() => expect(settingsSet).toHaveBeenCalledTimes(1))
+    expect(settingsSet).toHaveBeenCalledWith({ ...defaultSettings(), ...patch })
+    expect(get(settings)).toEqual({ ...defaultSettings(), ...patch })
+    await waitFor(() => expect(chosen(name)).toBe(option))
+  })
+
+  it('belongs to a region a screen reader can name', async () => {
+    stubEncore()
+    render(Settings)
+    await screen.findByText('NOTHING TO UNDO')
+
+    const region = screen.getByRole('region', { name: 'Appearance' })
+    for (const name of ['Theme', 'Interface size', 'Open Explore as'])
+      expect(region.contains(group(name))).toBe(true)
   })
 })

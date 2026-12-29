@@ -113,7 +113,11 @@ app.whenReady().then(async () => {
   win.webContents.setFrameRate(30)
   await win.loadFile(path.join(here, '..', 'out', 'renderer', 'index.html'))
 
-  await openExplore(win)
+  // The grid, by name. It is the layout this file exists for: a page of cards is shorter than a
+  // page of rows, so it is the one whose first page can fail to overflow its box, which is the
+  // failure described at the head of this file. Explore opened in the grid by default when this
+  // was written and opens in the list now, so the default no longer chooses it.
+  await openExplore(win, { mode: 'Grid' })
   // Long enough for the pages that fill the first screen to land.
   await sleep(4000)
 

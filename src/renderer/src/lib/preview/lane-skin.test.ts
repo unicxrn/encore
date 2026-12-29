@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   makeFakeCanvas,
   makeFakeDocument,
+  FAKE_LIGHT_ROOT,
   FAKE_TOKENS
 } from '../../../../../test/helpers/fake-canvas'
 import {
@@ -15,7 +16,7 @@ import {
   laneRails,
   skinLaneTextures
 } from './lane-skin'
-import { HIGHWAY_FRET_COLOURS } from '../highway'
+import { FIXED_DARK, HIGHWAY_FRET_COLOURS } from '../highway'
 
 /**
  * What these can check, and what the harness checks instead.
@@ -109,6 +110,37 @@ describe('the colours, which come from tokens.css and nowhere else', () => {
       accent: FAKE_TOKENS['--accent'],
       accentTint: FAKE_TOKENS['--accent-tint']
     })
+  })
+
+  /**
+   * The highway is not themed, and this is the half of that a stylesheet cannot enforce. The
+   * still lane is drawn inside the `fixed-dark` class and gets Violet's values from tokens.css
+   * whatever the window is in; the playing lane is painted on a canvas from colours this module
+   * reads, and if it read them off the root a Light window would paint its floor white under a
+   * still lane that is near-black.
+   *
+   * The fake answers the way tokens.css does: Light's values for the root, Violet's for an
+   * element of the class. Mutation: resolving on `doc.documentElement` again fails this with a
+   * lane whose ground is #ffffff.
+   */
+  it('resolves them in the fixed-dark scope, so a Light window does not repaint the lane', () => {
+    const { doc, probes } = makeFakeDocument(FAKE_TOKENS, true, FAKE_LIGHT_ROOT)
+    expect(laneColours(doc)).toEqual({
+      ground: FAKE_TOKENS['--ground-0'],
+      groundNear: FAKE_TOKENS['--ground-3'],
+      accent: FAKE_TOKENS['--accent'],
+      accentTint: FAKE_TOKENS['--accent-tint']
+    })
+    // One probe, of the class tokens.css declares the palette on, and gone afterwards.
+    expect(probes.map((p) => [p.className, p.hidden, p.attached])).toEqual([
+      [FIXED_DARK, true, false]
+    ])
+  })
+
+  it('takes the probe away again when the tokens are missing', () => {
+    const { doc, probes } = makeFakeDocument({})
+    expect(() => laneColours(doc)).toThrow()
+    expect(probes.every((p) => !p.attached)).toBe(true)
   })
 
   /**
