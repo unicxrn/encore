@@ -86,6 +86,7 @@ import { AppUpdateService } from './app-update/service'
 import { detectUpdateTarget } from './app-update/target'
 import { UpdateService } from './updates/service'
 import { loadSettings, saveSettings } from './settings'
+import { windowAppearance } from './window-appearance'
 import type { JobProgress } from './shared-types'
 import { downloadArt, searchAlbumArt } from './assets/art'
 import { writeBackground } from './assets/background'
@@ -150,25 +151,35 @@ function readPackageTypeMarker(): string | null {
 }
 
 function createWindow(): void {
-  // Create the browser window.
+  // Read before the window exists, because three of the four things it decides are constructor
+  // arguments. loadSettings answers with the defaults when there is no file, so a first run gets
+  // the window Encore has always opened.
+  const appearance = windowAppearance(loadSettings(join(app.getPath('userData'), 'settings.json')))
   const mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 800,
-    minWidth: 960,
-    minHeight: 600,
+    width: Math.max(1280, appearance.minWidth),
+    height: Math.max(800, appearance.minHeight),
+    minWidth: appearance.minWidth,
+    minHeight: appearance.minHeight,
     show: false,
     frame: false,
-    // The one copy of --ground-1 that lives outside tokens.css, and it has to be a literal: this
-    // is what Chromium paints before the renderer's first frame, so it is decided in main before
-    // any stylesheet exists. Kept equal to --ground-1 so the window does not flash a second
-    // near-black on the way up. If the ground scale moves, this moves with it.
-    backgroundColor: '#0a0914',
+    // The theme's window ground, which is --ground-1, and it has to come from main: this is what
+    // Chromium paints before the renderer's first frame, before any stylesheet exists. Kept equal
+    // to the token through WINDOW_GROUND so the window does not flash another colour on the way
+    // up, a dark one under Light least of all.
+    backgroundColor: appearance.backgroundColor,
     autoHideMenuBar: true,
     ...(process.platform === 'linux' ? { icon } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      sandbox: false
+      sandbox: false,
+      zoomFactor: appearance.zoomFactor
     }
+  })
+
+  // Chromium remembers a zoom level per origin, so a Ctrl+plus from an earlier session would
+  // otherwise outlive the setting that is supposed to own the size.
+  mainWindow.webContents.on('did-finish-load', () => {
+    mainWindow.webContents.setZoomFactor(appearance.zoomFactor)
   })
 
   mainWindow.on('ready-to-show', () => {
@@ -570,6 +581,16 @@ function wireIpc(): {
     setSettings: (s) => {
       const prev = loadSettings(settingsPath)
       saveSettings(settingsPath, s)
+      // The window owns two things the renderer cannot change for itself: its zoom, which is the
+      // interface size, and the colour Chromium paints behind a frame that is not ready.
+      if (s.interfaceSize !== prev.interfaceSize || s.theme !== prev.theme) {
+        const appearance = windowAppearance(s)
+        for (const win of BrowserWindow.getAllWindows()) {
+          win.setMinimumSize(appearance.minWidth, appearance.minHeight)
+          win.setBackgroundColor(appearance.backgroundColor)
+          win.webContents.setZoomFactor(appearance.zoomFactor)
+        }
+      }
       // Restart the watcher if the library folders changed.
       const prevPaths = prev.libraryFolders.map((f) => f.path).sort()
       const nextPaths = s.libraryFolders.map((f) => f.path).sort()
