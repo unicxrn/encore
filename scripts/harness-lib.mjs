@@ -17,6 +17,12 @@
  */
 import { app } from 'electron'
 
+// Every harness is silent. xvfb hides the window and does nothing about sound, so a harness that
+// presses Play on a preview plays it through the speakers of whoever is sitting at the machine.
+// Set here and not on the command line, because a flag somebody has to remember is a flag that
+// gets forgotten, and every harness imports this file.
+app.commandLine.appendSwitch('mute-audio')
+
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** Runs `code` in the renderer as a user gesture, which is what a click needs to count. */
