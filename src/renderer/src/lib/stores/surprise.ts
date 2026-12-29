@@ -15,7 +15,7 @@ import {
 } from '../surprise-pick'
 
 /**
- * The sidebar's Surprise me: five charts from Chorus Encore that the user does not have.
+ * Surprise me: five charts from Chorus Encore that the user does not have.
  *
  * WHAT THE SERVICE OFFERS, having looked. `POST /search` takes `page` and `per_page` and answers
  * with `found` and `out_of`, so the catalog can be counted and then indexed into. What it does

@@ -9,8 +9,8 @@ import { scanProgress } from './scan'
  * It lives in a store rather than inside the view for two reasons, and the second is the one that
  * decided it. App recreates a view component on every navigation back to it, so a
  * component-owned fetch asked main for the whole report each time the user looked; one load per
- * launch is strictly less work than that. And the sidebar draws a count off this report, which it
- * cannot do from a view that is not mounted.
+ * launch is strictly less work than that. And Health draws a count off this report, on the card
+ * that opens Duplicates, which it cannot do from a view that is not mounted.
  *
  * What one load costs: two grouped SQL statements over the catalog, plus a size walk over the
  * byte-identical copies alone (`withCopySizes` in main, which is bounded by the number of copies
@@ -29,7 +29,7 @@ export const duplicatesError = writable<string | null>(null)
  * The only number in this report that means "there is something to do". The other two tiers are
  * deliberately not added to it: a chart installed at two versions is two different charts, and a
  * song charted by two people is not a fault at all, so counting either of them here would put a
- * number on the sidebar that the view itself refuses to call spare.
+ * number on Health's card that the view itself refuses to call spare.
  */
 export const spareCopies = derived(duplicates, (report) =>
   report === null

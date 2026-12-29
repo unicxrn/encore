@@ -5,8 +5,8 @@
   import Icon from './Icon.svelte'
 
   /**
-   * The shortcut sheet: `?` opens it, and the sidebar links to it for everyone
-   * who would never guess that.
+   * The shortcut sheet: `?` opens it, and the key cap beside the sidebar's Settings
+   * row opens it for everyone who would never guess that.
    *
    * Rendered from `SHORTCUTS`, the same table `matchShortcut` dispatches from,
    * so this screen cannot go stale against the bindings it documents.
@@ -117,7 +117,7 @@
 </div>
 
 <style>
-  /* Same overlay geometry as the Issues confirmation, so the app has one modal
+  /* Same overlay geometry as Health's repair confirmation, so the app has one modal
      shape rather than two. */
   .sheet {
     position: fixed;
@@ -222,7 +222,7 @@
     line-height: var(--lh-prose);
     color: var(--text-3);
   }
-  /* Same accent text link as the sidebar's status card. */
+  /* The accent text link, as Settings draws its own. */
   .link {
     background: none;
     border: 0;

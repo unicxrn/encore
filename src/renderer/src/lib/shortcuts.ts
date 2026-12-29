@@ -25,11 +25,11 @@
  *
  * - `Mod+K`: focus search. Already the app's binding, and already advertised on
  *   the search field itself. Kept, not moved.
- * - `Mod+1…9`: the first nine sidebar views in sidebar order. Digits are read
+ * - `Mod+1…9`: the nine sidebar destinations in sidebar order. Digits are read
  *   off `code`, not `key`: on AZERTY the unshifted digit row produces `&`, `é`,
  *   `"`, so a `key`-based match would leave these unreachable for those users.
  *   Letters stay on `key`, where the mnemonic matters more than the position.
- *   There are ten views and nine digits; see `SHORTCUT_DIGITS`.
+ *   Nine destinations and nine digits; see `SHORTCUT_DIGITS`.
  * - `Space`: play/pause. The key everyone tries first, and the one the preview
  *   element already uses, so binding anything else would have taught two
  *   answers to one question. Safe to claim because it only fires when
@@ -47,16 +47,20 @@
  * a shortcut.
  */
 
-/** The ten sidebar views, in sidebar order, the first nine of which `Mod+1…9` follows. */
+/**
+ * The nine sidebar destinations, in sidebar order, which is the order `Mod+1…9` follows.
+ *
+ * Duplicates is a view and is not here. It is reached from Health and has no row in the sidebar,
+ * and a digit for a view the list does not draw would break the one rule these keys have.
+ */
 export type ShortcutView =
   | 'home'
   | 'browse'
   | 'library'
   | 'setlists'
-  | 'assets'
   | 'stats'
   | 'tools'
-  | 'duplicates'
+  | 'assets'
   | 'metadata'
   | 'settings'
 
@@ -96,62 +100,59 @@ export interface ShortcutSpec {
 }
 
 /**
- * How many of the sidebar's views a digit reaches.
+ * How many digits there are to give out.
  *
  * There is no `Mod+10`, and inventing one over `Mod+0` would be a tenth key nobody would guess
- * from a list that reads 1 to 9. So the tenth view has no shortcut, and this constant is where
- * that is said once rather than being left implicit in the `[1-9]` the matcher happens to accept.
+ * from a list that reads 1 to 9. The sidebar has nine destinations today, so every one of them
+ * has a digit; this constant is what a tenth would run into, said once rather than being left
+ * implicit in the `[1-9]` the matcher happens to accept.
  */
 export const SHORTCUT_DIGITS = 9
 
 /**
- * Sidebar order. Index + 1 is the digit that reaches each of the first `SHORTCUT_DIGITS` views.
+ * Sidebar order, top to bottom. Index + 1 is the digit that reaches each destination.
  *
- * Duplicates was inserted here rather than appended, and Settings moved from `Mod+7` to `Mod+8`
- * with it. That is a real cost and it was paid deliberately: the one thing a user can be told
- * about these keys is that they are the sidebar read top to bottom, and Duplicates belongs beside
- * Issues on that list. Appending it as an eighth digit while drawing it seventh would have kept
- * one habit and broken the only rule, which is the worse trade. Settings is the digit least
- * likely to be in anybody's fingers: it is also a link in the sidebar's own footer.
+ * The one thing a user can be told about these keys is that they are the sidebar read from the
+ * top, so this list is the sidebar's and is pinned against it by the sidebar's own test: the two
+ * groups first (Home, Explore, Library, Setlists, Insights, then Health, Asset Studio, Metadata)
+ * and Settings last, because the footer is where the sidebar draws it.
  *
- * Setlists went in the same way, fourth, where the approved design draws it, and pushed the five
- * views under it down one. Settings is what came off the end, and it is the same argument a second
- * time rather than a new one: the rule survives intact for nine views, and the one that loses its
- * key is the one with its own link in the footer under the list. Every other view keeps a digit
- * and the rule stays statable, which is worth more than five habits that were two commits old.
+ * Settings has the ninth digit again. It lost its key twice while the list grew past nine, to
+ * Duplicates and then to Setlists, and gets it back because Duplicates stopped being a row:
+ * it is reached from Health now, and a view with no row has no place in a list of rows.
+ * The cost is that six of the nine digits moved in one release. That was paid deliberately. The
+ * alternative was digits that no longer followed the list, which is the only rule they have.
  */
 export const SHORTCUT_VIEWS: readonly ShortcutView[] = [
   'home',
   'browse',
   'library',
   'setlists',
-  'assets',
   'stats',
   'tools',
-  'duplicates',
+  'assets',
   'metadata',
   'settings'
 ]
 
 /**
  * Sidebar labels, repeated here because the sheet has to name the destination
- * the way the sidebar does. "Issues", not "tools", because the view ids appear
- * nowhere in the interface.
+ * the way the sidebar does. "Health", not "tools", because the view ids appear
+ * nowhere in the interface. Three of the ids are older than their labels: `library` was
+ * Installed, `stats` was Statistics and `tools` was Issues, and the ids stayed because they are
+ * spelled in every view's props and renaming them would have changed nothing a user can see.
  *
- * Exported because it is also the one table the sidebar's own order test can be
- * pinned against. Reading the labels back out of `SHORTCUTS` used to do that job
- * and cannot any more: the tenth view has no spec to read one out of.
+ * Exported because it is also the one table the sidebar's own order test is pinned against.
  */
 export const SHORTCUT_VIEW_LABELS: Record<ShortcutView, string> = {
   home: 'Home',
   browse: 'Explore',
-  library: 'Installed',
+  library: 'Library',
   setlists: 'Setlists',
+  stats: 'Insights',
+  tools: 'Health',
   assets: 'Asset Studio',
-  stats: 'Statistics',
-  tools: 'Issues',
-  duplicates: 'Duplicates',
-  metadata: 'Metadata editor',
+  metadata: 'Metadata',
   settings: 'Settings'
 }
 
@@ -165,8 +166,8 @@ export const SHORTCUTS: readonly ShortcutSpec[] = [
     group: 'General'
   },
   { id: 'toggle-play', keys: 'Space', what: 'Play or pause the preview', group: 'Playback' },
-  // Only the views a digit reaches. A sheet listing the tenth with no keys beside it would be a
-  // row of the shortcut list that is not a shortcut.
+  // Only what a digit reaches, which today is all nine. The slice is what keeps a tenth
+  // destination, if one is ever added, off a sheet that would have no key to print beside it.
   ...SHORTCUT_VIEWS.slice(0, SHORTCUT_DIGITS).map((view, i): ShortcutSpec => ({
     id: `go:${view}`,
     keys: `Mod ${i + 1}`,
@@ -232,13 +233,13 @@ export function matchShortcut(e: KeyChord): ShortcutId | null {
     if (e.altKey || e.shiftKey) return null
     if (e.key.toLowerCase() === 'k') return 'focus-search'
     const digit = Number(/^Digit([1-9])$/.exec(e.code)?.[1])
-    // Bounded by SHORTCUT_DIGITS and not by the array's length, which used to be the same number
-    // and is not any more: there are ten views and nine digits, so a bound that followed the array
-    // would be claiming a tenth key exists. The `[1-9]` above says the same thing a second time,
+    // Bounded by SHORTCUT_DIGITS and by the list, which are the same number today and were not
+    // while the sidebar held ten views. The `[1-9]` above says the first of those a second time,
     // and both are kept: the regex is what stops `Digit0`, and this is what the sheet is generated
-    // from, so they have to agree and only one of them can be read as the rule.
-    if (digit >= 1 && digit <= SHORTCUT_DIGITS) return `go:${SHORTCUT_VIEWS[digit - 1]}`
-    return null
+    // from, so they have to agree and only one of them can be read as the rule. The lookup can
+    // still miss if the list is ever shorter than the digits, and a miss is not a shortcut.
+    const view = digit >= 1 && digit <= SHORTCUT_DIGITS ? SHORTCUT_VIEWS[digit - 1] : undefined
+    return view === undefined ? null : `go:${view}`
   }
 
   if (e.altKey) return null
