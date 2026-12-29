@@ -374,7 +374,7 @@ app.whenReady().then(async () => {
   win.webContents.setFrameRate(30)
   await win.loadFile(path.join(here, '..', 'out', 'renderer', 'index.html'))
 
-  await clickNav(win, 'Issues')
+  await clickNav(win, 'Health')
   await waitFor(win, `document.querySelector('.tools .chart-group')`, {
     what: "the Issues page's first chart group"
   })

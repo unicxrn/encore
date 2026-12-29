@@ -22,9 +22,14 @@
  *                 that file owns, and a copy of it in the harness is how they drifted apart.
  *   reports       the harness calls `exitOnFailure`, which is what turns a rejected wait into a
  *                 message and a non-zero exit instead of a process that never ends.
- *   addresses     no selector matches a nav row or a quick action by the whole button's text.
- *                 That is the exact fault: a row is "Installed 1,204" to `textContent` now, and
- *                 was "Installed" when these were written.
+ *   addresses     no selector matches a sidebar row by the whole button's text. That is the
+ *                 exact fault: a row is "Library 1,204" to `textContent`, and was the bare
+ *                 label when these were written.
+ *   names         every label a harness navigates by is one the sidebar draws. The rows were
+ *                 renamed once already ("Installed" to "Library", "Statistics" to "Insights",
+ *                 "Issues" to "Health") and Duplicates stopped being a row, and a harness
+ *                 still asking for the old word waits out its timeout before saying so. The
+ *                 labels are read out of Sidebar.svelte, so this cannot drift from the app.
  *   describes     every `waitFor` says what it is waiting for. The default is the selector, which
  *                 is true and unreadable; `what` is the sentence somebody reads at 2am.
  *   gpu           no harness that opens a preview also calls `appendSwitch('disable-gpu')`. The
@@ -49,19 +54,45 @@ const harnesses = fs
   .filter((f) => f.startsWith('measure-') && f.endsWith('.mjs'))
   .sort()
 
-/** The names that belong to a nav row or a quick action tile. */
-const ROW_NAMES =
-  /'(Installed|Explore|Home|Setlists|Downloads|Issues|Duplicates|Settings|Statistics|Stats|Asset Studio|Assets|Metadata editor|Surprise me)'/g
+/**
+ * Every label the sidebar draws, read out of the component that draws them.
+ *
+ * The two groups come from the `label:` of each entry in its nav table, and the two footer rows
+ * from the label spans in its markup. Read rather than listed, because a list here is a second
+ * copy of the sidebar and the renames are exactly when a second copy goes stale.
+ */
+const sidebarSource = fs.readFileSync(
+  path.join(root, 'src', 'renderer', 'src', 'lib', 'components', 'Sidebar.svelte'),
+  'utf8'
+)
+const SIDEBAR_LABELS = new Set([
+  ...[...sidebarSource.matchAll(/\blabel: '([^']+)'/g)].map((m) => m[1]),
+  ...[...sidebarSource.matchAll(/<span class="label">([A-Za-z ]+)<\/span>/g)].map((m) => m[1])
+])
+
+/** The names a sidebar row has, or has had: every one of these is a row's whole text no longer. */
+const ROW_NAMES = new RegExp(
+  `'(${[
+    ...SIDEBAR_LABELS,
+    'Installed',
+    'Issues',
+    'Statistics',
+    'Stats',
+    'Assets',
+    'Duplicates',
+    'Metadata editor'
+  ].join('|')})'`,
+  'g'
+)
 /** Reading the name out of the element that holds only the name, which is the way that survives. */
-const NAME_ELEMENT = /querySelector\('\.label'\)|\.quick-text b/
+const NAME_ELEMENT = /querySelector\('\.label'\)/
 
 /**
  * Names matched against a whole button's text, which is the fault this file exists for.
  *
- * The row draws its count inside itself and the tile draws a note under its name, so the whole
- * element's `textContent` is "Installed 1,204" and "Surprise me Five charts at random". Reading
- * the name element instead is the same question asked of the part that only ever holds the name,
- * so the lookback lets that spelling through.
+ * The row draws its count inside itself, so the whole element's `textContent` is
+ * "Library 1,204". Reading the name element instead is the same question asked of the part that
+ * only ever holds the name, so the lookback lets that spelling through.
  */
 function wholeButtonText(source) {
   const found = []
@@ -72,6 +103,20 @@ function wholeButtonText(source) {
     found.push(m[1])
   }
   return found
+}
+
+/**
+ * Labels handed to the helpers that navigate by one, which the sidebar does not draw.
+ *
+ * `clickNav`, `navRow` and `remount` each take a sidebar label as a string literal. A literal
+ * the sidebar has no row for is a wait that can only time out.
+ */
+function unknownLabels(source) {
+  const found = []
+  for (const m of source.matchAll(/\b(?:clickNav|remount)\(\s*win,\s*'([^']+)'/g)) found.push(m[1])
+  for (const m of source.matchAll(/\bnavRow\(\s*'([^']+)'/g)) found.push(m[1])
+  for (const m of source.matchAll(/\bvia:\s*'([^']+)'/g)) found.push(m[1])
+  return found.filter((label) => !SIDEBAR_LABELS.has(label))
 }
 
 const problems = []
@@ -95,10 +140,13 @@ for (const file of harnesses) {
     note(file, 'reports', 'does not call exitOnFailure, so a failed wait would hang')
   }
   for (const name of new Set(wholeButtonText(source))) {
+    note(file, 'addresses', `matches "${name}" on a whole element's text; use navRow`)
+  }
+  for (const label of new Set(unknownLabels(source))) {
     note(
       file,
-      'addresses',
-      `matches "${name}" on a whole element's text; use navRow or quickAction`
+      'names',
+      `navigates by "${label}", which is not a sidebar row (the rows are ${[...SIDEBAR_LABELS].join(', ')})`
     )
   }
   // Only where it contradicts the harness: the switch wins over the invocation, so a harness

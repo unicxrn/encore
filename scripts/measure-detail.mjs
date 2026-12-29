@@ -400,9 +400,9 @@ app.whenReady().then(async () => {
     // Above the shell's breakpoint the row filled the rail, and the way on is the rail's own.
     await evalIn(win, `(${buttonNamed('All details')} || { click() {} }).click(), 1`)
   } else {
-    await clickNav(win, 'Installed')
+    await clickNav(win, 'Library')
     await waitFor(win, `document.querySelectorAll('.table .row, .table .card').length > 0`, {
-      what: 'a row in Installed'
+      what: 'a row in Library'
     })
     await evalIn(win, `document.querySelector('.table .row, .table .card').click(), 1`)
   }

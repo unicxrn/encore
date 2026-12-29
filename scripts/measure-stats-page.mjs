@@ -405,8 +405,9 @@ app.whenReady().then(async () => {
   win.webContents.setFrameRate(30)
   await win.loadFile(path.join(here, '..', 'out', 'renderer', 'index.html'))
   await waitFor(win, `document.querySelector('.home')`, { what: 'Home' })
-  // The row is called Statistics. It was called Stats, and this waited forty seconds for that.
-  await clickNav(win, 'Statistics')
+  // The row is called Insights. It was Statistics, and Stats before that, and this once waited
+  // forty seconds for a name the sidebar had stopped drawing.
+  await clickNav(win, 'Insights')
   await waitFor(
     win,
     `document.querySelector('.stats') && !/LOADING/.test(document.querySelector('.stats').textContent)`,

@@ -6,14 +6,14 @@
  *     SIZE=1121x800 node_modules/electron/dist/electron scripts/measure-surprise.mjs
  *     STATE=empty node_modules/electron/dist/electron scripts/measure-surprise.mjs
  *
- * Two things are new and neither is visible to jsdom, which applies no CSS and computes no
- * layout: the sidebar tile stopped being disabled, and Explore grew a line over its list.
+ * Neither half of it is visible to jsdom, which applies no CSS and computes no layout: the
+ * control that starts it, and the line Explore grows over its list when it is pressed.
  *
  * The questions:
  *
- *   tile       The quick action's box, and whether its label still fits. It was drawn disabled
- *              before this step, so the only thing that changed is which colour rule applies;
- *              the number here is what says the box did not move with it.
+ *   button     The control's box. It was a tile in the sidebar and is a glyph in the title bar
+ *              now, beside the search field, so there is no label to run out of room; the
+ *              number here is what says pressing it does not move it.
  *   band       The note over the list: how tall, how many lines it wraps to, and whether its
  *              Shuffle button ended up on a line of its own. It shares `.dropped` with the
  *              advanced-filters note, which is measured at up to two lines of 68ch; this one is
@@ -31,8 +31,9 @@
  *   empty    every chart drawn was one the user already has: no rows at all under the line,
  *            which is the state the search empty text must NOT also answer.
  *
- * The widths worth passing are the shell's: the window minimum is 960px, and the rail is 374px
- * and appears above 1120px, so the view column is 722px at 960, 882px at 1120 and 509px at 1121.
+ * The widths worth passing are the shell's: the window minimum is 960px and the sidebar is
+ * 212px, so the view column is 748px at 960 and 909px at 1121. The chart panel takes 374px of
+ * that above 1120px, but only while a chart is selected, and this harness selects none.
  *
  * What it touches: a throwaway user-data directory and nothing else. The preload answers every
  * IPC call from memory, and the one leg that would otherwise reach api.enchor.us answers its own
@@ -44,7 +45,7 @@ import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { evalIn, exitOnFailure, quickAction, remount, sleep, waitFor } from './harness-lib.mjs'
+import { evalIn, exitOnFailure, remount, sleep, SURPRISE, waitFor } from './harness-lib.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 
@@ -157,10 +158,8 @@ const SHAPE = `(() => {
   const table = document.querySelector('.table')
   const bar = document.querySelector('.rbar')
   const band = document.querySelector('.dropped')
-  // The tile's name is its own element, under a note that is not part of the name.
-  const tile = [...document.querySelectorAll('.quick-btn')].find(
-    (b) => (b.querySelector('.quick-text b') || {}).textContent?.trim() === 'Surprise me'
-  )
+  // The control is a glyph in the title bar now, so its name is its label and not its text.
+  const tile = document.querySelector('.topbar button.surprise')
 
   const box = (el) => {
     if (!el) return null
@@ -225,8 +224,8 @@ app.whenReady().then(async () => {
   win.webContents.setFrameRate(30)
   await win.loadFile(path.join(here, '..', 'out', 'renderer', 'index.html'))
 
-  const surprise = quickAction('Surprise me')
-  await waitFor(win, surprise, { what: "the sidebar's Surprise me tile" })
+  const surprise = SURPRISE
+  await waitFor(win, surprise, { what: "the title bar's Surprise me button" })
   const before = await evalIn(win, `${surprise}.getBoundingClientRect().width`)
   await evalIn(win, `${surprise}.click(), 1`)
   await waitFor(win, `document.querySelector('.dropped')`, { what: "Surprise me's band" })
@@ -245,7 +244,7 @@ app.whenReady().then(async () => {
   const shape = await evalIn(win, SHAPE)
   console.log(`window ${width}x${height}  view ${shape.viewWidth}px  state ${state}`)
   console.log(
-    `  tile          ${shape.tile.w}x${shape.tile.h}px, disabled ${shape.tileDisabled}, ${shape.tileClipped ? 'CLIPPED' : 'not clipped'}, width before the press ${Math.round(before)}px`
+    `  button        ${shape.tile.w}x${shape.tile.h}px in the title bar, disabled ${shape.tileDisabled}, ${shape.tileClipped ? 'CLIPPED' : 'not clipped'}, width before the press ${Math.round(before)}px`
   )
   console.log(
     `  band          ${shape.band.w}x${shape.band.h}px on ${shape.bandLines} line${shape.bandLines === 1 ? '' : 's'}, Shuffle ${shape.shuffle.w}x${shape.shuffle.h}px`

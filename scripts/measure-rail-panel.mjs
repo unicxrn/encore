@@ -469,7 +469,7 @@ app.whenReady().then(async () => {
     await openExplore(win)
     await evalIn(win, `document.querySelector('.table .row, .table .card').click(), 1`)
   } else {
-    await clickNav(win, 'Installed')
+    await clickNav(win, 'Library')
     const preview = `[...document.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') || '').startsWith('Preview ') && (b.getAttribute('aria-label') || '').includes('${state === 'long' ? 'Untouched' : state}'))`
     await waitFor(win, preview, { what: `the Preview button on the ${state} chart's row` })
     await evalIn(win, `${preview}.click(), 1`)

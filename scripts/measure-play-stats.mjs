@@ -37,7 +37,7 @@
  * 10. Does the rail's content still fit the column once the art, the stats and the action are in
  *    it, and how much room is left for the blocks that only appear sometimes? Documented at
  *    `RAIL`, which reads every one of them per element rather than taking the column's word for
- *    it, and at `RAIL_EMPTY` for the state a cold start opens in.
+ *    it, and at `RAIL_ABSENT` for the state a cold start opens in.
  * 11. Does Installed's second row action leave the title enough width to be a title? The row is a
  *    fixed grid whose only flexible track is the name, so anything added beside it comes out of
  *    that. `LIST` reports the button; `scripts/measure-explore-row.mjs` with VIEW=installed is
@@ -426,17 +426,20 @@ const FRAME = `(() => {
     rail: pick('.app > aside.rail'),
     player: pick('.app > .foot')
   }
-  // Below the shell's breakpoint the rail is deliberately not rendered, which is a fourth
-  // region and not a collapsed fifth. Reported as its own fact so a zero-sized rail under a
-  // wide window still reads as the failure it would be.
-  const railCollapsed = window.innerWidth <= 1120
+  // The rail is drawn on demand: it is in the document only while a chart is selected, and
+  // below the shell's breakpoint it is hidden even then. Either way the frame is four regions
+  // and not a collapsed fifth. Reported as its own fact, so a zero-sized rail under a wide
+  // window with a chart selected still reads as the failure it would be.
+  const railNode = document.querySelector('.app > aside.rail')
+  const railCollapsed =
+    railNode === null || getComputedStyle(railNode).display === 'none'
   const expected = railCollapsed
     ? Object.entries(regions).filter(([name]) => name !== 'rail')
     : Object.entries(regions)
   const named = expected.filter(([, box]) => box !== null)
   const missing = expected.filter(([, box]) => box === null).map(([name]) => name)
   const zero = named.filter(([, b]) => b.w === 0 || b.h === 0).map(([name]) => name)
-  // Boxes that share pixels. Touching edges are not an overlap: two regions at x 238 and x 238
+  // Boxes that share pixels. Touching edges are not an overlap: two regions at x 212 and x 212
   // + width are adjacent, so the comparison is strict on both axes.
   const overlaps = []
   for (let i = 0; i < named.length; i++) {
@@ -479,52 +482,35 @@ const FRAME = `(() => {
 })()`
 
 /**
- * The sidebar's new blocks, which are all narrower than they want to be.
+ * The sidebar, as one of the frame's five regions.
  *
- * Column 1 is 238px and the padding leaves 214, into which go two game tiles side by side and
- * a three-segment source switcher whose longest label is "Chorus Encore". A segment that has
- * run out of room ellipsises, and an ellipsised source name is a source the user cannot read;
- * a tile that has run out of room overflows its own box. Neither is visible to jsdom.
+ * Column 1 is 212px. Its own harness, `measure-sidebar.mjs`, prices every label against every
+ * figure and counts the rows a short window shows; what is read here is the part that belongs
+ * to the frame: that the column is the width the grid gave it, holds the rows it should, and
+ * scrolls in neither direction at this window size. Neither is visible to jsdom.
  */
 const SIDEBAR = `(() => {
   const round = (n) => Math.round(n)
   const bar = document.querySelector('.sidebar')
   if (!bar) return { present: false }
   const box = (el) => el.getBoundingClientRect()
-  // scrollWidth against clientWidth is the usual test and it is wrong on these: a button's
-  // client box excludes its padding, so every one of them reported clipped, including a 39px
-  // "Both" with 25px of text in it. A Range over the element's own contents measures the text
-  // and nothing else, which is the number that decides whether an ellipsis appears.
+  // scrollWidth against clientWidth is the usual test and it is wrong on a button: its client
+  // box excludes its padding. A Range over the element's own contents measures the text and
+  // nothing else, which is the number that decides whether an ellipsis appears.
   const textWidth = (el) => {
     const range = document.createRange()
     range.selectNodeContents(el)
     return range.getBoundingClientRect().width
   }
   const clipped = (el) => textWidth(el) > el.clientWidth + 1
-  const segs = [...bar.querySelectorAll('.seg')]
-  const tiles = [...bar.querySelectorAll('.game')]
+  const labels = [...bar.querySelectorAll('.item .label, .library-name, .section-header')]
   return {
     present: true,
     width: round(box(bar).width),
-    segments: segs.map((el) => ({
-      text: el.textContent.trim(),
-      width: round(box(el).width),
-      clipped: clipped(el)
-    })),
-    tiles: tiles.map((el) => ({
-      text: el.textContent.replace(/\\s+/g, ' ').trim(),
-      width: round(box(el).width),
-      height: round(box(el).height),
-      clipped: clipped(el)
-    })),
-    quickButtons: [...bar.querySelectorAll('.quick-btn')].map((el) => ({
-      text: el.textContent.trim(),
-      clipped: clipped(el)
-    })),
-    // The footer's two mono lines carry a version and an update state, both of which can run
-    // long. They ellipsise rather than wrapping the card taller.
-    statusLines: [...bar.querySelectorAll('.status-line')].map((el) => el.textContent.trim()),
-    navRows: [...bar.querySelectorAll('.section button')].map((el) => el.textContent.trim()),
+    library: (bar.querySelector('.library')?.textContent ?? '').trim(),
+    navRows: [...bar.querySelectorAll('.section .item .label')].map((el) => el.textContent.trim()),
+    footerRows: [...bar.querySelectorAll('.foot .item .label')].map((el) => el.textContent.trim()),
+    clippedLabels: labels.filter(clipped).map((el) => el.textContent.trim()),
     scrollsSideways: bar.scrollWidth > bar.clientWidth + 1,
     scrollsDown: bar.scrollHeight > bar.clientHeight + 1
   }
@@ -654,36 +640,27 @@ const RAIL = `(() => {
 })()`
 
 /**
- * The rail before the first chart of the session, which is the only time the empty state shows.
+ * The rail before the first chart of the session, which is no rail at all.
  *
- * It is the state every cold start opens in, and the one thing that can go wrong with it is that
- * the three sections added around it push it off centre or out of the column. Read on Home,
- * before anything has been clicked.
+ * It used to be a placeholder filling the third column from the first frame. The column is
+ * drawn on demand now, so a cold start has two columns and the view has the width; what is read
+ * here is that nothing was left behind in the rail's place. Read on Home, before anything has
+ * been clicked.
  */
-const RAIL_EMPTY = `(() => {
+const RAIL_ABSENT = `(() => {
   const round = (n) => Math.round(n)
-  const rail = document.querySelector('.rail')
-  if (!rail) return { present: false }
-  const empty = rail.querySelector('.empty')
-  const line = rail.querySelector('.empty-line')
-  const note = rail.querySelector('.empty-note')
-  const b = (el) => (el ? el.getBoundingClientRect() : null)
-  const eb = b(empty)
-  const rb = b(rail)
+  const app = document.querySelector('.app')
+  const view = document.querySelector('.app > main.view')
+  const sidebar = document.querySelector('.app > nav.sidebar')
   return {
-    present: true,
-    width: round(rb.width),
-    line: line ? line.textContent.trim() : null,
-    note: note ? note.textContent.trim() : null,
-    // No chart, so none of the three new blocks may be drawn at all.
-    actions: rail.querySelectorAll('.actions').length,
-    stats: rail.querySelectorAll('.stats').length,
-    art: rail.querySelectorAll('.art').length,
-    // The empty block is centred by \`margin: auto 0\`, so its top gap and bottom gap match.
-    gapAbove: eb ? round(eb.top - rb.top) : null,
-    gapBelow: eb ? round(rb.bottom - eb.bottom) : null,
-    scrollsSideways: rail.scrollWidth > rail.clientWidth + 1,
-    scrollsDown: rail.scrollHeight > rail.clientHeight + 1
+    railInDocument: document.querySelector('.rail') !== null,
+    panelColumn: app.classList.contains('with-panel'),
+    // With no third column, the sidebar and the view are the whole window between them.
+    viewWidth: round(view.getBoundingClientRect().width),
+    sidebarWidth: round(sidebar.getBoundingClientRect().width),
+    viewFillsTheRest:
+      round(view.getBoundingClientRect().width) + round(sidebar.getBoundingClientRect().width) ===
+      round(window.innerWidth)
   }
 })()`
 
@@ -778,17 +755,18 @@ app.whenReady().then(async () => {
   console.log('frame      ', JSON.stringify(await evalIn(win, FRAME), null, 1))
   console.log('sidebar    ', JSON.stringify(await evalIn(win, SIDEBAR), null, 1))
   console.log('home       ', JSON.stringify(await evalIn(win, HOME), null, 1))
-  // Before anything has been opened, which is the only moment the rail's empty state exists.
-  console.log('rail/empty ', JSON.stringify(await evalIn(win, RAIL_EMPTY), null, 1))
+  // Before anything has been opened, which is the one moment there is certainly no rail.
+  console.log('rail/absent', JSON.stringify(await evalIn(win, RAIL_ABSENT), null, 1))
 
-  // The row is called Statistics. It was called Stats, and this waited forty seconds for that.
-  await clickNav(win, 'Statistics')
-  await waitFor(win, `document.querySelector('.tile')`, { what: "the Stats page's first tile" })
+  // The row is called Insights. It was Statistics, and Stats before that, and this once waited
+  // forty seconds for a name the sidebar had stopped drawing.
+  await clickNav(win, 'Insights')
+  await waitFor(win, `document.querySelector('.tile')`, { what: "the Insights page's first tile" })
   await sleep(500)
   console.log('stats page ', JSON.stringify(await evalIn(win, PAGE), null, 1))
 
-  await clickNav(win, 'Installed')
-  await waitFor(win, `document.querySelector('.badge.plays')`, { what: "Installed's play badge" })
+  await clickNav(win, 'Library')
+  await waitFor(win, `document.querySelector('.badge.plays')`, { what: "Library's play badge" })
   await sleep(500)
   console.log('installed  ', JSON.stringify(await evalIn(win, LIST), null, 1))
 
