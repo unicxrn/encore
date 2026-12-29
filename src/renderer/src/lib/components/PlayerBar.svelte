@@ -513,7 +513,7 @@
     width: 10px;
     height: 10px;
     border-radius: 50%;
-    background: #fff;
+    background: var(--on-accent);
     box-shadow: var(--elev-1);
   }
   .right {

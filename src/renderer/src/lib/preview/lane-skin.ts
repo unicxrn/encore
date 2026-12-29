@@ -45,6 +45,7 @@
  */
 
 import {
+  FIXED_DARK,
   HIGHWAY_BEATS_PER_TILE,
   HIGHWAY_FRET_COLOURS,
   HIGHWAY_FRET_FLATTEN,
@@ -163,17 +164,39 @@ const TOKENS: Record<keyof LaneColours, string> = {
   accentTint: '--accent-tint'
 }
 
+/**
+ * The four colours, resolved where the highway lives and not on the root.
+ *
+ * The highway is not themed. The renderer clears to black and the still lane in `Highway.svelte`
+ * is drawn inside the `fixed-dark` class, on which tokens.css declares Violet's palette whatever
+ * theme the root is in. Reading these off the root was the same thing while there was one theme,
+ * and on a Light window it would paint the playing lane's floor white under a still lane that is
+ * near-black, which is the two lanes no longer being one lane.
+ *
+ * So the names are resolved on an element of that class. A probe made here and taken away
+ * again, and not whichever such element happens to be in the document: the answer must not
+ * depend on what else is mounted. `hidden` keeps it out of layout, and a custom property is
+ * computed for an element whether it has a box or not.
+ */
 export function laneColours(doc: Document): LaneColours {
   const view = doc.defaultView
   if (!view?.getComputedStyle) throw new Error('lane skin: no window to resolve tokens against')
-  const style = view.getComputedStyle(doc.documentElement)
-  const out = {} as LaneColours
-  for (const [key, token] of Object.entries(TOKENS) as [keyof LaneColours, string][]) {
-    const value = style.getPropertyValue(token).trim()
-    if (value === '') throw new Error(`lane skin: ${token} is not declared`)
-    out[key] = value
+  const probe = doc.createElement('span')
+  probe.className = FIXED_DARK
+  probe.hidden = true
+  doc.documentElement.append(probe)
+  try {
+    const style = view.getComputedStyle(probe)
+    const out = {} as LaneColours
+    for (const [key, token] of Object.entries(TOKENS) as [keyof LaneColours, string][]) {
+      const value = style.getPropertyValue(token).trim()
+      if (value === '') throw new Error(`lane skin: ${token} is not declared`)
+      out[key] = value
+    }
+    return out
+  } finally {
+    probe.remove()
   }
-  return out
 }
 
 /**

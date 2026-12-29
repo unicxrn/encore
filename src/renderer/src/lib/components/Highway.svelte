@@ -25,12 +25,17 @@
      track, the state line under the transport says what the preview is doing, and the Play button
      beside it is what starts one.
 
+     `fixed-dark`, because the lane is not themed. The renderer it stands in for clears to black
+     and paints its floor from Violet's steps whatever the window is drawn in, so the tokens the
+     rules below read have to be Violet's on a Light window too, or the still lane and the
+     playing one stop being one lane. tokens.css declares the palette on that class.
+
      `slice` and not `none`. The drawing is the package's camera worked out in advance, and that
      camera scales a lane against the box's HEIGHT: scaling to the height and cropping the width
      is what makes this box the same box the renderer will draw in a moment. Stretching it to fit
      would be a lane that changes shape with the window. -->
 <svg
-  class="highway {state}"
+  class="highway fixed-dark {state}"
   viewBox="0 0 {HIGHWAY_WIDTH} {HIGHWAY_HEIGHT}"
   preserveAspectRatio="xMidYMid slice"
   style:--hw-strike-blur="{2.5 * shape.strike.width}px"

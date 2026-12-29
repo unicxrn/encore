@@ -1634,7 +1634,7 @@
     transition: border-color var(--t-fast) var(--ease);
   }
   input:focus {
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   /* Wraps, because the header now carries four filters, an order and a layout pair, and the
      column they sit in is 509px at its narrowest (a 1121px window, where the rail takes its
@@ -1734,7 +1734,7 @@
   .fd:hover,
   .fd:focus-visible {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   /* The field name, quieter than the value: the value is what changes and what is being read. */
   .fd em {
@@ -1842,7 +1842,7 @@
   .pop-clear:hover,
   .pop-clear:focus-visible {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   /* A tier is one or two characters, so this select is sized for its contents rather than for
      its longest label the way the instrument one is. */
@@ -1877,7 +1877,7 @@
   .chip:hover,
   .chip:focus {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   /* Sits at the far end of the filter row: these are controls about the results,
      not more things to narrow them by. `margin-left: auto` on the group rather than on the
@@ -1912,7 +1912,7 @@
   .mode:hover,
   .mode:focus {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   /* The pressed one is the only lit thing in the row, which is what makes the
      pair readable as "you are here" rather than as two buttons. */
@@ -1954,7 +1954,7 @@
   }
   .error button:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   /* Matches Installed's and Asset Studio's empty line, so the three read as one idea. */
   .empty {
@@ -1980,7 +1980,7 @@
   }
   .retry:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   .table {
     flex: 1;
@@ -2006,7 +2006,7 @@
     align-items: center;
     width: 100%;
     padding: 7px 16px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.035);
+    border-bottom: 1px solid var(--row-rule);
     cursor: pointer;
     position: relative;
     /* On the row, not on `:hover`: declared only under the hover rule, the fade played on the
@@ -2031,7 +2031,7 @@
     background: var(--surface-2);
   }
   .sub-row {
-    background: rgba(255, 255, 255, 0.015);
+    background: var(--row-tint);
   }
   /* auto-fill rather than a declared track count: the window is resizable, so a
      fixed number of columns would either strand a gutter or overflow. None of
@@ -2149,8 +2149,8 @@
     content: '';
     width: 6px;
     height: 3px;
-    border-left: 1.8px solid #fff;
-    border-bottom: 1.8px solid #fff;
+    border-left: 1.8px solid var(--on-accent);
+    border-bottom: 1.8px solid var(--on-accent);
     transform: rotate(-45deg) translate(1px, -1px);
   }
   /* Pushed to the far end of the bar, and lit, because it is the one thing in the row that is
@@ -2200,7 +2200,7 @@
   }
   .sel-btn:hover:not(:disabled) {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   .sel-btn:disabled {
     opacity: 0.5;
@@ -2211,11 +2211,11 @@
   .sel-btn.primary {
     border: 0;
     background: var(--accent-grad);
-    color: #fff;
+    color: var(--on-accent);
     font-weight: 600;
   }
   .sel-btn.primary:hover:not(:disabled) {
-    color: #fff;
+    color: var(--on-accent);
     filter: brightness(1.12);
   }
   .card:hover {
@@ -2224,7 +2224,7 @@
   /* The tint .sub-row gives an alternate row, so both layouts mark the same
      thing the same way. */
   .card.alt {
-    background: rgba(255, 255, 255, 0.015);
+    background: var(--row-tint);
   }
   /* The background fills the box both for `.placeholder` (no art, or art that
      failed) and for a lazy image that has not decoded yet, so a card never
@@ -2425,7 +2425,7 @@
     flex-shrink: 0;
   }
   .ver-chip:hover {
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
     color: var(--text-2);
   }
   /* Deliberately quiet (text-3 + hairline, no accent): informational, not a call to action.
@@ -2631,7 +2631,7 @@
   }
   .more:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   .more-note {
     margin: 0;
@@ -2665,7 +2665,7 @@
   .adv-clear:hover,
   .adv-clear:focus {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   .adv.on {
     background: var(--accent-dim);
@@ -2681,7 +2681,7 @@
     padding: 0 4px;
     border-radius: 999px;
     background: var(--accent);
-    color: #fff;
+    color: var(--on-accent);
     font-family: var(--font-mono);
     font-size: var(--fs-caption);
     line-height: 16px;
@@ -2734,7 +2734,7 @@
   .dropped-action:hover,
   .dropped-action:focus {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   /* Off screen rather than `display: none`, which takes an element out of the accessibility tree
      along with the layout and would silence the live region entirely. */

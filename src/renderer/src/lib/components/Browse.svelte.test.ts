@@ -162,8 +162,9 @@ afterEach(async () => {
   // a library folder from one test is what the next one's first paint reads.
   settings.set(defaultSettings())
   // Same singleton problem as `expanded` below: the mode one test sets is still set on the
-  // next test's first paint. Pinned to list rather than to the store's default, which is grid:
-  // most of this file asserts on list rows, and `Browse grid view` switches for itself.
+  // next test's first paint. Pinned to list by name rather than left to the store's default,
+  // which is list today and was grid: most of this file asserts on list rows, and `Browse grid
+  // view` switches for itself.
   browseSearch.setMode('list')
   browseSearch.clearSelected()
   // Same singleton again. An advanced query one test applies routes the next test's request to a
@@ -1147,8 +1148,8 @@ describe('Explore names written in Clone Hero markup', () => {
   // after, with the store's 300ms debounce waited out, so the run this arms lands here.
   async function renderMarked(mode: 'list' | 'grid' = 'list'): Promise<void> {
     searchCharts.mockResolvedValue({ found: 1, out_of: 1, page: 1, data: MARKED })
-    // Set here rather than left to the afterEach that pins it: run alone, this block would
-    // otherwise get the store's own default, which is grid, and look for a row that is a card.
+    // Set here rather than left to the afterEach that pins it or to the store's own default,
+    // so this block asks for the layout it is about to look for whatever either of those is.
     browseSearch.setMode(mode)
     browseSearch.setQuery('marked-up-charter')
     renderBrowse()

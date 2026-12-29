@@ -66,6 +66,17 @@ export const HIGHWAY_FRETS = 5
 export const HIGHWAY_FRET_COLOURS = ['#4ade80', '#f87171', '#facc15', '#60a5fa', '#fb923c']
 
 /**
+ * The class of a surface that is dark in every theme, of which the highway is the first.
+ *
+ * tokens.css declares Violet's palette on this class as well as on the root, so everything
+ * inside it reads Violet's values whatever the window is drawn in. The still lane carries it in
+ * its markup; `preview/lane-skin.ts` resolves the playing lane's four colours on an element of
+ * it, which is why the name is a constant here and not only a word in two stylesheets. Home's
+ * hero is the other such surface and carries the class the same way.
+ */
+export const FIXED_DARK = 'fixed-dark'
+
+/**
  * The marks on the lane, as fractions of one lane's width.
  *
  * Shared with `preview/lane-skin.ts`, which draws these same marks into the textures the playing

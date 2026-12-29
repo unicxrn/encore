@@ -275,8 +275,11 @@ app.whenReady().then(async () => {
   await win.loadFile(path.join(here, '..', 'out', 'renderer', 'index.html'))
 
   await clickNav(win, 'Settings')
-  await waitFor(win, `document.querySelectorAll('.settings .group').length === 4`, {
-    what: "Settings' four groups",
+  // Five since 0.5 added Appearance. An exact count on purpose: this waited for four, and the
+  // fifth group made it time out saying so, which is how a group added without this file being
+  // looked at gets noticed.
+  await waitFor(win, `document.querySelectorAll('.settings .group').length === 5`, {
+    what: "Settings' five groups",
     context: `document.querySelectorAll('.settings .group').length + ' drawn'`
   })
   if (paths !== 'none') {

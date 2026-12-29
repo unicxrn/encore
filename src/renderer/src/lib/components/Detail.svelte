@@ -962,7 +962,7 @@
   .btn-primary {
     border: 0;
     background: var(--accent-grad);
-    color: #fff;
+    color: var(--on-accent);
     font-weight: 600;
   }
   .btn-primary:hover:not(:disabled) {

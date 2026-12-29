@@ -12,8 +12,31 @@
    values of their own. An alias cannot drift from what it aliases; two literals can, and will,
    the first time someone edits one of them. Later steps of the redesign move call sites onto
    the scale and delete the aliases; until then there is one system, read through two sets of
-   names, rather than two systems. */
-:root {
+   names, rather than two systems.
+
+   ── themes ──────────────────────────────────────────────────────────────────
+   Three of them, and this first block is one of the three: Violet, the palette the app has
+   always had and the one it opens in. Midnight and Light are the two blocks at the foot of the
+   colour section, each a set of overrides keyed on the root's `data-theme`, which
+   `lib/appearance.ts` writes from the settings store. A root with no attribute, or one naming a
+   theme this build has never heard of, matches neither and is Violet.
+
+   A theme overrides steps and never names. Every alias below is a `var()` into the scale, and a
+   custom property holding a `var()` is resolved on the element that declares it, so `--bg` on a
+   Light root is Light's --ground-1 without Light saying so. That is why the two theme blocks
+   hold literals only, and why none of the six aliases appears in either.
+
+   ── the second selector ─────────────────────────────────────────────────────
+   `.fixed-dark` is a surface that is dark in every theme, and it takes Violet's values because
+   that is what such a surface was designed in. There are two: the note highway, which is a
+   screen showing a game and is drawn by a renderer that clears to black whatever Encore thinks,
+   and Home's hero, which is the accent gradient under a black wash with white type on it.
+   Declaring the palette on the class as well as on the root means everything inside one of
+   them reads the same names as the rest of the app and gets the dark answer, so neither needed
+   a second set of rules for Light. One block and two selectors, not two blocks: a copy of the
+   palette is a second palette the first time somebody edits one of them. */
+:root,
+.fixed-dark {
   /* ── ground ────────────────────────────────────────────────────────────────
      Six steps, darkest first. The neutrals are not grey: every step runs blue ahead of red
      ahead of green, so the surfaces sit in the same family as the accent and read as chosen
@@ -46,8 +69,8 @@
   --hairline: var(--border-1);
 
   /* ── text ──────────────────────────────────────────────────────────────────
-     Three levels, violet cast to match the ground. Contrast on the three surfaces the app
-     actually sets text on (WCAG 2.1, computed from the values in this file):
+     Three levels, violet cast to match the ground. Contrast on the four surfaces the app sets
+     most of its text on (WCAG 2.1, computed from the values in this file):
 
                    --bg   --surface-1  --surface-2  --ground-5
        --text-1   17.7:1     16.3:1       15.2:1      13.3:1
@@ -62,7 +85,11 @@
      fix it, and #6e6789 would have undone that fix while looking like a palette decision.
 
      #948dab keeps the violet cast the palette is for and clears 4.5:1 on all four grounds,
-     --ground-5 included, which #8a8a99 did not. Measured, not estimated. */
+     --ground-5 included, which #8a8a99 did not. Measured, not estimated.
+
+     The table above is the argument. The full one, every step that is drawn on a ground against
+     all six of them and for each theme in turn, is under "measured" at the foot of the colour
+     section, and tokens.test.ts recomputes every figure in it. */
   --text-1: #f4f1fb;
   --text-2: #a9a1c2;
   --text-3: #948dab;
@@ -156,6 +183,32 @@
   --warning: #fbbf24;
   --danger: #f87171;
 
+  /* ── what the scale could not say ──────────────────────────────────────────
+     Six values that were literals in twenty of the components, 93 times between them, and are
+     steps here because a literal cannot follow a theme. Every one of them was white or black at
+     some strength, which is right on a dark ground and wrong on a light one in a way nothing
+     reports: a hover border that brightens a control on Violet is a border that disappears on
+     Light.
+
+     The first four are themed. --border-hover is the border a control takes under the pointer
+     or the caret, one notch louder than --border-2. It was white at 20% in 38 places, at
+     25% on one chip and at 16% on one pill, all three in the same job, which is one decision
+     and two slips; they are one step now. --row-rule divides rows in a list and is
+     meant to be nearly nothing: a thousand of them are on screen at once. --row-tint is the
+     alternate row. --scrim is what a dialog puts over the window behind it.
+
+     The last two are not themed and no theme block may declare them. --on-accent is the ink on
+     an accent fill, and an accent fill is violet in every theme, so the ink is white in every
+     theme; the hero and the lyric line on the highway read it for the same reason. --shade is
+     what dims such a surface. A component wanting either at a strength mixes
+     it with `transparent`, which is the same colour `rgba()` was spelling and has one source. */
+  --border-hover: rgba(255, 255, 255, 0.2);
+  --row-rule: rgba(255, 255, 255, 0.035);
+  --row-tint: rgba(255, 255, 255, 0.015);
+  --scrim: rgba(0, 0, 0, 0.55);
+  --on-accent: #ffffff;
+  --shade: #000000;
+
   /* ── elevation ─────────────────────────────────────────────────────────────
      Four steps, and the part the old file had nothing of at all. In a dark interface depth
      comes from shadow more than from surface colour: the whole ground scale spans 0x07 to 0x2a,
@@ -178,7 +231,251 @@
   --elev-2: 0 4px 14px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.4);
   --elev-3: 0 18px 44px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.45);
   --elev-4: 0 36px 84px rgba(0, 0, 0, 0.75), 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+/* The ink a fixed-dark surface starts from. `color` is inherited as a colour and not as a name,
+   so without this a hero on a Light window would start from Light's near-black. */
+.fixed-dark {
+  color: var(--text-1);
+}
 
+/* ── Midnight ────────────────────────────────────────────────────────────────
+   Violet with the cast taken out of the neutrals, for anyone who finds a violet window heavy
+   over an evening. The accent stays: it is what makes this Encore and not a grey application.
+
+   So this block is short on purpose. It names the six grounds, the two borders and the three
+   text steps, and nothing else: the accent family, the instruments, the semantic three, the
+   shadows and the four hairline washes are Violet's, inherited, and cannot drift from it.
+
+   Each ground was matched to its Violet step by luminance and not by eye, which is why every
+   row this theme inherits measures within a tenth of what it measures on Violet, and why every
+   colour that was legible there is legible here. The neutrals are a hair cool (blue a few
+   counts over red and green) because a true grey beside this accent reads warm.
+
+   --accent-dim is inherited too, and is the one place the violet shows in a neutral: it is the
+   selection wash, and a selection should look like the accent it belongs to. */
+:root[data-theme='midnight'] {
+  --ground-0: #060607;
+  --ground-1: #0a0a0b;
+  --ground-2: #0f0f11;
+  --ground-3: #151517;
+  --ground-4: #1c1c1f;
+  --ground-5: #27272b;
+  --border-1: #212125;
+  --border-2: #313136;
+  --text-1: #f4f4f6;
+  --text-2: #a5a5ae;
+  --text-3: #91919b;
+}
+
+/* ── Light ───────────────────────────────────────────────────────────────────
+   The scale turned over and not merely recoloured, and which way it turns is the decision.
+
+   The ground steps mean the same things they mean in Violet, and the order of prominence is
+   kept: step 0 is recessed, step 1 is the window, and each step after it is one further from
+   the window. On a dark ground "further" is lighter. Here it is darker, so the window is the
+   lightest large surface, a card is a shade under it, a control on a card a shade under that,
+   and a hovered control is the darkest neutral there is. The well, step 0, goes the other way
+   as it always did and is white: a search field or a folder list is paper set into the window.
+
+   The other arrangement, white cards on a grey window, is the more familiar picture and was
+   not taken, because it is not monotonic: with the card at white there is nowhere lighter for
+   a control on it to go, so steps 4 and 5 would have to turn round and come back down past
+   step 2, and every rule in the app that says "one step up from what I am on" would be right
+   on some surfaces and inverted on others. Thirty components were written against an ordered
+   scale. This keeps it ordered.
+
+   The whole span, white to --ground-5, is 1.33:1, against 1.36:1 for Violet's six. The steps
+   are as far apart as they were; they are not farther, because the text has to clear 4.5:1 on
+   the darkest of them and a darker step 5 takes that out of --text-3 first.
+
+   ── text and accent ──
+   --text-3 is #625b7d and measures 4.77:1 on --ground-5, against 4.71:1 for Violet's on its
+   own step 5. It is the token with the history; see the note in the first block.
+
+   The accent family turns over with the ground. `-hi` and `-tint` were named for lightness and
+   are used for prominence: --accent-hi is the accent as small text and as a hovered fill,
+   --accent-tint is the focus ring and the ink on a selection. On a light ground the prominent
+   end is the dark one, so here they descend. --accent itself is one step darker than Violet's
+   (#7c3aed, the gradient's own start) because it is drawn as a glyph on near-white and
+   Violet's #8b5cf6 measures 3.19:1 on --ground-5. White on it is 5.70:1, which also takes the
+   Advanced count pill over AA: on Violet that pill is white on #8b5cf6 at 4.23:1.
+
+   --accent-grad is not here. White rides on it in every theme and it was already chosen for
+   that, so the primary button and the hero are the same violet on all three.
+
+   ── instruments ──
+   Yellow on white is the one everybody expects to fail, and at Violet's values all six fail:
+   #ffc53d is 1.58:1 on white and the best of them, bass, is 3.20:1. They are text as well as
+   marks (the letter in a difficulty ring is drawn in its part's colour at 12px), so the floor
+   is the text floor and not the 3:1 a glyph gets, and it is held on --ground-5 like
+   everything else.
+
+   Each hue was kept and its lightness searched for: the lightest colour at that hue clearing
+   4.6:1 on --ground-5. Three hues moved a few degrees to keep the six apart once they were all
+   dark. Drums went from 42 to 45 degrees, away from guitar, because a dark yellow is an ochre
+   and an ochre sits nearer to red than a bright yellow does. Vocals went from 173 to 180,
+   away from rhythm. Keys went from 277 to 288, away from the accent, which on this ground is
+   close enough to a purple to be mistaken for one.
+
+   What that costs is said plainly: drums is #7c5d00, which is the colour of brass and not of
+   a highlighter. Nothing lighter at that hue is legible on this ground.
+
+   How far apart they are is measured and not judged. The nearest two of the six are 23.8
+   apart in CIEDE2000 (bass and keys) against 23.2 for Violet's nearest two (vocals and
+   rhythm), so the set is no harder to tell apart here than it was there.
+
+   ── shadows ──
+   Violet's four are black at 40 to 75 percent, which a dark ground needs and a light one
+   cannot take: at those strengths every card on this window would sit in a pool of soot.
+   These are the same four offsets and blurs at a sixth to a third of the strength, and tinted
+   with --text-1 so the shadow is the ink's colour and not a neutral grey over a violet-white.
+   --elev-1 gains a hairline ring. Its job on a dark ground was done by a 50% black contact
+   edge; on white that edge is a smudge, and the ring is what still draws the rim of a white
+   slider knob sitting on a white bar.
+
+   ── what is not light ──
+   The note highway and Home's hero. Both are `.fixed-dark` and are described at the head of
+   this file. The highway in particular is a black rectangle on a light card, on purpose: it is
+   a screen, and a screen that is off is black. */
+:root[data-theme='light'] {
+  --ground-0: #ffffff;
+  --ground-1: #faf9fe;
+  --ground-2: #f5f3fc;
+  --ground-3: #efedf9;
+  --ground-4: #e9e6f5;
+  --ground-5: #e1ddf1;
+  --border-1: #dcd8ec;
+  --border-2: #c4bedb;
+  --text-1: #1a1530;
+  --text-2: #4b4467;
+  --text-3: #625b7d;
+  --accent: #7c3aed;
+  --accent-hi: #6d28d9;
+  --accent-tint: #4c1d95;
+  --accent-dim: #e8dfff;
+  --inst-guitar: #c21818;
+  --inst-bass: #175acf;
+  --inst-drums: #7c5d00;
+  --inst-keys: #a01cc1;
+  --inst-vocals: #006c6c;
+  --inst-rhythm: #22700c;
+  --success: #09704a;
+  --warning: #955000;
+  --danger: #bf1b31;
+  --border-hover: rgba(26, 21, 48, 0.3);
+  --row-rule: rgba(26, 21, 48, 0.07);
+  --row-tint: rgba(26, 21, 48, 0.025);
+  --scrim: rgba(26, 21, 48, 0.4);
+  --elev-1: 0 0 0 1px rgba(26, 21, 48, 0.08), 0 1px 2px rgba(26, 21, 48, 0.08);
+  --elev-2: 0 4px 14px rgba(26, 21, 48, 0.1), 0 1px 3px rgba(26, 21, 48, 0.08);
+  --elev-3: 0 18px 44px rgba(26, 21, 48, 0.16), 0 4px 12px rgba(26, 21, 48, 0.1);
+  --elev-4: 0 36px 84px rgba(26, 21, 48, 0.24), 0 8px 24px rgba(26, 21, 48, 0.14);
+}
+
+/* ── measured ────────────────────────────────────────────────────────────────
+   WCAG 2.1 contrast, computed from the values above and recomputed by tokens.test.ts, which
+   fails if a figure here stops being what the file works out to. A row is a colour that is
+   drawn ON a ground; a column is the ground. Text needs 4.5:1 and a glyph needs 3:1.
+
+   What each row has to clear, and the test holds it to that on all six grounds of all three
+   themes. The three text steps, --accent-hi (the accent as small text) and --accent-tint (the
+   focus ring, and ink on a selection): 4.5. The six instruments and the semantic three: 4.5,
+   because each is drawn as text somewhere. --accent: 3, as a fill, a border and a glyph; it is
+   never small text, which is what --accent-hi is for.
+
+   Under each table are the pairs that are not a colour on a ground. --on-accent on the accent
+   and on both ends of the gradient; the window ground as a glyph on the accent and on its
+   hover step, which is the Play button; --ground-0 on --warning, which is the count pill in
+   the sidebar; and the two inks a selected row carries on --accent-dim.
+
+   One of them is under its floor and is recorded, not hidden: --on-accent on --accent is
+   4.23:1 on Violet and Midnight, and the Advanced count pill in Explore sets 12px text that
+   way. It predates the themes and Violet is not being repainted to fix it; the fix is to put
+   that pill on the gradient, where white is 5.38:1 at worst.
+
+     measured: violet
+                        --ground-0 --ground-1 --ground-2 --ground-3 --ground-4 --ground-5
+       --text-1              18.05      17.72      17.21      16.29      15.22      13.32
+       --text-2               8.21       8.06       7.83       7.41       6.92       6.06
+       --text-3               6.39       6.27       6.09       5.76       5.38       4.71
+       --accent-hi            7.40       7.27       7.06       6.68       6.24       5.46
+       --accent-tint         11.89      11.67      11.33      10.73      10.02       8.77
+       --accent               4.76       4.67       4.53       4.29       4.01       3.51
+       --inst-guitar          6.58       6.46       6.27       5.94       5.55       4.86
+       --inst-bass            6.29       6.17       5.99       5.67       5.30       4.64
+       --inst-drums          12.76      12.53      12.17      11.52      10.76       9.42
+       --inst-keys            6.69       6.57       6.38       6.04       5.64       4.94
+       --inst-vocals         10.82      10.62      10.31       9.77       9.12       7.98
+       --inst-rhythm         10.93      10.73      10.42       9.87       9.22       8.07
+       --success             10.48      10.29       9.99       9.46       8.83       7.73
+       --warning             12.07      11.84      11.50      10.89      10.17       8.90
+       --danger               7.28       7.15       6.94       6.57       6.14       5.37
+
+       --on-accent on --accent               4.23
+       --on-accent on --grad-from            5.70
+       --on-accent on --grad-to              5.38
+       --ground-1 on --accent                4.67
+       --ground-1 on --accent-hi             7.27
+       --ground-0 on --warning              12.07
+       --text-1 on --accent-dim             15.35
+       --accent-tint on --accent-dim        10.11
+
+     measured: midnight
+                        --ground-0 --ground-1 --ground-2 --ground-3 --ground-4 --ground-5
+       --text-1              18.44      18.02      17.43      16.60      15.48      13.55
+       --text-2               8.29       8.10       7.84       7.46       6.96       6.09
+       --text-3               6.49       6.34       6.13       5.84       5.45       4.77
+       --accent-hi            7.44       7.27       7.04       6.70       6.25       5.47
+       --accent-tint         11.95      11.68      11.30      10.76      10.03       8.78
+       --accent               4.78       4.67       4.52       4.31       4.01       3.51
+       --inst-guitar          6.62       6.47       6.26       5.96       5.56       4.86
+       --inst-bass            6.32       6.18       5.98       5.69       5.31       4.64
+       --inst-drums          12.83      12.54      12.13      11.56      10.77       9.43
+       --inst-keys            6.73       6.57       6.36       6.06       5.65       4.94
+       --inst-vocals         10.88      10.63      10.29       9.80       9.13       7.99
+       --inst-rhythm         11.00      10.74      10.39       9.90       9.23       8.08
+       --success             10.54      10.29       9.96       9.49       8.84       7.74
+       --warning             12.13      11.85      11.47      10.92      10.18       8.91
+       --danger               7.32       7.15       6.92       6.59       6.15       5.38
+
+       --on-accent on --accent               4.23
+       --on-accent on --grad-from            5.70
+       --on-accent on --grad-to              5.38
+       --ground-1 on --accent                4.67
+       --ground-1 on --accent-hi             7.27
+       --ground-0 on --warning              12.13
+       --text-1 on --accent-dim             15.59
+       --accent-tint on --accent-dim        10.11
+
+     measured: light
+                        --ground-0 --ground-1 --ground-2 --ground-3 --ground-4 --ground-5
+       --text-1              17.59      16.79      16.01      15.20      14.32      13.25
+       --text-2               9.04       8.63       8.23       7.82       7.37       6.81
+       --text-3               6.34       6.05       5.77       5.48       5.16       4.77
+       --accent-hi            7.10       6.78       6.46       6.14       5.79       5.35
+       --accent-tint         10.95      10.46       9.97       9.47       8.92       8.25
+       --accent               5.70       5.44       5.19       4.93       4.64       4.29
+       --inst-guitar          6.11       5.83       5.56       5.28       4.97       4.60
+       --inst-bass            6.18       5.90       5.62       5.34       5.03       4.65
+       --inst-drums           6.14       5.86       5.58       5.30       5.00       4.62
+       --inst-keys            6.12       5.84       5.57       5.29       4.98       4.61
+       --inst-vocals          6.25       5.96       5.68       5.40       5.09       4.70
+       --inst-rhythm          6.19       5.91       5.64       5.35       5.04       4.66
+       --success              6.13       5.85       5.57       5.29       4.99       4.61
+       --warning              6.13       5.85       5.58       5.30       4.99       4.62
+       --danger               6.15       5.87       5.59       5.31       5.01       4.63
+
+       --on-accent on --accent               5.70
+       --on-accent on --grad-from            5.70
+       --on-accent on --grad-to              5.38
+       --ground-1 on --accent                5.44
+       --ground-1 on --accent-hi             6.78
+       --ground-0 on --warning               6.13
+       --text-1 on --accent-dim             13.76
+       --accent-tint on --accent-dim         8.57
+*/
+
+:root {
   /* ── radii ─────────────────────────────────────────────────────────────────
      Three steps. --radius keeps its value, so the 33 rules reading it do not move. --radius-sm
      is 6px because that is the value the components reach for more than any other: 35 rules

@@ -435,7 +435,7 @@
   }
   .text-input:focus,
   .num:focus {
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   /* Matches the disabled chip in the filter header, which is the same state for the same reason:
      intensity is not a question until an instrument is chosen. */
@@ -507,7 +507,7 @@
   }
   .toggle:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   .toggle[aria-pressed='true'] {
     background: var(--accent-dim);
@@ -529,7 +529,7 @@
     border: 0;
     border-radius: var(--radius-sm);
     background: var(--accent-grad);
-    color: #fff;
+    color: var(--on-accent);
     font-family: var(--font-ui);
     font-size: var(--fs-secondary);
     font-weight: 600;
@@ -555,7 +555,7 @@
   }
   .clear:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   .pending {
     margin-left: auto;

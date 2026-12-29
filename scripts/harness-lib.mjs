@@ -173,8 +173,9 @@ export async function remount(win, label, { via, settleMs = 1500 } = {}) {
 /**
  * Opens Explore with its first search drawn, in `mode` ("List" or "Grid") when one is asked for.
  *
- * The mode is chosen rather than assumed: the store opens in grid. The round trip is left in for
- * the reason `remount` gives, not because the view needs one.
+ * The mode is chosen rather than assumed: the store opens in list, and it opened in grid until
+ * 0.5, so a harness that cares says which. The round trip is left in for the reason `remount`
+ * gives, not because the view needs one.
  *
  * The wait is tried again rather than timed once, because the search goes to the live Chorus
  * Encore API and how long it takes is not this harness's to know. A check that lands mid-flight
