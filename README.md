@@ -173,8 +173,15 @@ byte ranges, so peak memory does not scale with the archive.
 
 Issues and pull requests are welcome.
 
-**Before you open a PR**, run the five gates above. They are the same ones CI would run, and a red
-one is the fastest way for a change to stall.
+**Before you open a PR**, run the five gates above. CI runs the same five on every push and pull
+request, and a red one is the fastest way for a change to stall.
+
+CI then runs `npm run smoke`, and so can you once `npm run build` has finished. It opens the built
+app on a generated library in a scratch directory, walks every view in the sidebar, and fails on
+anything that says the app is broken: an uncaught error, a crash screen, a view that draws nothing.
+It needs `xvfb-run`, because the window is never put on a real display, and it plays no sound and
+reaches no network. It takes about ten seconds, which makes it worth running after any change to
+the shell, the bridge or the catalogue.
 
 A few conventions that make review quick:
 
