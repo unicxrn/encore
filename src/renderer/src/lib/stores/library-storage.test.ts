@@ -82,6 +82,22 @@ describe('the library storage store', () => {
     expect(get(storage)?.totalBytes).toBe(1)
   })
 
+  it('reads again after a bridge that threw before it could be asked', async () => {
+    // No channel at all, so the call throws where it stands instead of rejecting later. The
+    // read is over before `loadStorage` has returned, and the next one must still be made.
+    ;(globalThis as Record<string, unknown>).window = { encore: {} }
+    await loadStorage()
+    expect(get(storageError)).not.toBeNull()
+    expect(get(storageLoading)).toBe(false)
+
+    const catalogStorage = stub(() => Promise.resolve(figure()))
+    await loadStorage()
+
+    expect(catalogStorage).toHaveBeenCalledTimes(1)
+    expect(get(storage)).toEqual(figure())
+    expect(get(storageLoading)).toBe(false)
+  })
+
   it('leaves the last figure alone when a read fails, and says why', async () => {
     stub(() => Promise.resolve(figure()))
     await loadStorage()

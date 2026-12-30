@@ -1,35 +1,39 @@
 /**
- * Measure the Stats page and Installed's play badge in a real browser engine, without a window.
+ * Measure the play half of Insights and Library's play badge in a real browser engine, without
+ * a window.
  *
  *     npm run build
  *     node_modules/electron/dist/electron scripts/measure-play-stats.mjs
  *     SIZE=1280x800 node_modules/electron/dist/electron scripts/measure-play-stats.mjs
  *
  * The jsdom tests cannot answer any of this: they apply no CSS and compute no layout, so the tile
- * grid has no columns, the activity bars have no height, the caveat has no position on a page and
+ * grid has no columns, the activity bars have no height, the legend has no position on a page and
  * a badged row has no height to compare against an unbadged one. This runs the built renderer in
  * an offscreen window, which is never shown on any desktop, and reads the boxes back out. Same
  * technique, and same reasons, as measure-explore-append.mjs.
  *
  * Nine questions, all of which jsdom answers wrongly by answering zero:
  *
- * 1. Does the caveat sit above every figure in LAYOUT, not just in the DOM? DOM order is what the
- *    component test pins; a float or a grid could still paint it under the tiles.
- * 2. Do five tiles fit the width, and how do they wrap when they do not?
+ * 1. Does the line naming the two records sit above every play figure in LAYOUT, not just in the
+ *    DOM? DOM order is what the component test pins; a float or a grid could still paint it
+ *    under the figures. The headline is one of the things it has to clear, since two of the
+ *    four figures the page opens with are play figures.
+ * 2. Do the tiles of each record fit their card, and how do they wrap when they do not?
  * 3. Do the activity bars have height in proportion to their counts, and does the busiest one
  *    reach the top of the chart box?
- * 4. Do the two lists sit side by side at a normal window and stack under a narrow one? That is a
- *    container query, which answers about the pane rather than the window.
+ * 4. Do the two list cards, charters and recent plays, sit side by side at a normal window and
+ *    stack under a narrow one? They are flex items with a 400px basis, so the answer is about
+ *    the page's width and not the window's.
  * 5. Is Home free of the panel that used to sit under its hero, and does it still not scroll
  *    sideways without it?
  * 6. Does a row that gained a play badge stay exactly as tall as one that did not? The badge is
  *    inside the title line, and a badge that grows the line grows every row in the list.
- * 7. Does every section heading's source tag stay on the heading's own line, inside the section's
- *    box, and whole? The tag is how the page says which record a block came from, and a tag that
- *    is clipped or broken across two lines by a narrow pane says it badly or not at all. The date
+ * 7. Does every play card's source tag stay on the heading's own line, inside the card, and
+ *    whole? The tag is how the page says which record a card came from, and a tag that is
+ *    clipped or broken across two lines by a narrow card says it badly or not at all. The date
  *    it carries is the widest thing in it, so this is a real risk and not a theoretical one.
  * 8. Do the lifetime tiles and the observed tiles read as two blocks rather than one run of eight?
- *    They are separate sections in the DOM, which jsdom can see, but whether the reader sees two
+ *    They are separate cards in the DOM, which jsdom can see, but whether the reader sees two
  *    groups is a question about painted boxes.
  * 9. Does a row badged from Clone Hero's table stay exactly as tall as one badged from Encore's
  *    log and one with no badge at all? A lifetime count has more digits, and the badge lives
@@ -182,6 +186,49 @@ const answers = {
     note: 'This AppImage can update itself.',
     state: { kind: 'current' }
   }),
+  // The four charts above, counted. Insights asks for both of these on mount, and a bridge that
+  // answers neither draws the play half under a line saying the library could not be counted.
+  catalogComposition: () => ({
+    chartCount: charts.length,
+    charterCount: 1,
+    totalLengthMs: charts.reduce((sum, chart) => sum + chart.songLength, 0),
+    chartsWithLength: charts.length,
+    genres: { top: [{ value: 'Rock', count: charts.length }], otherValues: 0, otherCharts: 0, unknownCharts: 0 },
+    charters: { top: [{ value: 'someone', count: charts.length }], otherValues: 0, otherCharts: 0, unknownCharts: 0 },
+    decades: { known: [{ decade: 1980, count: charts.length }], unknownCharts: 0 },
+    lengths: {
+      buckets: [0, 120000, 180000, 240000, 300000, 420000].map((minMs, i, edges) => ({
+        minMs,
+        maxMs: edges[i + 1] ?? null,
+        count: charts.filter(
+          (chart) => chart.songLength >= minMs && (edges[i + 1] === undefined || chart.songLength < edges[i + 1])
+        ).length
+      })),
+      unknownCharts: 0
+    },
+    intensity: ['guitar', 'bass', 'drums', 'keys', 'rhythm', 'guitarcoop', 'guitarghl', 'bassghl', 'rhythmghl', 'guitarcoopghl'].map(
+      (instrument) => {
+        const rated = { guitar: 4, bass: 3, drums: 5 }[instrument] ?? null
+        const charted = ['guitar', 'bass', 'drums'].includes(instrument) ? charts.length : 0
+        return {
+          instrument,
+          charted,
+          unrated: rated === null ? charted : 0,
+          ratings: [0, 1, 2, 3, 4, 5, 6].map((rating) => ({
+            rating,
+            count: rating === rated ? charted : 0
+          })),
+          open: { from: 7, count: 0, max: null }
+        }
+      }
+    )
+  }),
+  catalogStorage: () => ({
+    chartCount: charts.length,
+    measuredCharts: charts.length,
+    totalBytes: 48 * 1024 * 1024,
+    videoBytes: 0
+  }),
   playStatus: () => ({
     available: logOn,
     reason: 'ok',
@@ -288,12 +335,16 @@ app.commandLine.appendSwitch('disable-gpu')
 
 exitOnFailure('measure-play-stats')
 
-/** The Stats page, as layout has it. */
+/**
+ * The play half of Insights, as layout has it. The library half above it, and the page at every
+ * width, are scripts/measure-stats-page.mjs.
+ */
 const PAGE = `(() => {
   const round = (n) => Math.round(n)
   const box = (el) => el.getBoundingClientRect()
   const caveat = document.querySelector('.caveat')
-  const tiles = [...document.querySelectorAll('.tile')]
+  // Scoped to the page: the shell draws a .tile of its own, and it is not a play figure.
+  const tiles = [...document.querySelectorAll('.stats .tile')]
   const rows = [...document.querySelectorAll('.top-row')]
   const recent = [...document.querySelectorAll('.recent-row')]
   const charters = [...document.querySelectorAll('.ch-row')]
@@ -301,24 +352,28 @@ const PAGE = `(() => {
   const chart = document.querySelector('.chart')
   const fills = [...document.querySelectorAll('.chart .fill')]
   const tops = [...new Set(tiles.map((t) => round(box(t).top)))]
-  // Every figure on the page, not only the tiles: the caveat has to clear all of them.
-  const figures = [...document.querySelectorAll('.tile, .chart, .top, .charters')]
+  // Every play figure on the page, not only the tiles: the legend has to clear all of them, and
+  // the headline is the first thing under it.
+  const figures = [...document.querySelectorAll('.headline, .tile, .chart, .top, .charters')]
   const lowestFigureTop = figures.length ? Math.min(...figures.map((f) => round(box(f).top))) : null
   const heights = fills.map((f) => round(box(f).height))
-  // The two lists live in one .columns grid. Their SECTIONS are what the grid places; the
-  // lists inside them start at different heights because their notes wrap differently, so
-  // asking the lists would answer about the prose above them.
-  const panes = [...document.querySelectorAll('.stats > .columns > section')]
+  // The two list cards: the charters you play and the last few plays. Their CARDS are what the
+  // row places, so the cards are what is asked, not the lists inside them.
+  const panes = [...document.querySelectorAll('.plays-grid > .card')].filter((el) =>
+    el.querySelector('.charters, .recent-row')
+  )
   const paneTops = panes.map((el) => round(box(el).top))
   const paneWidths = panes.map((el) => round(box(el).width))
-  // The source tags: the whole of how this page says which record a block is drawn from. A tag
-  // is only doing its job if it is on its heading's line, inside its section, and whole.
-  const sections = [...document.querySelectorAll('.stats section')]
+  // The source tags: the whole of how this page says which record a card is drawn from. A tag
+  // is only doing its job if it is on its heading's line, inside its card, and whole. Asked of
+  // the cards that hold play figures: the cards about the library come from neither record and
+  // carry no tag on purpose.
+  const sections = [...document.querySelectorAll('.stats section.play')]
   const tagged = sections.filter((el) => el.querySelector('.src'))
-  // Heading tags only. The lead block renders the same tag beside each of its own figures,
-  // because those come from different records and the heading above them cannot say which; those
-  // are not on a heading line and reading them here would answer \`onHeadingLine\` with null for a
-  // tag that was never meant to be on one. scripts/measure-stats-page.mjs measures the lead's.
+  // Heading tags only. The headline renders the same tag beside each of its two play figures,
+  // because those come from different records; those are not on a heading line and reading them
+  // here would answer \`onHeadingLine\` with null for a tag that was never meant to be on one.
+  // scripts/measure-stats-page.mjs measures the headline's.
   const tags = [...document.querySelectorAll('h2 .src')]
   const tagState = tags.map((tag) => {
     const heading = tag.closest('h2')
@@ -339,7 +394,7 @@ const PAGE = `(() => {
     }
   })
   // The two tile blocks. Same tile geometry in both, and two boxes rather than one run of eight.
-  const lifeTiles = [...document.querySelectorAll('.tile.lifetime')]
+  const lifeTiles = [...document.querySelectorAll('.stats .tile.lifetime')]
   const plainTiles = tiles.filter((t) => !t.classList.contains('lifetime'))
   const blockOf = (el) => (el ? round(box(el.closest('section')).top) : null)
   return {
@@ -349,9 +404,15 @@ const PAGE = `(() => {
     tags: tagState,
     lifetimeTiles: lifeTiles.length,
     observedTiles: plainTiles.length,
-    // Different section tops means the reader sees two groups, not one run of tiles.
+    // Two cards means the reader sees two groups, not one run of tiles. They share a top when
+    // the page is wide enough to set them side by side, so the cards are compared and the tops
+    // are reported for what they say about which of the two layouts this is.
     lifetimeBlockTop: blockOf(lifeTiles[0]),
     observedBlockTop: blockOf(plainTiles[0]),
+    blocksAreSeparateCards:
+      lifeTiles.length > 0 && plainTiles.length > 0
+        ? lifeTiles[0].closest('section') !== plainTiles[0].closest('section')
+        : null,
     // Both blocks' tiles are the same width, so the two are read as comparable figures.
     lifetimeTileWidth: lifeTiles.length ? round(box(lifeTiles[0]).width) : null,
     caveatBottom: caveat ? round(box(caveat).bottom) : null,
