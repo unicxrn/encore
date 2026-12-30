@@ -99,6 +99,8 @@ import {
   downloadVideoForChart,
   searchVideos
 } from './sidecars/ytdlp'
+import { IMPORT_FILE_EXTENSIONS } from '../shared/import'
+import { chartImportHandlers } from './import/handlers'
 
 /**
  * Why a located ffmpeg cannot be used, in words the Issues tab can show, or null when it can.
@@ -1056,7 +1058,50 @@ function wireIpc(): {
       // No library guard: user chose this path explicitly via the system dialog.
       writeFileSync(result.filePath, content, 'utf8')
       return result.filePath
-    }
+    },
+    // Chart import. Everything it needs from here arrives in this one call, and the importer it
+    // builds is the only one: see import/handlers.ts.
+    //
+    // It takes the catalog and the same art cache options a scan does because it indexes each
+    // chart it lands with `scanChart`, the function a library scan runs per chart, so an imported
+    // chart is in the catalog without a walk of the library. The watcher still sees the new
+    // folders and rescans two seconds later, exactly as it does after a download; every chart is
+    // already current by then, and that rescan's terminal event is what the views redraw on.
+    ...chartImportHandlers({
+      db,
+      // Read per batch, like every writer's library folders.
+      settings: () => loadSettings(settingsPath),
+      art: { dir: artDir, encode: encodeAlbumArt },
+      onUpdate: (snapshot) => send(IPC.evImportUpdate, snapshot),
+      // The names downloads in flight will land on. A download decides its destination when it
+      // starts and renames over it when it finishes, so an import that took the same name in
+      // between would be replaced without a word.
+      reservedNames: () => {
+        const extension = loadSettings(settingsPath).downloadFormat === 'sng' ? '.sng' : ''
+        return manager
+          .list()
+          .filter((item) => item.status === 'queued' || item.status === 'running')
+          .map((item) => `${item.folderName}${extension}`)
+      },
+      // Two dialogs, because only macOS has one that offers files and folders together. Both
+      // allow several at once, and both attach to the calling window as pickFolder's does.
+      showPicker: async (kind, sender) => {
+        const win =
+          BrowserWindow.fromWebContents(sender as Electron.WebContents) ??
+          BrowserWindow.getFocusedWindow()
+        const options: Electron.OpenDialogOptions =
+          kind === 'folder'
+            ? { properties: ['openDirectory', 'multiSelections'] }
+            : {
+                properties: ['openFile', 'multiSelections'],
+                filters: [{ name: 'Charts', extensions: [...IMPORT_FILE_EXTENSIONS] }]
+              }
+        const result = win
+          ? await dialog.showOpenDialog(win, options)
+          : await dialog.showOpenDialog(options)
+        return result.canceled ? [] : result.filePaths
+      }
+    })
   })
 
   return { db, watcher, plays, scoreFiles, appUpdates }

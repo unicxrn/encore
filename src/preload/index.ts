@@ -38,6 +38,8 @@ import type {
 } from '../shared/play'
 import type { ScoreFolderReport } from '../shared/score-folder'
 import type { GameExecutableReport } from '../shared/game-launch'
+import { webUtils } from 'electron'
+import { IMPORT_MAX_PATHS, type ImportPickKind, type ImportSnapshot } from '../shared/import'
 
 type Unsubscribe = () => void
 
@@ -376,7 +378,47 @@ const api = {
   // Fires when a NEW play is recorded, and when an import of the score files writes something.
   // Never for the repeated reads of an unchanged file, which is almost every read either watcher
   // makes. Carries no payload: re-read whichever of the calls above you are drawing.
-  onPlayRecorded: subscribe(IPC.evPlayRecorded)
+  onPlayRecorded: subscribe(IPC.evPlayRecorded),
+  // Import what was dropped on the window. Takes the File objects off the drop itself and not
+  // paths, and that is the point of it: `webUtils.getPathForFile` is the supported way to learn
+  // where a dropped file is (the `path` property a File used to carry was removed in Electron
+  // 32), it only works here in the preload, and doing the lookup here means the page never holds
+  // a path and cannot name one that was not dragged in. A File with nothing on disk behind it,
+  // which is what dragging an image out of a web page gives, has no path and is left out.
+  //
+  // Resolves with how many items were queued, so 0 means nothing dropped was a file on this
+  // computer. It does not wait for the import; watch onImportUpdate. Main checks every path
+  // again before reading it.
+  importDropped: (files: readonly File[]): Promise<number> => {
+    const paths: string[] = []
+    for (const file of files) {
+      let path = ''
+      try {
+        path = webUtils.getPathForFile(file)
+      } catch {
+        // Not a File at all. Whatever handed it over, it names nothing to import.
+      }
+      if (path !== '') paths.push(path)
+    }
+    if (paths.length === 0) return Promise.resolve(0)
+    return ipcRenderer.invoke(IPC.importAdd, { paths: paths.slice(0, IMPORT_MAX_PATHS) })
+  },
+  // Opens a system dialog and imports what is chosen: 'files' for .zip and .sng, 'folder' for a
+  // chart folder or a folder of them. Two dialogs because only macOS has one that offers both.
+  // Resolves with how many items were queued, 0 when the dialog was dismissed. The chosen paths
+  // stay in main.
+  importPick: (kind: ImportPickKind = 'files'): Promise<number> =>
+    ipcRenderer.invoke(IPC.importPick, kind),
+  // Imports a finished source again and this time lands the charts that were skipped as a
+  // different version of one already in the library, beside the one that is there. `id` is the
+  // source's own from the snapshot. False when it names nothing that was skipped that way.
+  importKeepBoth: (id: number): Promise<boolean> => ipcRenderer.invoke(IPC.importKeepBoth, id),
+  // Stops the running import and drops what is queued behind it. Charts that had already landed
+  // stay in the library.
+  importCancel: (): Promise<void> => ipcRenderer.invoke(IPC.importCancel),
+  importList: (): Promise<ImportSnapshot> => ipcRenderer.invoke(IPC.importList),
+  importClearFinished: (): Promise<void> => ipcRenderer.invoke(IPC.importClearFinished),
+  onImportUpdate: subscribe(IPC.evImportUpdate)
 }
 
 export type EncoreApi = typeof api
