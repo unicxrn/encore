@@ -98,6 +98,11 @@ export interface PaletteContext {
   theme: Theme
   /** Whether this build can import charts from a file. */
   canImport: boolean
+  /**
+   * Whether the view behind the field is Explore. There the text is a Chorus search before it
+   * is anything else, so the Chorus row leads and Enter on a fresh term searches for it.
+   */
+  onExplore?: boolean
 }
 
 /**
@@ -652,6 +657,11 @@ export function buildSections(input: SectionsInput): PaletteSection[] {
   const fresh = input.chartsFor === query
   const charts = fresh ? input.charts : input.charts.filter((c) => stillMatches(c, query))
   const matches = matchCommands(query)
+  const chorus = (): void =>
+    add('chorus', 'Chorus Encore', [{ kind: 'chorus', id: 'chorus', text: query }])
+  // On Explore the field is the view's own search, which is the one place a word that happens
+  // to name a command or a chart already owned is still most likely a search for more.
+  if (input.context.onExplore) chorus()
   add(
     'library',
     'In your library',
@@ -660,7 +670,7 @@ export function buildSections(input: SectionsInput): PaletteSection[] {
       .map((chart) => ({ kind: 'chart', id: `chart:${chart.path}`, chart }))
   )
   add('commands', 'Commands', commandRows(matches.exact, input.context, COMMAND_LIMIT))
-  add('chorus', 'Chorus Encore', [{ kind: 'chorus', id: 'chorus', text: query }])
+  if (!input.context.onExplore) chorus()
   // Only when the text names no command outright. "sett" is Settings; that it is also one
   // letter from the start of Setlists is true of every short word and is not worth a row.
   if (matches.exact.length === 0) {

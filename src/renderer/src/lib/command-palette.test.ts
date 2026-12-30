@@ -425,6 +425,22 @@ describe('the rows', () => {
   const command = (found: ReturnType<typeof buildSections>, id: string): PaletteRow | undefined =>
     flat(found).find((row) => row.id === `command:${id}`)
 
+  describe('on Explore', () => {
+    it('leads with the Chorus row, so Enter on a fresh term searches for it', () => {
+      const found = sections('settings', { onExplore: true }, { charts, chartsFor: 'settings' })
+      expect(flat(found)[0]).toEqual({ kind: 'chorus', id: 'chorus', text: 'settings' })
+      // Still one Chorus row, and the command it would otherwise have sat under is still there.
+      expect(flat(found).filter((row) => row.kind === 'chorus')).toHaveLength(1)
+      expect(command(found, 'go:settings')).toBeDefined()
+    })
+
+    it('leaves the Chorus row under the library and the commands everywhere else', () => {
+      const found = sections('settings', { onExplore: false }, { charts, chartsFor: 'settings' })
+      expect(flat(found)[0].kind).not.toBe('chorus')
+      expect(flat(found).filter((row) => row.kind === 'chorus')).toHaveLength(1)
+    })
+  })
+
   describe('with nothing typed', () => {
     it('lists every command, grouped, with what people open Encore to do first', () => {
       const found = sections('')

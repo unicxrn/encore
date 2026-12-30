@@ -129,9 +129,9 @@ exitOnFailure('measure-top-bar')
  */
 const SHAPE = `(() => {
   const bar = document.querySelector('.topbar')
-  const search = bar.querySelector('.search')
+  const search = bar.querySelector('.palette')
   const input = search.querySelector('input')
-  const kbd = search.querySelector('.kbd')
+  const kbd = search.querySelector('kbd.hint')
   const actions = bar.querySelector('.actions')
   const controls = bar.querySelector('.controls')
   const note = bar.querySelector('.topbar-note')

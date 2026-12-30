@@ -434,6 +434,22 @@ function navItem(name: string): HTMLElement {
   return screen.getByRole('button', { name })
 }
 
+/** The title bar's one field, which is a combobox over the library, Chorus and the commands. */
+function paletteField(): HTMLInputElement {
+  return screen.getByRole('combobox', { name: 'Search or run a command' })
+}
+
+/**
+ * Hand a term to Chorus the way a person does: type it, then choose the Chorus row.
+ *
+ * The row is clicked rather than reached with Enter because where it sits depends on the view
+ * and on what the library answered, and none of these tests is about that order.
+ */
+async function searchChorus(term: string): Promise<void> {
+  await fireEvent.input(paletteField(), { target: { value: term } })
+  await fireEvent.click(await screen.findByRole('option', { name: /Search Chorus Encore for/ }))
+}
+
 describe('App keyboard shortcuts', () => {
   beforeEach(() => {
     // These tests navigate into Health, which the mock at the top of this file
@@ -480,14 +496,16 @@ describe('App keyboard shortcuts', () => {
     await waitFor(() => expect(navItem('Settings').getAttribute('aria-current')).toBe('page'))
   })
 
-  it('focuses the search field on Ctrl+K', async () => {
+  it('opens the command palette on Ctrl+K, with the keyboard in its field', async () => {
     render(App)
-    const search = screen.getByRole('textbox', { name: 'Search charts' })
-    expect(document.activeElement).not.toBe(search)
+    const field = paletteField()
+    expect(document.activeElement).not.toBe(field)
+    expect(field.getAttribute('aria-expanded')).toBe('false')
 
     press(document.body, { key: 'k', code: 'KeyK', ctrlKey: true })
 
-    await waitFor(() => expect(document.activeElement).toBe(search))
+    await waitFor(() => expect(document.activeElement).toBe(field))
+    expect(field.getAttribute('aria-expanded')).toBe('true')
   })
 
   it('opens the shortcut sheet on ?', async () => {
@@ -524,7 +542,7 @@ describe('App keyboard shortcuts', () => {
 
   it('leaves a bare key alone while the user is typing, which is the whole point of the guard', async () => {
     render(App)
-    const search = screen.getByRole('textbox', { name: 'Search charts' })
+    const search = paletteField()
 
     press(search, { key: '?', shiftKey: true })
 
@@ -534,12 +552,16 @@ describe('App keyboard shortcuts', () => {
 
   it('still takes Ctrl+K from inside a field, which is the point of exempting combos', async () => {
     render(App)
-    const search = screen.getByRole('textbox', { name: 'Search charts' })
-    await fireEvent.click(navItem('Explore'))
+    // A field that is not the palette's own, which closes itself on the same key: what is under
+    // test is that App's guard lets a combination through from wherever the caret is.
+    const other = document.createElement('input')
+    document.body.append(other)
+    other.focus()
 
-    press(search, { key: 'k', code: 'KeyK', ctrlKey: true })
+    press(other, { key: 'k', code: 'KeyK', ctrlKey: true })
 
-    await waitFor(() => expect(document.activeElement).toBe(search))
+    await waitFor(() => expect(document.activeElement).toBe(paletteField()))
+    other.remove()
   })
 
   it('stands down entirely while a modal dialog owns the keyboard', async () => {
@@ -574,8 +596,9 @@ describe('App keyboard shortcuts', () => {
  * away, so the results moved for reasons unrelated to what was typed.
  *
  * The rule it now obeys lives in the store rather than here, which is why this file needs no
- * change to `onSearchInput`: both boxes write `globalQuery`, and `setQuery` is where a plain term
- * and the applied filters are reconciled. These tests are that the title bar really does reach it.
+ * change to `onSearchInput`: the field's Chorus row writes `globalQuery`, and `setQuery` is where
+ * a plain term and the applied filters are reconciled. These tests are that the title bar really
+ * does reach it.
  */
 describe('App title bar search against advanced filters', () => {
   afterEach(async () => {
@@ -597,11 +620,10 @@ describe('App title bar search against advanced filters', () => {
 
   it('clears the applied filters, and runs the term that was typed', async () => {
     render(App)
-    const box = screen.getByRole('textbox', { name: 'Search charts' })
     applyCharterFilter()
     expect(get(browseSearch.advancedCount)).toBe(1)
 
-    await fireEvent.input(box, { target: { value: 'everlong' } })
+    await searchChorus('everlong')
 
     await waitFor(() => expect(get(browseSearch.advancedCount)).toBe(0))
     await waitFor(() =>
@@ -611,10 +633,9 @@ describe('App title bar search against advanced filters', () => {
 
   it('leaves the panel draft intact, so the filter set is not destroyed', async () => {
     render(App)
-    const box = screen.getByRole('textbox', { name: 'Search charts' })
     applyCharterFilter()
 
-    await fireEvent.input(box, { target: { value: 'yyz' } })
+    await searchChorus('yyz')
     await waitFor(() => expect(get(browseSearch.advancedCount)).toBe(0))
 
     // The whole safety property: what was applied is gone, what was typed into the panel is not.
@@ -1864,47 +1885,97 @@ describe('the title bar buttons', () => {
  *
  * Explore used to draw a second box of the same name directly under it, bound to the same store.
  * These pin that there is one, on Explore as on every other view, and that it is still the way a
- * term reaches the list: typing, and clearing.
+ * term reaches the list. It does not search Chorus on every letter any more: Chorus allows fifty
+ * requests a minute, and a keystroke is not a search. The term is handed over by choosing the
+ * field's Chorus row, and taken off again by the chip Explore draws for it.
  */
 describe('the one search field', () => {
-  const boxes = (): HTMLElement[] => screen.getAllByRole('textbox', { name: 'Search charts' })
+  const lastTerm = (): string | undefined =>
+    (searchCharts.mock.calls.at(-1)?.[0] as { search: string } | undefined)?.search
+
+  afterEach(async () => {
+    globalQuery.set('')
+    browseSearch.setQuery('')
+    await new Promise((r) => setTimeout(r, 400))
+  })
 
   it('is the only one on screen, on Explore as everywhere else', async () => {
     stubEncore({ existsByMeta: vi.fn().mockResolvedValue([]) })
     searchCharts.mockResolvedValue({ found: 0, out_of: 0, page: 1, data: [] })
     settingsLoaded.set(true)
     render(App)
-    expect(boxes()).toHaveLength(1)
+    expect(screen.getAllByRole('combobox', { name: 'Search or run a command' })).toHaveLength(1)
 
     await fireEvent.click(navItem('Explore'))
     await screen.findByRole('group', { name: 'Filter by instrument' })
 
-    expect(boxes()).toHaveLength(1)
-    expect(boxes()[0].closest('header.topbar')).not.toBeNull()
-    // And no other text box in the view either: nothing on Explore takes a term but this.
+    expect(screen.getAllByRole('combobox', { name: 'Search or run a command' })).toHaveLength(1)
+    expect(paletteField().closest('header.topbar')).not.toBeNull()
+    // And no text box in the view: nothing on Explore takes a term but the title bar.
     expect(
       document.querySelectorAll('main input[type="text"], main input:not([type])')
     ).toHaveLength(0)
   })
 
-  it('searches Explore for what is typed in it, and for everything again once it is cleared', async () => {
+  it('searches Chorus for nothing while the term is only being typed', async () => {
     stubEncore({ existsByMeta: vi.fn().mockResolvedValue([]) })
     searchCharts.mockResolvedValue({ found: 0, out_of: 0, page: 1, data: [] })
     settingsLoaded.set(true)
     render(App)
-    const lastTerm = (): string | undefined =>
-      (searchCharts.mock.calls.at(-1)?.[0] as { search: string } | undefined)?.search
 
-    await fireEvent.input(boxes()[0], { target: { value: 'one search field' } })
+    await fireEvent.input(paletteField(), { target: { value: 'not yet a search' } })
+    // Longer than the store's own 300ms debounce, so a search that was going to run has run.
+    await new Promise((r) => setTimeout(r, 450))
 
-    // Typing is what takes the user to the list the answer is in.
+    expect(
+      searchCharts.mock.calls.some(
+        (c) => (c[0] as { search: string }).search === 'not yet a search'
+      )
+    ).toBe(false)
+    expect(get(globalQuery)).toBe('')
+  })
+
+  it('searches Explore for the term its Chorus row is handed, and shows the term there', async () => {
+    stubEncore({ existsByMeta: vi.fn().mockResolvedValue([]) })
+    searchCharts.mockResolvedValue({ found: 0, out_of: 0, page: 1, data: [] })
+    settingsLoaded.set(true)
+    render(App)
+
+    await searchChorus('one search field')
+
+    // Choosing the row is what takes the user to the list the answer is in.
     expect(navItem('Explore').getAttribute('aria-current')).toBe('page')
     await waitFor(() => expect(lastTerm()).toBe('one search field'), { timeout: 2000 })
+    // The field empties when its list closes, so the chip is the only place the term is written.
+    expect(paletteField().value).toBe('')
+    const clear = await screen.findByRole('button', {
+      name: 'Clear the search for one search field'
+    })
 
-    await fireEvent.input(boxes()[0], { target: { value: '' } })
+    await fireEvent.click(clear)
 
-    // An empty field is the whole catalog, which the API calls "*".
+    // No term is the whole catalog, which the API calls "*".
     await waitFor(() => expect(lastTerm()).toBe('*'), { timeout: 2000 })
+    expect(
+      screen.queryByRole('button', { name: 'Clear the search for one search field' })
+    ).toBeNull()
+  })
+
+  it('leads with the Chorus row on Explore, so Enter there is a search', async () => {
+    stubEncore({ existsByMeta: vi.fn().mockResolvedValue([]) })
+    searchCharts.mockResolvedValue({ found: 0, out_of: 0, page: 1, data: [] })
+    settingsLoaded.set(true)
+    render(App)
+    await fireEvent.click(navItem('Explore'))
+    await screen.findByRole('group', { name: 'Filter by instrument' })
+
+    // "settings" names a command outright. Anywhere else Enter would go to Settings.
+    await fireEvent.input(paletteField(), { target: { value: 'settings' } })
+    await screen.findByRole('option', { name: /Search Chorus Encore for/ })
+    press(paletteField(), { key: 'Enter' })
+
+    await waitFor(() => expect(lastTerm()).toBe('settings'), { timeout: 2000 })
+    expect(navItem('Explore').getAttribute('aria-current')).toBe('page')
   })
 })
 

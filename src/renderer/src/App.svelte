@@ -28,6 +28,7 @@
   import {
     initSettings,
     needsWelcome,
+    patchSettings,
     settings,
     settingsError,
     settingsLoaded
@@ -39,19 +40,29 @@
     closeWhatsNew,
     initWhatsNew,
     openOfferedWhatsNew,
+    openWhatsNew,
     whatsNew
   } from './lib/stores/whats-new'
   import { initDownloads } from './lib/stores/downloads'
-  import { initScan } from './lib/stores/scan'
+  import { initScan, scanProgress, startScan } from './lib/stores/scan'
   import { initAssets } from './lib/stores/assets'
   import { initDuplicates } from './lib/stores/duplicates'
   import { loadFavourites } from './lib/stores/favourites'
   import { loadSetlists } from './lib/stores/setlists'
-  import { appUpdate, downloadAppUpdate, initAppUpdate } from './lib/stores/app-update'
+  import {
+    appUpdate,
+    checkAppUpdate,
+    downloadAppUpdate,
+    initAppUpdate
+  } from './lib/stores/app-update'
   import { offeredUpdate } from '../../shared/app-update'
   import { globalQuery } from './lib/stores/global-search'
   import { togglePlay } from './lib/stores/preview-controller'
-  import { matchShortcut, renderKeys, type ShortcutView } from './lib/shortcuts'
+  import { matchShortcut, type ShortcutView } from './lib/shortcuts'
+  import { surprise } from './lib/stores/surprise'
+  import { themeOf } from './lib/appearance'
+  import type { Theme } from '../../shared/settings-defaults'
+  import CommandPalette from './lib/components/CommandPalette.svelte'
   import { railOnScreen, railWanted } from './lib/rail-visible'
 
   let view = $state<ViewId>('home')
@@ -107,7 +118,7 @@
   // The chart the metadata editor opens on when Library sends it one. Null is the editor's own
   // finder, which is what the sidebar row opens; it is cleared on the way there for that reason.
   let metadataChart = $state<ChartRecord | null>(null)
-  let searchEl = $state<HTMLInputElement | null>(null)
+  let palette = $state<CommandPalette | null>(null)
 
   // The sidebar's labels, not the view ids. A bug report that says "Health view" can be matched
   // against what the user was looking at; one that says "tools" cannot, because that word appears
@@ -136,11 +147,6 @@
    */
   const viewKey = $derived<unknown>(detailChart ?? view)
   const viewName = $derived(detailChart === null ? `${VIEW_NAMES[view]} view` : 'Chart detail')
-
-  // The hint printed in the search field. Off the same table the sheet renders
-  // and `matchShortcut` dispatches from, so the three cannot disagree. It used
-  // to be the literal string "CTRL K", which was a lie on macOS.
-  const searchHint = renderKeys('Mod K', typeof navigator === 'undefined' ? '' : navigator.platform)
 
   const control = (action: 'minimize' | 'maximize' | 'close'): void => {
     void window.encore.windowControl(action)
@@ -230,6 +236,34 @@
     detailChart = null
     metadataChart = null
     view = id
+  }
+
+  /**
+   * The palette's commands that are more than one existing call.
+   *
+   * A scan that will not start and a theme that will not save are answers to something the user
+   * just chose in the title bar's own field, so they go in the title bar's note with the launch
+   * and the folder, and not in the strip that labels itself BACKGROUND ERROR.
+   *
+   * Checking for updates goes to Settings first: the row that shows what the check found is
+   * there, and a check with nowhere to report is a press that appears to do nothing. Surprise me
+   * goes to Explore for the same reason, since the five charts it draws are listed there.
+   */
+  const scanFromPalette = (): void => {
+    topbarError = null
+    void startScan().catch((err) => (topbarError = errorHeadline(err)))
+  }
+  const setTheme = (theme: Theme): void => {
+    topbarError = null
+    void patchSettings({ theme }).catch((err) => (topbarError = errorHeadline(err)))
+  }
+  const checkForUpdates = (): void => {
+    goTo('settings')
+    void checkAppUpdate()
+  }
+  const surpriseFromPalette = (): void => {
+    goTo('browse')
+    void surprise.roll()
   }
 
   /**
@@ -472,7 +506,7 @@
       return
     }
     e.preventDefault()
-    if (id === 'focus-search') searchEl?.focus()
+    if (id === 'focus-search') palette?.open()
     else if (id === 'show-shortcuts') shortcutsOpen = !shortcutsOpen
     else if (id === 'toggle-play') togglePlay()
     // `ShortcutView` is declared in shortcuts.ts as its own union rather than
@@ -586,19 +620,36 @@
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <!-- topbar is a drag region; dblclick-maximize matches native caption-bar behavior -->
       <header class="topbar" ondblclick={() => control('maximize')}>
-        <div class="search" ondblclick={(e) => e.stopPropagation()}>
-          <input
-            bind:this={searchEl}
-            value={$globalQuery}
-            placeholder="Search charts…"
-            aria-label="Search charts"
-            oninput={(e) => onSearchInput(e.currentTarget.value)}
-          />
-          <!-- aria-hidden: the input's own label already names it, and a screen
-             reader reading "Ctrl K" after it would be describing a key the user
-             has no way to act on from inside the field's announcement. -->
-          <span class="kbd" aria-hidden="true">{searchHint.join(' ').toUpperCase()}</span>
-        </div>
+        <!-- The one field: the library, Chorus and the commands. It draws its own box and its own
+           list, and stops its own double clicks, so nothing here wraps it. `searchLibrary` is the
+           catalog's text filter, which is the library search; the palette checks the answer
+           before it draws a row from it. -->
+        <CommandPalette
+          bind:this={palette}
+          searchLibrary={(text, limit) => encore().catalogQuery({ search: text, limit })}
+          conditions={{
+            canLaunchGame,
+            gameChosen: $settings.gamePath !== '',
+            hasLibraryFolder: $settings.libraryFolders.length > 0,
+            scanning: $scanProgress?.status === 'running',
+            theme: themeOf($settings),
+            onExplore: view === 'browse' && detailChart === null
+          }}
+          actions={{
+            launchGame: () => void launchGame(),
+            surpriseMe: surpriseFromPalette,
+            scanLibrary: scanFromPalette,
+            importCharts: openImport,
+            openLibraryFolder: () => void openLibrary(),
+            showShortcuts: () => (shortcutsOpen = true),
+            whatsNew: () => openWhatsNew(),
+            checkUpdates: checkForUpdates
+          }}
+          onNavigate={goTo}
+          onSelectChart={selectChart}
+          onSearchChorus={onSearchInput}
+          onSetTheme={setTheme}
+        />
         <!-- The two things the title bar can do about the world outside Encore, in the order the
            approved design puts them: the game first, then the folder the charts are in, then the
            window controls. Both are `no-drag`, or a press would begin a window move instead. -->
@@ -916,50 +967,6 @@
     border-bottom: 1px solid var(--hairline);
     -webkit-app-region: drag;
     position: relative;
-  }
-  /* In flow rather than absolutely centred, which is what makes room for the two buttons.
-     Centred, the box was placed from the row's midpoint and knew nothing about what was to its
-     right, so the buttons were drawn straight over it. Measured with the centred rule and the
-     buttons both in place (scripts/measure-top-bar.mjs): 237px of overlap at a 960px window,
-     175px at 1120 and again at 1121, 95px at 1280, and clear only at 1920. Laid out in the row,
-     the buttons take their width first and the search takes what is left, up to the same
-     maximum it had before. `min-width` is what stops it collapsing to its content at the 960px
-     window minimum; `flex: 1` is what keeps it as wide as it used to be above that. */
-  .search {
-    position: relative;
-    flex: 1 1 auto;
-    min-width: 180px;
-    max-width: 420px;
-    display: flex;
-    align-items: center;
-    -webkit-app-region: no-drag;
-  }
-  .search input {
-    width: 100%;
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
-    border-radius: 7px;
-    padding: 6px 64px 6px 11px;
-    color: var(--text-1);
-    font-size: var(--fs-secondary);
-    font-family: var(--font-ui);
-    transition: border-color var(--t-fast) var(--ease);
-  }
-  .search input:focus {
-    border-color: rgba(255, 255, 255, 0.2);
-  }
-  .search .kbd {
-    position: absolute;
-    right: 8px;
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    line-height: var(--lh-flat);
-    letter-spacing: var(--ls-caps);
-    color: var(--text-3);
-    border: 1px solid var(--hairline);
-    border-radius: 4px;
-    padding: 2px 5px;
-    pointer-events: none;
   }
   /* `margin-left: auto` here rather than on `.controls`: one auto margin puts everything from
      this point on against the right edge, where two would split the free space and float the

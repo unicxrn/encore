@@ -1134,8 +1134,8 @@
 
 <div class="browse">
   <div class="main">
-    <!-- No search box here. The field in the title bar is the search: it writes `globalQuery`,
-         and the effect above hands that to the store. Explore used to draw a second box of the
+    <!-- No search box here. The field in the title bar is the search: choosing its Chorus row
+         writes `globalQuery`, and the effect above hands that to the store. Explore used to draw a second box of the
          same name directly under it, bound to the same store, which was one question asked in
          two places a centimetre apart.
 
@@ -1324,6 +1324,22 @@
            query, and both controls write through `setAdvancedField`, which sets the applied
            query and the panel's draft together, so opening the panel shows what a chip set and
            a keystroke in the panel cannot quietly undo it. -->
+      <!-- The term, first among them. The field in the title bar empties when its list closes,
+           so without this the words being searched for would be on screen nowhere, and there
+           would be no way to stop searching for them short of typing nothing and pressing
+           Enter. Its words are not a control: the term is changed where it was typed. -->
+      {#if activeQuery}
+        <span class="fchip term" title="Searching Chorus Encore for {activeQuery}">
+          <span class="fchip-body"
+            ><em>Search</em><span class="fchip-value">{activeQuery}</span></span
+          >
+          <button
+            class="fchip-x"
+            aria-label="Clear the search for {activeQuery}"
+            onclick={() => globalQuery.set('')}><Icon name="x" size={12} /></button
+          >
+        </span>
+      {/if}
       {#each appliedFilters as chip (chip.key)}
         <span class="anchor" class:open={editing?.anchor === chip.key}>
           <span class="fchip" title={chip.says}>
@@ -2129,6 +2145,10 @@
     font-size: var(--fs-secondary);
     font-weight: 500;
     white-space: nowrap;
+  }
+  /* The term's words open nothing, so they do not take the pointer a control takes. */
+  .fchip.term .fchip-body {
+    cursor: default;
   }
   /* The field name, quieter than the value: the value is what changes and what is being read. */
   .fchip-body em {
