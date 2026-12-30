@@ -4,6 +4,7 @@ import { render } from '@testing-library/svelte'
 import { describe, expect, it } from 'vitest'
 import Highway from './Highway.svelte'
 import { HIGHWAY_FRETS, HIGHWAY_HEIGHT, HIGHWAY_WIDTH } from '../highway'
+import { DRUMS, FIVE_FRET, SIX_FRET } from '../preview/lane-skin'
 
 /**
  * What this can check, and what `highway.test.ts` checks instead.
@@ -23,7 +24,7 @@ describe('Highway: what is in the drawing', () => {
     const svg = lane(container)
 
     expect(svg.querySelectorAll('.lane')).toHaveLength(HIGHWAY_FRETS)
-    expect(svg.querySelectorAll('.rail')).toHaveLength(HIGHWAY_FRETS + 1)
+    expect(svg.querySelectorAll('.lane-rail')).toHaveLength(HIGHWAY_FRETS + 1)
     expect(svg.querySelectorAll('.fret')).toHaveLength(HIGHWAY_FRETS)
     expect(svg.querySelectorAll('.strike')).toHaveLength(1)
     expect(svg.querySelectorAll('.beat').length).toBeGreaterThan(0)
@@ -69,7 +70,7 @@ describe('Highway: what is in the drawing', () => {
    * the lane lands where the renderer will put it a moment later. `none` would stretch it to the
    * box and `meet` would letterbox it, and either is a lane that jumps when a user presses Play.
    *
-   * The crop only holds while the box is no wider than the viewBox, so the two boxes that draw
+   * The crop only holds while the box is no wider than the viewBox, so the frames that draw
    * this are pinned to the aspect they are written at. jsdom computes no layout, so the rule is
    * read out of the source the same way the reduced-motion rules below are.
    */
@@ -81,8 +82,8 @@ describe('Highway: what is in the drawing', () => {
     expect(HIGHWAY_WIDTH / HIGHWAY_HEIGHT).toBeGreaterThan(16 / 9)
   })
 
-  it('is drawn in two boxes and neither is wider than the aspect it is cropped for', () => {
-    for (const file of ['Rail.svelte', 'PreviewPane.svelte']) {
+  it('is drawn in three frames and none is wider than the aspect it is cropped for', () => {
+    for (const file of ['Rail.svelte', 'PreviewPane.svelte', 'PlayerBar.svelte']) {
       const source = readFileSync(join(__dirname, file), 'utf8')
       // The highway box in each, which is what this lane is drawn into.
       expect(source).toMatch(/aspect-ratio:\s*16\s*\/\s*9/)
@@ -108,6 +109,43 @@ describe('Highway: what is in the drawing', () => {
     expect(strokes).toHaveLength(HIGHWAY_FRETS)
     expect(new Set(strokes).size).toBe(HIGHWAY_FRETS)
     expect(strokes.some((s) => s.includes('var('))).toBe(false)
+  })
+
+  /**
+   * The lane of the track it stands in for. It used to be five frets whatever was selected,
+   * which was a small lie while the lane was a third of its frame and is a lane that changes
+   * width and colour on Play now that it fills it. `scripts/measure-lane-skin.mjs` measures the
+   * swap for all three; this is that the drawing follows what it is told.
+   */
+  it.each([
+    ['five frets when nobody says', undefined, 5],
+    ['five frets for a guitar', FIVE_FRET, 5],
+    ['four lanes for drums', DRUMS, 4],
+    ['three lanes for a six-fret guitar', SIX_FRET, 3]
+  ])('draws %s', (_, type, lanes) => {
+    const { container } = render(Highway, { props: type === undefined ? {} : { type } })
+    const svg = lane(container)
+    expect(svg.querySelectorAll('.lane')).toHaveLength(lanes)
+    expect(svg.querySelectorAll('.lane-rail')).toHaveLength(lanes + 1)
+    expect(svg.querySelectorAll('.fret')).toHaveLength(lanes)
+  })
+
+  it('paints drums in the order the package lays them out, and a six-fret guitar in none', () => {
+    const strokes = (type: number): string[] =>
+      [...render(Highway, { props: { type } }).container.querySelectorAll('.fret')].map(
+        (el) => (el as SVGElement).style.stroke
+      )
+    const five = strokes(FIVE_FRET)
+    // Red, yellow, blue, green: the guitar's five with the green moved to the far end.
+    expect(strokes(DRUMS)).toEqual([five[1], five[2], five[3], five[0]])
+    expect(new Set(strokes(SIX_FRET)).size).toBe(1)
+  })
+
+  it('follows a change of instrument without being drawn again', async () => {
+    const { container, rerender } = render(Highway, { props: { type: FIVE_FRET } })
+    expect(lane(container).querySelectorAll('.lane')).toHaveLength(5)
+    await rerender({ type: DRUMS })
+    expect(lane(container).querySelectorAll('.lane')).toHaveLength(4)
   })
 
   it('has two states and draws the resting one unless told otherwise', () => {

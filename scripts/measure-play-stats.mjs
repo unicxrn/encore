@@ -606,7 +606,9 @@ const RAIL = `(() => {
   // all leave the scroll box larger than the painted one.
   const clipped = (el) => el.scrollWidth > el.clientWidth + 1
   const art = rail.querySelector('.art')
-  const viewport = rail.querySelector('.viewport')
+  // The highway's frame, not the element the player is appended into: that one is laid out
+  // more than twice the frame's height and clipped by it.
+  const viewport = rail.querySelector('.hw')
   const health = [...rail.querySelectorAll('.health-row')]
   const wide = [...rail.querySelectorAll('*')].filter(
     (el) => round(box(el).right) > round(box(rail).right)

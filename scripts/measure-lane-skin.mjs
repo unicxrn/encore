@@ -7,11 +7,15 @@
  *       --ozone-platform=x11 --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader
  *
  *     SKIN=off ...            the package's own art, for the before picture
+ *     CROP=off ...            the whole projected box in the frame, which is what both lanes
+ *                             drew before the frame cropped them: the before picture for fill
  *     INSTRUMENT=drums ...    guitar (default), drums, guitarghl
- *     SIZE=332x187 ...        the rail's highway block; 640x360 is the chart page's pane, and
- *                             anything else is a box neither of them is, which is the point: the
- *                             lane is projected against the box's height and the aspect drops out
- *     AT_MS=5000 ...          the bar where every lane fires at once, for the alignment leg
+ *     SIZE=640x360 ...        the frame, which defaults to the chart panel's, 328x185. The
+ *                             chart page's pane is about 640x360 and the player bar's lane is
+ *                             318x179. The crop is worked out for a 16:9 frame, which all three
+ *                             are; in any other shape the lane fills a different share of it
+ *     AT_MS=5000 ...          the bar where every lane fires at once, for the alignment leg;
+ *                             6000 is an open note or a kick, the widest note there is
  *
  * Why this harness and not a test. jsdom applies no CSS, computes no layout and has no WebGL, so
  * nothing about this lane is visible to the renderer suite: the textures are canvases, the lane is
@@ -23,7 +27,14 @@
  * puts in that box: the real `Highway` component, compiled by the real Svelte compiler, and a real
  * `ChartPreview` on a real chart, driven through the same seam `preview/player.ts` drives. Both
  * are drawn into a box of the same size, both come back as straight pixels, and both go through
- * one `measure`, which is what makes the two columns comparable. What it prints of each:
+ * one `measure`, which is what makes the two columns comparable.
+ *
+ * The box is not the frame. Each lane is laid out in a box taller than the frame it is seen
+ * through, hung so the frame clips it, which is what makes the lane fill the frame's width (see
+ * `highwayCrop` in `src/renderer/src/lib/highway.ts`). The page here lays both out with the same
+ * two declarations the app uses, reads each lane back at the size of its own box, and cuts both
+ * down to the rows the frame shows before anything is measured. So every fraction below is a
+ * fraction of the FRAME, which is what a user sees. What it prints of each:
  *
  *   horizon        where the highway plane's far edge lands down the box. The plane is finite and
  *                  there is nothing above it, so this is the one edge that says whether the two
@@ -39,12 +50,33 @@
  *                  that would not be the surround.
  *   noteXs         where the package put the notes, against the lane model that draws the frets.
  *
+ * And of the two together:
+ *
+ *   agreement      how much of the frame is the same pixel in both lanes, exactly and within a
+ *                  few levels. This is the number that says pressing Play swaps one picture for
+ *                  the same picture. Only the five-fret lane at a moment with no note on screen
+ *                  is that comparison; see below.
+ *   model          where `highwayReach` says the lane, the frets and the widest note land in the
+ *                  frame, to read against what was measured.
+ *   notes          the left and right edge of every note sprite the package has on screen, as
+ *                  fractions of the frame, worked out from the package's own sprite sizes: the
+ *                  check that nothing a chart can show is cut off by the frame's sides.
+ *
  * It also writes a PNG of the page into `.build-tmp/lane-skin/`, which is for looking at: nothing
  * is measured off it, because a screenshot moves every colour in the page.
  *
- * Only the five-fret lane is a comparison. The still lane draws five whatever is playing, so on
- * drums or a six-fret guitar the two columns are a four or three lane highway against a five lane
- * one, deliberately, and only the horizon and the corners mean anything.
+ * All three lanes are a comparison. The still lane used to draw five frets whatever was
+ * selected, so on drums or a six-fret guitar the two columns were a four or three lane highway
+ * against a five lane one and only the horizon and the corners meant anything. It draws the lane
+ * of the instrument it is told now, and this tells it the one the playing lane loads. The ring
+ * finder still looks for the guitar's five colours, so on a six-fret lane, whose rings are
+ * white, the `frets` rows say nothing.
+ *
+ * AT_MS decides what the agreement means. The default has two notes on screen and the beat
+ * lines a third of a tile out of step, which is a preview that has been playing a quarter of a
+ * second. 6667 is the frame to read it at: no note is on screen and the highway texture has
+ * scrolled a whole number of tiles, so it is the resting lane against the playing lane as the
+ * two are when one replaces the other.
  *
  * What it touches: `.build-tmp/lane-skin/` and a throwaway user-data directory. It fetches the
  * package's note sprites from static.enchor.us, which is what the app does when a preview opens.
@@ -60,6 +92,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { exitOnFailure } from './harness-lib.mjs'
+import { CHART, SONG_INI, silentWav } from './harness-chart.mjs'
 import { build } from 'esbuild'
 import { compile } from 'svelte/compiler'
 
@@ -68,9 +101,10 @@ const root = path.dirname(here)
 const out = path.join(root, '.build-tmp', 'lane-skin')
 fs.mkdirSync(out, { recursive: true })
 
-const [width, height] = (process.env.SIZE || '374x187').split('x').map(Number)
+const [width, height] = (process.env.SIZE || '328x185').split('x').map(Number)
 const instrument = process.env.INSTRUMENT || 'guitar'
 const skin = process.env.SKIN !== 'off'
+const cropped = process.env.CROP !== 'off'
 /**
  * Where in the chart to stop. 5000 is the bar where every lane fires at once, which is the frame
  * that answers whether a fret is under the note that lands on it.
@@ -93,108 +127,6 @@ const sveltePlugin = {
   }
 }
 
-/**
- * A chart with something in every lane: singles walking up the frets, a three-note chord, a
- * sustain and a run of eighths, so the question of whether the package's notes read over this lane
- * is asked of notes that overlap, sustain and sit side by side rather than of one green circle.
- */
-const CHART = `[Song]
-{
-  Name = "Lane"
-  Resolution = 192
-}
-[SyncTrack]
-{
-  0 = TS 4
-  0 = B 120000
-}
-[Events]
-{
-}
-[ExpertSingle]
-{
-  192 = N 0 0
-  288 = N 1 0
-  384 = N 2 0
-  480 = N 3 0
-  576 = N 4 0
-  768 = N 0 0
-  768 = N 2 0
-  768 = N 4 0
-  960 = N 1 192
-  1152 = N 3 0
-  1248 = N 2 0
-  1344 = N 1 0
-  1440 = N 0 0
-  1920 = N 0 0
-  1920 = N 1 0
-  1920 = N 2 0
-  1920 = N 3 0
-  1920 = N 4 0
-}
-[ExpertDrums]
-{
-  192 = N 0 0
-  288 = N 1 0
-  384 = N 2 0
-  480 = N 3 0
-  576 = N 4 0
-  768 = N 1 0
-  768 = N 3 0
-  1920 = N 1 0
-  1920 = N 2 0
-  1920 = N 3 0
-  1920 = N 4 0
-}
-[ExpertGHLGuitar]
-{
-  192 = N 0 0
-  288 = N 1 0
-  384 = N 2 0
-  480 = N 3 0
-  576 = N 4 0
-  672 = N 5 0
-  1920 = N 0 0
-  1920 = N 1 0
-  1920 = N 2 0
-  1920 = N 3 0
-  1920 = N 4 0
-  1920 = N 5 0
-}
-`
-const SONG_INI = `[song]
-name = Lane
-artist = Harness
-charter = Harness
-album = None
-genre = None
-year = 2026
-diff_guitar = 4
-song_length = 10000
-`
-
-/**
- * Three seconds of silence, because scan-chart calls a folder with no audio in it unplayable and
- * `prepareChartData` refuses to parse one. Nothing here plays it.
- */
-function silentWav(seconds = 3, rate = 8000) {
-  const samples = seconds * rate
-  const b = Buffer.alloc(44 + samples * 2)
-  b.write('RIFF', 0)
-  b.writeUInt32LE(36 + samples * 2, 4)
-  b.write('WAVE', 8)
-  b.write('fmt ', 12)
-  b.writeUInt32LE(16, 16)
-  b.writeUInt16LE(1, 20)
-  b.writeUInt16LE(1, 22)
-  b.writeUInt32LE(rate, 24)
-  b.writeUInt32LE(rate * 2, 28)
-  b.writeUInt16LE(2, 32)
-  b.writeUInt16LE(16, 34)
-  b.write('data', 36)
-  b.writeUInt32LE(samples * 2, 40)
-  return b
-}
 const WAV = silentWav()
 
 const entry = path.join(out, 'entry.mjs')
@@ -203,7 +135,14 @@ fs.writeFileSync(
   `import { mount } from 'svelte'
 import Highway from ${JSON.stringify(path.join(root, 'src/renderer/src/lib/components/Highway.svelte'))}
 import { prepareChartData, ChartPreview, getInstrumentType } from 'chart-preview'
-import { skinLaneTextures, laneLayout, laneRails } from ${JSON.stringify(path.join(root, 'src/renderer/src/lib/preview/lane-skin.ts'))}
+import { skinLaneTextures, laneLayout, laneRails, instrumentType, LANE_CROP, LANE_CROP_STYLE, NOTE_SPAN } from ${JSON.stringify(path.join(root, 'src/renderer/src/lib/preview/lane-skin.ts'))}
+import { highwayInFrame, highwayReach } from ${JSON.stringify(path.join(root, 'src/renderer/src/lib/highway.ts'))}
+window.LANE_CROP = LANE_CROP
+window.instrumentType = instrumentType
+window.LANE_CROP_STYLE = LANE_CROP_STYLE
+window.NOTE_SPAN = NOTE_SPAN
+window.highwayInFrame = highwayInFrame
+window.highwayReach = highwayReach
 window.Highway = Highway
 window.mountSvelte = mount
 window.prepareChartData = prepareChartData
@@ -236,9 +175,12 @@ const page = `<!doctype html>
   body { margin: 0; background: #000; }
   .hw { position: relative; width: ${width}px; height: ${height}px; overflow: hidden;
         background: var(--ground-0); }
-  .viewport { position: absolute; inset: 0; }
+  /* The app's own rule for the two boxes: at the frame's left edge and its width, with the
+     height and the overhang set inline from LANE_CROP_STYLE once the bundle has loaded. With
+     CROP=off the box is the frame, which is how both lanes were laid out before. */
+  .viewport, .rest { position: absolute; left: 0; width: 100%; height: 100%; bottom: 0; }
   .viewport chart-preview-player, .viewport canvas { display: block; width: 100%; height: 100%; }
-  .rest { position: absolute; inset: 0; pointer-events: none; }
+  .rest { pointer-events: none; }
   #still, #playing { position: absolute; left: 0; }
   #still { top: 0; }
   /* Something for the reduced-motion leg to ask about: a CSS animation the global rule can turn
@@ -481,7 +423,21 @@ app.whenReady().then(async () => {
         return btoa(s)
       }
 
-      window.mountSvelte(window.Highway, { target: document.querySelector('#still .rest') })
+      const crop = ${cropped} ? window.LANE_CROP : { height: 1, above: 0, below: 0 }
+      if (${cropped}) {
+        for (const el of document.querySelectorAll('.viewport, .rest')) {
+          el.setAttribute('style', window.LANE_CROP_STYLE)
+        }
+      }
+      // The box each lane is laid out in, in whole pixels, which is how the renderer sizes its
+      // canvas: it reads the element's offsetWidth and offsetHeight.
+      const restBox = document.querySelector('#still .rest')
+      const BW = restBox.offsetWidth, BH = restBox.offsetHeight
+
+      window.mountSvelte(window.Highway, {
+        target: document.querySelector('#still .rest'),
+        props: { type: window.instrumentType(instrument) }
+      })
       // A frame, because a Svelte component injects its own stylesheet from an effect and the
       // effects of a mount are flushed after it returns. Read any sooner and every rule in the
       // component is missing: the lane is still the right shape, since its geometry is in
@@ -508,8 +464,8 @@ app.whenReady().then(async () => {
         for (let i = 0; i < src.children.length; i++) inline(src.children[i], dst.children[i])
       }
       inline(svg, clone)
-      clone.setAttribute('width', W)
-      clone.setAttribute('height', H)
+      clone.setAttribute('width', BW)
+      clone.setAttribute('height', BH)
       const url = 'data:image/svg+xml;charset=utf-8,' +
         encodeURIComponent(new XMLSerializer().serializeToString(clone))
       const img = new Image()
@@ -519,11 +475,11 @@ app.whenReady().then(async () => {
         img.src = url
       })
       const flat = document.createElement('canvas')
-      flat.width = W
-      flat.height = H
+      flat.width = BW
+      flat.height = BH
       const flatCtx = flat.getContext('2d')
-      flatCtx.drawImage(img, 0, 0, W, H)
-      const still = b64(new Uint8Array(flatCtx.getImageData(0, 0, W, H).data.buffer))
+      flatCtx.drawImage(img, 0, 0, BW, BH)
+      const still = b64(new Uint8Array(flatCtx.getImageData(0, 0, BW, BH).data.buffer))
 
       const prepared = await window.prepareChartData(files, instrument, difficulty, 0, {
         animationsEnabled: false
@@ -587,8 +543,40 @@ app.whenReady().then(async () => {
       ].sort((p, q) => p - q)
 
       const layout = window.laneLayout(type)
+
+      /**
+       * Every note sprite on screen, as the span of the frame it covers.
+       *
+       * A note is a billboard: scale.x world units wide whatever its depth, hung from its
+       * group by center.x. So its two edges are two points on the highway plane at the
+       * group's depth, and highwayInFrame says where those land. The sustain tail is the
+       * group's other child, a plane narrower than the note it trails, so the sprite is the
+       * widest thing in the group.
+       */
+      const notes = [...preview.notesManager.noteGroups.values()].map((g) => {
+        const sprite = g.children[0]
+        const left = g.position.x - sprite.center.x * sprite.scale.x
+        const right = left + sprite.scale.x
+        const a = window.highwayInFrame(left, g.position.y, crop)
+        const b = window.highwayInFrame(right, g.position.y, crop)
+        return {
+          y: Number(g.position.y.toFixed(3)),
+          worldWidth: Number(sprite.scale.x.toFixed(4)),
+          left: Number(a.x.toFixed(4)),
+          right: Number(b.x.toFixed(4)),
+          row: Number(a.y.toFixed(4))
+        }
+      })
+      const reach = window.highwayReach(layout, crop, window.NOTE_SPAN)
+
       return {
         skinned,
+        cropped: ${cropped},
+        crop,
+        frame: [W, H],
+        box: [BW, BH],
+        model: reach,
+        notes,
         instrument,
         canvas: [w, h],
         highwayImage: prepared.textures.highwayTexture.image?.tagName ?? null,
@@ -650,7 +638,9 @@ app.whenReady().then(async () => {
     shot.toPNG()
   )
 
+  // The per-note list is folded into `noteSpan` below; printed whole it buries the rest.
   const { pixels, ...rest } = report
+  delete rest.notes
   if (process.env.DUMP) {
     for (const [name, data] of Object.entries(pixels)) {
       fs.writeFileSync(
@@ -659,11 +649,121 @@ app.whenReady().then(async () => {
       )
     }
   }
-  const lanes = {
-    still: measure(Buffer.from(pixels.still, 'base64'), width, height),
-    playing: measure(Buffer.from(pixels.playing, 'base64'), width, height)
+  /**
+   * The rows of a lane's box that the frame shows.
+   *
+   * Both lanes are read back at the size of the box they are laid out in, and the frame clips
+   * that box: `crop.above` frame heights of it are over the frame's top edge. Cutting both at
+   * the same whole row is what keeps the two columns comparable, and it is within half a pixel
+   * of where the compositor puts the box.
+   */
+  const [boxW, boxH] = report.box
+  const top = Math.max(0, Math.min(boxH - height, Math.round(report.crop.above * height)))
+  const shown = (b64) => {
+    const all = Buffer.from(b64, 'base64')
+    return all.subarray(top * boxW * 4, (top + height) * boxW * 4)
   }
-  console.log(JSON.stringify({ ...rest, box: [width, height], lanes, motion }, null, 2))
+  if (report.canvas[0] !== boxW || report.canvas[1] !== boxH) {
+    throw new Error(
+      `the renderer drew ${report.canvas.join('x')} into a ${boxW}x${boxH} box, so the two lanes are not the same size and nothing below would be a comparison`
+    )
+  }
+  const stillPx = shown(pixels.still)
+  const playingPx = shown(pixels.playing)
+  if (process.env.DUMP) {
+    fs.writeFileSync(path.join(out, `still-frame-${width}x${height}.bin`), stillPx)
+    fs.writeFileSync(path.join(out, `playing-frame-${width}x${height}.bin`), playingPx)
+  }
+  /**
+   * How much of the frame is the same pixel in both lanes.
+   *
+   * `exact` is how much of the frame does not change at all when Play is pressed, and `within2`
+   * and `within8` say how far off the rest is: mostly the rails and the beat lines, drawn by a
+   * rasteriser on one side and sampled off a minified texture on the other, and the light over
+   * the strike line, which is a dithered gradient on one side and an 8-bit sprite on the other.
+   *
+   * The same three again over the lit part of the frame alone, because the whole-frame figure
+   * is mostly a count of how much of the frame is empty. Uncropped, 82% of the frame is the
+   * black surround, which agrees with itself perfectly and says nothing about the lane; cropped,
+   * the lane is most of the frame and there is almost no surround to pad the number. `lit` is
+   * the share of the frame either lane draws anything on, and the `lit...` figures are the ones
+   * that compare the two layouts like for like.
+   */
+  const agreement = (() => {
+    const total = width * height
+    const count = {
+      exact: 0,
+      within2: 0,
+      within8: 0,
+      lit: 0,
+      litExact: 0,
+      litWithin2: 0,
+      litWithin8: 0
+    }
+    for (let i = 0; i < total; i++) {
+      const o = i * 4
+      const d = Math.max(
+        Math.abs(stillPx[o] - playingPx[o]),
+        Math.abs(stillPx[o + 1] - playingPx[o + 1]),
+        Math.abs(stillPx[o + 2] - playingPx[o + 2])
+      )
+      const lit =
+        stillPx[o] +
+          stillPx[o + 1] +
+          stillPx[o + 2] +
+          playingPx[o] +
+          playingPx[o + 1] +
+          playingPx[o + 2] >
+        0
+      if (lit) count.lit++
+      if (d === 0) {
+        count.exact++
+        if (lit) count.litExact++
+      }
+      if (d <= 2) {
+        count.within2++
+        if (lit) count.litWithin2++
+      }
+      if (d <= 8) {
+        count.within8++
+        if (lit) count.litWithin8++
+      }
+    }
+    const share = (n, of) => (of === 0 ? null : Number((n / of).toFixed(4)))
+    return {
+      exact: share(count.exact, total),
+      within2: share(count.within2, total),
+      within8: share(count.within8, total),
+      lit: share(count.lit, total),
+      litExact: share(count.litExact, count.lit),
+      litWithin2: share(count.litWithin2, count.lit),
+      litWithin8: share(count.litWithin8, count.lit)
+    }
+  })()
+  const lanes = {
+    still: measure(stillPx, width, height),
+    playing: measure(playingPx, width, height)
+  }
+  const span = (s) => (s === null ? null : Number((s[1] - s[0]).toFixed(4)))
+  const fill = {
+    still: span(lanes.still.strikeSpan),
+    playing: span(lanes.playing.strikeSpan),
+    model: Number((report.model.lane[1] - report.model.lane[0]).toFixed(4))
+  }
+  const noteSpan =
+    report.notes.length === 0
+      ? null
+      : [
+          Math.min(...report.notes.map((n) => n.left)),
+          Math.max(...report.notes.map((n) => n.right))
+        ]
+  console.log(
+    JSON.stringify(
+      { ...rest, rowsShown: [top, top + height], fill, noteSpan, agreement, lanes, motion },
+      null,
+      2
+    )
+  )
   console.log('images in', out)
   app.quit()
 })

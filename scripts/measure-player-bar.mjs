@@ -2,97 +2,76 @@
  * Measure the player bar in a real browser engine, without a window.
  *
  *     npm run build
- *     node_modules/electron/dist/electron scripts/measure-player-bar.mjs \
+ *     env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE TMPDIR="$PWD/.build-tmp" \
+ *       xvfb-run -a --server-args="-screen 0 1920x1080x24" \
+ *       node_modules/electron/dist/electron scripts/measure-player-bar.mjs \
  *       --ozone-platform=x11 --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader
- *     SIZES=1121x800 node_modules/electron/dist/electron scripts/measure-player-bar.mjs ...
+ *     SIZES=1121x800 ...     one window size instead of the five
  *
  * A sibling of `measure-top-bar.mjs`, built the same way and for the same reason: the jsdom tests
  * apply no CSS and compute no layout, so every control in this bar is zero pixels wide and
  * nothing can crowd anything. This runs the built renderer in an offscreen window, which is never
  * shown on any desktop, and reads the geometry back out.
  *
- * The bar is a 70px row of three groups: a 240px chart name, a transport that takes what is left,
- * and a 240px group holding repeat, volume and the downloads toggle. A button was added to the
- * last of those, and one more control in a bar this tight is the size of change that pushes a
- * song title into an ellipsis. So the questions are:
+ * The bar is a 70px row of three groups: the chart's name, a transport of previous, play, next,
+ * repeat and a scrubber between two times, and a right-hand group of the queue, the lane, the
+ * volume and the downloads toggle. It holds eleven controls where it held three, in a row that
+ * is 748px wide at the minimum window, so the questions are:
  *
  *   height    The row is 70px and must stay 70px. Anything in it that grows the row instead of
  *             fitting inside it takes the height from the view above.
- *   title     The name box, and whether the name still fits in it. The two side groups declare a
- *             width but not `flex-shrink: 0`, so a middle group wider than the room left over
- *             takes the difference out of the title and the downloads label rather than
- *             overflowing, and the failure looks like a shorter name rather than like a bug.
- *   cost      The same measurement with the new button taken back out of the flow, which is
- *             exactly the layout before it: `.right` falls back to the slider at the same 12px
- *             from the downloads toggle, because `display: none` on a flex item takes its gap
- *             with it. The difference between the two passes is what the button cost.
- *   track     The second line of the name box now carries the artist AND the track the preview
- *             loaded, and the track is the half pinned against the end: the title above already
- *             names the song, so a long artist crowding out "Expert Guitar" would lose the only
- *             thing on that line the rest of the bar does not say. Measured the same way as
- *             `cost`, by taking the track back out of the flow, because what it is worth
- *             knowing is what it took off the artist beside it.
- *   resting   The group with nothing playing, which used to be the word ENCORE in an otherwise
- *             empty 240px box. What it draws now is a tile and two lines, in the slots a chart
- *             would use, so this reads back what they say and how much of the box they take.
+ *   cut       Every control, against the row and against its neighbours. A control whose box
+ *             runs outside the row is cut off by it, and two boxes that overlap are one control
+ *             drawn over another. This is the line that says nothing was squeezed out.
+ *   title     The name box, and how much of the longest real title it shows. The box is a share
+ *             of the bar and not the width of its text, on purpose: a name box sized to its own
+ *             words would slide the play button along the bar every time the chart changed. So
+ *             a long name ends in an ellipsis below a wide window, and this prints by how much.
+ *   words     Whether Queue and Lane are drawn as words or as glyphs. They are words while the
+ *             bar has room and glyphs below that, and the width where that changes is the one
+ *             the stylesheet's container query declares.
+ *   seek      The scrubber's width, which is what is left when everything else has its share.
  *   knob      The scrubber's handle, and whether it sits on the track rather than off the end
  *             of it. It is a zero-height box translated by a percentage of its own width, which
- *             is a thing no jsdom test can check and a thing that is off by half a handle the
- *             moment somebody centres it differently.
+ *             is a thing no jsdom test can check.
+ *   says      What each control would do or why it cannot, read off the control itself: its
+ *             `aria-disabled` and its `title`. Every one is drawn in every state, so this is the
+ *             table of what the bar does in the state being measured.
  *   sideways  The bar, or the document, pushed wider than the window.
- *   ceded     Whether the transport is faded out, which it is for as long as a viewport is
- *             registered. This is the number that decided where repeat goes: a preview can only
- *             exist inside a registered viewport, so the transport is ceded in every state where
- *             the bar has a chart in it, and a control drawn there is reachable only while there
- *             is nothing to use it on. Measured from both surfaces that can start a preview,
- *             because the rail and the chart page register separately.
  *
- * The playing legs print no numbers, and what stops them is not in this file. Two things that
- * were in this file have been taken out of their way, because both had to go before the third
- * could even be seen:
+ * Three states, at every width:
  *
- *   - the stub answered no `chartLyricLines`, so the chart page read `'lines' in undefined` and
- *     crashed to the error screen the moment the Preview tab mounted. The tab was reached, the
- *     page was gone, and the leg reported the preview as unreachable.
- *   - this file turned the GPU off through a command line switch of its own, which wins over
- *     whatever the invocation asked for. A preview is WebGL, and with the GPU off there is no
- *     WebGL to have, so the ANGLE flags in the invocation above did nothing while that line
- *     stood. It asks for `enable-unsafe-swiftshader` now, the same switch
- *     `measure-lane-skin.mjs` sets.
+ *   idle      nothing loaded. Every control is drawn and all but repeat, the queue and
+ *             downloads are refused, each for a reason it gives.
+ *   playing   a chart that really plays, opened from the chart page's Preview tab, which is the
+ *             one route to a preview at every width: the chart panel is `display: none` below
+ *             the shell's breakpoint. The longest title measured on api.enchor.us on 2026-09-16
+ *             (47 characters, "Untouched (live for Like A Version) (Harmonies)"), under an
+ *             artist long enough to clip on its own.
+ *   the panel the same chart from the chart panel, above the breakpoint. Then the panel is
+ *             closed, to see the bar go back to rest: a preview the panel started is handed back
+ *             when the panel goes.
  *
- * What is left is the renderer: a `writable` store written after the app has mounted does not
- * re-render the component reading it in the production bundle. Measured directly, with no preview
- * involved: press the bar's own Repeat and `aria-pressed` stays `false`, press Installed's
- * Favourites filter and its `aria-pressed` stays `false`, open Explore's advanced panel and
- * `#advanced-panel` never appears. `nowPlaying` is the same store and the same silence: pressed,
- * Play appends the player element into the viewport, which is code that runs after `nowPlaying`
- * was set, and the bar goes on drawing its resting state. Anything a harness reaches by remounting
- * the component instead still works, because a fresh mount reads the store's current value, which
- * is why Home's Surprise me draws cards and Explore's own search does not.
+ * The playing legs used to print nothing. This file once recorded that a store written after the
+ * app had mounted redrew no component in the production bundle, and kept the legs as non-fatal
+ * for the day that changed. The renderer was never at fault: the stub below answered one channel
+ * with undefined and froze every store in the window (`harness-lib.mjs` has the account, under
+ * `remount`). With that fixed in the app the legs are reached, and they are fatal again: a bar
+ * that does not follow a preview is the failure this harness is for.
  *
- * So the legs are kept and made non-fatal rather than deleted: the route through them is correct
- * and what they measure is worth measuring on the day a store write moves a component again.
+ * It also plays for real. The stub used to hand back a chart file with no bytes in it, so the
+ * preview failed in the parser after its name had reached the bar, which was enough while the
+ * bar had nothing to do but print a name. A transport needs something to drive, so the chart is
+ * `harness-chart.mjs`, twenty seconds of silence under it. That is why this needs WebGL, and why
+ * the invocation above carries the ANGLE flags and not `--disable-gpu`.
  *
- * Two states, because the empty one is not the one that breaks:
+ * It writes a PNG of each state into `.build-tmp/player-bar/`, which is for looking at.
  *
- *   idle      no preview: the bar draws a tile and two lines where the chart's name goes.
- *   playing   the longest title measured on api.enchor.us on 2026-09-16 (47 characters,
- *             "Untouched (live for Like A Version) (Harmonies"), the same string
- *             `measure-rail-panel.mjs` uses, under an artist long enough to clip on its own.
- *             Reached through the chart page's Preview tab, which is the one route to a preview
- *             that exists at every width: the rail is `display: none` below the shell's
- *             breakpoint, so at 960 and 1120 it has no Play button to press.
+ * The queue is not here. Nothing in the app starts one yet, so no press reaches it:
+ * `measure-queue.mjs` drives the bar's queue states through the controller instead.
  *
- * The widths are the ones the shell supports: the window minimum is 960, the rail is 374px wide
- * and appears above 1120, and 1121 is where the layout changes shape, which is why it sits beside
- * 1120 in the list.
- *
- * The preview itself never loads. The stubbed catalog hands back a chart file with no bytes in
- * it, so `openPreview` publishes the name and then fails in the parser, which is all this needs:
- * the name is what the bar draws, and it is published before the load is attempted.
- *
- * What it touches: a throwaway user-data directory, and nothing else. No network, no catalogue,
- * no library, no settings: the preload it writes answers every call from memory.
+ * What it touches: `.build-tmp/player-bar/` and a throwaway user-data directory. No network, no
+ * catalogue, no library, no settings: the preload it writes answers every call from memory.
  */
 
 import { app, BrowserWindow } from 'electron'
@@ -100,21 +79,24 @@ import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import {
-  buttonLabelled,
-  clickNav,
-  evalIn,
-  exitOnFailure,
-  reached,
-  sleep,
-  waitFor
-} from './harness-lib.mjs'
+import { buttonLabelled, clickNav, evalIn, exitOnFailure, sleep, waitFor } from './harness-lib.mjs'
+import { CHART, SONG_INI, silentWav } from './harness-chart.mjs'
+import { BAR_SHAPE, reportBar } from './harness-bar.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
+const shots = path.join(here, '..', '.build-tmp', 'player-bar')
+fs.mkdirSync(shots, { recursive: true })
 
 const SIZES = (process.env.SIZES || '960x800,1120x800,1121x800,1280x800,1920x1080')
   .split(',')
   .map((s) => s.trim().split('x').map(Number))
+
+const APP_VERSION = JSON.parse(
+  fs.readFileSync(path.join(here, '..', 'package.json'), 'utf8')
+).version
+
+/** Long enough to still be playing after every reading taken of it. */
+const WAV = silentWav(20)
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'encore-playerbar-'))
 const preloadPath = path.join(scratch, 'preload.cjs')
@@ -128,7 +110,11 @@ fs.writeFileSync(
   chartFolderName: '{artist} - {name} ({charter})',
   previewVolume: 50,
   tourSeen: true,
-  lastSeenVersion: '9.9.9'
+  // This build's own version, read out of package.json. Any other value is a launch after an
+  // update, and the What's new panel then opens over the whole window: nothing measured here
+  // minds, since layout does not care what is drawn on top of it, but every picture this
+  // harness takes would be a picture of that panel.
+  lastSeenVersion: ${JSON.stringify(APP_VERSION)}
 }
 
 // One chart, named the longest way a real chart is named. Both lines of the bar's name box are
@@ -180,9 +166,12 @@ const answers = {
   setlistsList: () => [],
   playStatus: () => ({ available: false, reason: 'noFile', path: null, playCount: 0 }),
   appUpdateStatus: () => ({ state: 'idle' }),
-  // Enough for buildSource to resolve. The bytes are empty, so the parse behind it fails, which
-  // is after the point the name reaches the bar.
-  chartReadFiles: () => [{ fileName: 'notes.chart', data: new Uint8Array() }],
+  // A chart that parses and plays, so the transport has something to drive.
+  chartReadFiles: () => [
+    { fileName: 'notes.chart', data: new TextEncoder().encode(${JSON.stringify(CHART)}) },
+    { fileName: 'song.ini', data: new TextEncoder().encode(${JSON.stringify(SONG_INI)}) },
+    { fileName: 'song.wav', data: new Uint8Array(Buffer.from(${JSON.stringify(WAV.toString('base64'))}, 'base64')) }
+  ],
   // Unanswered this resolves undefined, and PreviewPane's "'lines' in lyrics" guard only
   // excludes null, so the Preview tab took the whole chart page down with it.
   chartLyricLines: () => ({ none: 'No vocals track in this chart' })
@@ -207,213 +196,18 @@ app.commandLine.appendSwitch('enable-unsafe-swiftshader')
 
 exitOnFailure('measure-player-bar')
 
-/**
- * The bar, as layout has it, measured twice: as it is, and with the two new buttons taken out of
- * the flow.
- *
- * `display: none` on a flex item removes the item and the gap beside it, so the second pass is
- * the layout this bar had before the buttons existed rather than an approximation of it. Both
- * passes read the same elements, so `cost` is a difference between two numbers measured the same
- * way in the same document.
- */
-const SHAPE = `(() => {
-  const bar = document.querySelector('.playerbar')
-  const box = (el) => {
-    if (!el) return null
-    const b = el.getBoundingClientRect()
-    return {
-      left: Math.round(b.left),
-      right: Math.round(b.right),
-      width: Math.round(b.width),
-      height: Math.round(b.height)
-    }
-  }
-  // A box that declares an ellipsis and ran out of room. Rounded away at 1px, which is subpixel
-  // text metrics rather than a clipped name.
-  const clippedBy = (el) => (el ? Math.max(0, Math.round(el.scrollWidth - el.clientWidth)) : 0)
-
-  const read = () => {
-    const title = bar.querySelector('.now .title')
-    const artist = bar.querySelector('.now .artist')
-    const trackEl = bar.querySelector('.now .track-name')
-    return {
-      bar: box(bar),
-      now: box(bar.querySelector('.now')),
-      transport: box(bar.querySelector('.transport')),
-      right: box(bar.querySelector('.right')),
-      title: box(title),
-      titleSays: title ? title.textContent.trim() : null,
-      titleClipped: clippedBy(title),
-      artist: box(artist),
-      artistSays: artist ? artist.textContent.trim() : null,
-      artistClipped: clippedBy(artist),
-      track: box(trackEl),
-      trackSays: trackEl ? trackEl.textContent.trim() : null,
-      trackClipped: clippedBy(trackEl),
-      seek: box(bar.querySelector('.seek')),
-      dl: box(bar.querySelector('.dl')),
-      dlClipped: clippedBy(bar.querySelector('.dl')),
-      barSideways: Math.round(bar.scrollWidth - bar.clientWidth),
-      docSideways: document.documentElement.scrollWidth - document.documentElement.clientWidth
-    }
-  }
-
-  /**
-   * What the second line's track label is worth, in the bar's own font.
-   *
-   * The playing state cannot be reached here (see the note at the top), so this measures the
-   * strings rather than the rendered line: a hidden ruler carrying the computed font of the very
-   * .artist element the line uses, against the meta box the two of them share. The track never
-   * shrinks, so meta minus track is what is left for the artist, and that is the number this
-   * whole arrangement trades away.
-   */
-  const typeset = () => {
-    const meta = bar.querySelector('.now .meta')
-    const artist = bar.querySelector('.now .artist')
-    if (!meta || !artist) return null
-    const cs = getComputedStyle(artist)
-    const ruler = document.createElement('span')
-    ruler.style.font = cs.font
-    ruler.style.letterSpacing = cs.letterSpacing
-    ruler.style.position = 'absolute'
-    ruler.style.visibility = 'hidden'
-    ruler.style.whiteSpace = 'pre'
-    document.body.appendChild(ruler)
-    const wide = (text) => {
-      ruler.textContent = text
-      return Math.round(ruler.getBoundingClientRect().width)
-    }
-    // The room the two lines have, not the width the current line happens to take: the meta box is
-    // shrink-to-fit inside the 240px group, so at rest it is only as wide as the words in it.
-    const now = bar.querySelector('.now')
-    const art = bar.querySelector('.now .art')
-    const gap = parseFloat(getComputedStyle(now).columnGap || '0') || 0
-    const out = {
-      meta: Math.round(now.clientWidth - art.getBoundingClientRect().width - gap),
-      metaNow: Math.round(meta.getBoundingClientRect().width),
-      tracks: ['Expert Guitar', 'Expert Guitar co-op', 'Medium Rhythm (GHL)'].map((says) => ({
-        says,
-        width: wide(' \u00b7 ' + says)
-      }))
-    }
-    ruler.remove()
-    return out
-  }
-
-  const steps = [...bar.querySelectorAll('.repeat')]
-  const after = read()
-  for (const el of steps) el.style.display = 'none'
-  // Reading a box forces the layout the line above invalidated.
-  const before = read()
-  for (const el of steps) el.style.display = ''
-
-  // What the track on the second line costs the artist beside it: the same take-it-out-of-the-flow
-  // pass as the one above, on that one element.
-  const trackEl = bar.querySelector('.now .track-name')
-  let without = null
-  if (trackEl) {
-    trackEl.style.display = 'none'
-    without = read()
-    trackEl.style.display = ''
-  }
-
-  // The handle, against the track it is supposed to sit on. Read after everything else, because
-  // reading it is what forces the layout the display flips above invalidated.
-  const knobEl = bar.querySelector('.seek .knob')
-  const trackBar = bar.querySelector('.seek .track')
-  const knob = knobEl && trackBar ? { at: box(knobEl), on: box(trackBar) } : null
-
-  const transport = bar.querySelector('.transport')
-  return {
-    after,
-    before,
-    without,
-    knob,
-    typeset: typeset(),
-    resting: {
-      tile: box(bar.querySelector('.now .art.tile')),
-      lines: [...bar.querySelectorAll('.now .meta > span')].map((el) => el.textContent.trim())
-    },
-    buttons: steps.map((el) => ({ says: el.getAttribute('aria-label'), ...box(el) })),
-    repeatPressed: bar.querySelector('.repeat')?.getAttribute('aria-pressed') ?? null,
-    ceded: transport ? getComputedStyle(transport).visibility === 'hidden' : null,
-    railShown:
-      document.querySelector('.rail') === null
-        ? 'absent'
-        : getComputedStyle(document.querySelector('.rail')).display
-  }
-})()`
-
-function report(label, shape) {
-  const verdict = (ok, bad) => (ok ? 'ok' : bad)
-  const { after, before } = shape
-  console.log(`  ${label}`)
-  console.log(
-    `    bar           ${after.bar.width}px wide, ${after.bar.height}px tall  ${verdict(after.bar.height === 70, 'HEIGHT MOVED')}`
-  )
-  console.log(
-    `    groups        name ${after.now.width}px, transport ${after.transport.width}px, right ${after.right.width}px`
-  )
-  console.log(
-    `    title box     ${after.title === null ? 'no name drawn' : `${after.title.width}px, ${after.titleClipped > 0 ? `CLIPPED BY ${after.titleClipped}px` : 'not clipped'}, artist ${after.artistClipped > 0 ? `clipped by ${after.artistClipped}px` : 'not clipped'}`}`
-  )
-  if (after.track === null) {
-    console.log(
-      `    resting group tile ${shape.resting.tile ? `${shape.resting.tile.width}px` : 'NONE'}, says ${shape.resting.lines.map((l) => `"${l}"`).join(' / ')}`
-    )
-  } else {
-    console.log(
-      `    second line   artist ${after.artist.width}px "${after.artistSays}", track ${after.track.width}px "${after.trackSays}"${after.trackClipped > 0 ? ` CLIPPED BY ${after.trackClipped}px` : ''}`
-    )
-    console.log(
-      `    track costs   artist box ${after.artist.width - shape.without.artist.width}px, artist clipping ${shape.without.artistClipped}px to ${after.artistClipped}px, title ${after.title.width - shape.without.title.width}px`
-    )
-  }
-  if (shape.typeset) {
-    const { meta, tracks } = shape.typeset
-    const cap = Math.round(meta / 2)
-    console.log(
-      `    second line   ${meta}px of room, half of it ${cap}px; ${tracks
-        .map((t) => {
-          const drawn = Math.min(t.width, cap)
-          return `"${t.says}" wants ${t.width}px, draws ${drawn}px${t.width > cap ? ' CLIPPED' : ''}, leaves the artist ${meta - drawn}px`
-        })
-        .join('; ')}`
-    )
-  }
-  if (shape.knob) {
-    const { at, on } = shape.knob
-    const off = Math.max(0, on.left - at.left, at.right - on.right)
-    console.log(
-      `    knob          ${at.width}px box at ${at.left}-${at.right}px on a track at ${on.left}-${on.right}px  ${off === 0 ? 'ok' : `OVERHANGS BY ${off}px`}`
-    )
-  }
-  for (const s of shape.buttons) {
-    console.log(
-      `    button        ${String(s.width).padStart(3)}px at ${s.left}-${s.right}px  "${s.says}"`
-    )
-  }
-  console.log(
-    `    cost          name box ${after.now.width - before.now.width}px, title box ${
-      after.title === null ? 'n/a' : after.title.width - before.title.width
-    }px, seek ${after.seek.width - before.seek.width}px, downloads label ${after.right.width - before.right.width}px`
-  )
-  console.log(
-    `    cost clipping title ${before.titleClipped}px to ${after.titleClipped}px, downloads ${before.dlClipped}px to ${after.dlClipped}px`
-  )
-  console.log(
-    `    sideways      bar ${after.barSideways}px, document ${after.docSideways}px  ${verdict(after.barSideways === 0 && after.docSideways === 0, 'SCROLLS')}`
-  )
-  console.log(
-    `    state         transport ${shape.ceded ? 'CEDED' : 'live'}, repeat aria-pressed=${shape.repeatPressed}, rail ${shape.railShown}`
-  )
-}
+/** The bar's own Play or Pause, which is not the only button in the window with that name. */
+const BAR_PLAY = `document.querySelector('.playerbar .transport button.play')`
+const BAR_SAYS = `${BAR_PLAY}.getAttribute('aria-label')`
+/** What the bar's two times read, which is how a seek is seen to have landed. */
+const BAR_TIMES = `[...document.querySelectorAll('.playerbar .transport .time')].map((e) => e.textContent.trim()).join(' / ')`
 
 // Electron quits when the last window closes, and each size's window is destroyed before the next
 // one is made. Without this the quit begins between the two and the next load is cancelled.
 app.on('window-all-closed', () => {})
 
 app.whenReady().then(async () => {
+  let clean = true
   for (const [width, height] of SIZES) {
     const win = new BrowserWindow({
       width,
@@ -428,19 +222,21 @@ app.whenReady().then(async () => {
       }
     })
     win.webContents.setFrameRate(30)
+    const shot = async (name) => {
+      await sleep(300)
+      const image = await win.webContents.capturePage()
+      fs.writeFileSync(path.join(shots, `${width}x${height}-${name}.png`), image.toPNG())
+    }
     await win.loadFile(path.join(here, '..', 'out', 'renderer', 'index.html'))
-    await waitFor(win, `document.querySelector('.playerbar')`, { what: 'the player bar' })
+    await waitFor(win, `document.querySelector('.playerbar .row')`, { what: 'the player bar' })
     await sleep(600)
 
     console.log(`window ${width}x${height}`)
-    report('idle', await evalIn(win, SHAPE))
+    clean = reportBar('idle', await evalIn(win, BAR_SHAPE)) && clean
+    await shot('idle')
 
-    // Library, then the chart, then its Preview tab, then Play. The rail is not in this path on
-    // purpose: below the shell's breakpoint there is no rail to press Play in.
-    //
-    // The signal that a chart has landed is the track on the second line and not the title
-    // above it: the bar draws a title whether or not anything is previewing now, so waiting on
-    // that would pass at once and report the resting bar as the playing one.
+    // Library, then the chart, then its Preview tab, then Play. The chart panel is not in this
+    // path on purpose: below the shell's breakpoint there is no panel to press Play in.
     await clickNav(win, 'Library')
     await waitFor(win, `document.querySelector('.table .row')`, { what: 'a row in Library' })
     // A double-click is the row's way straight to the chart page, at any width.
@@ -448,66 +244,106 @@ app.whenReady().then(async () => {
       win,
       `document.querySelector('.table .row').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })), 1`
     )
-    // Kept and kept non-fatal: it is the only route to a preview at 960 and 1120, where the
-    // rail is `display: none` and has no Play to press. See the note at the top for what
-    // stands between the press and a drawn preview.
-    if (await reached(win, `document.querySelector('#tab-preview')`)) {
-      await evalIn(win, `document.querySelector('#tab-preview').click(), 1`)
-      const play = buttonLabelled('Play preview')
-      await waitFor(win, play, { what: "the Preview tab's Play" })
-      await evalIn(win, `${play}.click(), 1`)
-    }
-    if (await reached(win, `document.querySelector('.playerbar .now .track-name')`)) {
-      await sleep(400)
-      report('playing', await evalIn(win, SHAPE))
+    await waitFor(win, `document.querySelector('#tab-preview')`, {
+      what: "the chart page's Preview tab"
+    })
+    await evalIn(win, `document.querySelector('#tab-preview').click(), 1`)
+    const play = buttonLabelled('Play preview')
+    await waitFor(win, play, { what: "the Preview tab's Play" })
+    await evalIn(win, `${play}.click(), 1`)
+    // The bar's own button turning to Pause is the bar following a preview it did not start,
+    // which is the thing that used not to happen at all.
+    await waitFor(win, `${BAR_SAYS} === 'Pause preview'`, {
+      what: "the bar's play button to read Pause, which is the bar following the chart page's preview",
+      context: `${BAR_SAYS} + ', bar says ' + (document.querySelector('.playerbar .now .title')?.textContent ?? 'nothing') + ', page says ' + (document.querySelector('.stage .state')?.textContent ?? 'nothing')`
+    })
+    await sleep(1200)
+    clean = reportBar('playing, from the chart page', await evalIn(win, BAR_SHAPE)) && clean
+    await shot('playing-page')
 
-      // Repeat armed, because it is the one control whose box changes with its state: the
-      // pressed rule adds a dot under the glyph, and a dot that grew the row would grow the bar.
-      await evalIn(win, `document.querySelector('.playerbar .repeat').click(), 1`)
-      await sleep(200)
-      report('playing, repeat on', await evalIn(win, SHAPE))
-    } else {
-      console.log(
-        '  playing       NOT REACHED: nothing named a track in the bar, so `nowPlaying` did not reach it. See the top of this file.'
-      )
-    }
+    // The transport, driven from the bar and read back off the bar: pause, play, then a press
+    // three quarters of the way along the scrubber.
+    await evalIn(win, `${BAR_PLAY}.click(), 1`)
+    await waitFor(win, `${BAR_SAYS} === 'Play preview'`, {
+      what: "the bar's Pause to pause the preview"
+    })
+    const pausedAt = await evalIn(win, BAR_TIMES)
+    await evalIn(win, `${BAR_PLAY}.click(), 1`)
+    await waitFor(win, `${BAR_SAYS} === 'Pause preview'`, {
+      what: "the bar's Play to resume the preview"
+    })
+    await evalIn(
+      win,
+      `(() => {
+        const seek = document.querySelector('.playerbar .seek')
+        const b = seek.getBoundingClientRect()
+        seek.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: b.left + b.width * 0.75, clientY: b.top + b.height / 2 }))
+      })(), 1`
+    )
+    await sleep(700)
+    console.log(
+      `    transport     paused at ${pausedAt}; after a press at 75% of the scrubber it reads ${await evalIn(win, BAR_TIMES)} and the button says "${await evalIn(win, BAR_SAYS)}"`
+    )
+    // Previous, which with no queue is "back to the start".
+    await evalIn(
+      win,
+      `document.querySelector('.playerbar .transport button[aria-label="Previous"]').click(), 1`
+    )
+    await sleep(700)
+    console.log(
+      `    previous      then reads ${await evalIn(win, BAR_TIMES)}, "${await evalIn(win, BAR_SAYS)}"`
+    )
 
-    // And again through the rail, which is the other surface that can start a preview and the
-    // one most previews come from. It registers a viewport of its own, so the answer to `ceded`
-    // has to be the same one; this is what checks that rather than assuming it. Above the
-    // shell's breakpoint only: below it the column is `display: none` and has no Play button.
+    // And again through the chart panel, which is the other surface that can start a preview and
+    // the one most previews come from. Above the shell's breakpoint only: below it the column is
+    // `display: none` and has no Play button.
     //
-    // The rail is drawn on demand, so there is none to ask about until a chart is selected. A
-    // press on a row is what selects one, and where it lands is the answer: the rail where the
+    // The panel is drawn on demand, so there is none to ask about until a chart is selected. A
+    // press on a row is what selects one, and where it lands is the answer: the panel where the
     // shell's media query lets it be drawn, and the chart page where it does not. So the row is
-    // pressed and the rail's own display is read afterwards, which keeps the breakpoint written
+    // pressed and the panel's own display is read afterwards, which keeps the breakpoint written
     // down once, in App.svelte.
     await clickNav(win, 'Library')
     await waitFor(win, `document.querySelector('.table .row')`, { what: 'a row in Library' })
+    // Leaving the chart page took its pane with it, and the pane's preview with the pane.
+    await waitFor(
+      win,
+      `${BAR_SAYS} === 'Play preview' && document.querySelector('.playerbar .now .title.resting')`,
+      {
+        what: 'the bar to go back to rest when the chart page that held the preview is left'
+      }
+    )
     await evalIn(win, `document.querySelector('.table .row').click(), 1`)
     await sleep(600)
     const rail = `document.querySelector('.rail')`
     if (await evalIn(win, `!!${rail} && getComputedStyle(${rail}).display !== 'none'`)) {
       await waitFor(win, `document.querySelector('.rail .preview button.play')`, {
-        what: "the rail's Play"
+        what: "the chart panel's Play"
       })
+      await shot('panel-still')
       await evalIn(win, `document.querySelector('.rail .preview button.play').click(), 1`)
-      if (await reached(win, `document.querySelector('.playerbar .now .track-name')`, 20000)) {
-        await sleep(400)
-        report('playing from the rail', await evalIn(win, SHAPE))
-        // Repeat armed, because it is the one control whose box changes with its state: the
-        // pressed rule adds a dot under the glyph, and a dot that grew the row would grow the
-        // bar.
-        await evalIn(win, `document.querySelector('.playerbar .repeat').click(), 1`)
-        await sleep(200)
-        report('playing from the rail, repeat on', await evalIn(win, SHAPE))
-      } else {
-        console.log(
-          '  rail leg      NOT REACHED: the rail started a preview and the bar did not follow. See the top of this file.'
-        )
-      }
+      await waitFor(win, `${BAR_SAYS} === 'Pause preview'`, {
+        what: "the bar's play button to read Pause, which is the bar following the chart panel's preview",
+        timeoutMs: 20000
+      })
+      await sleep(1200)
+      clean = reportBar('playing, from the chart panel', await evalIn(win, BAR_SHAPE)) && clean
+      await shot('playing-panel')
+
+      // Closing the panel hands the preview back, and the bar has to say so.
+      await evalIn(win, `document.querySelector('.rail button.close').click(), 1`)
+      await waitFor(win, `document.querySelector('.app > .rail') === null`, {
+        what: 'the chart panel to close'
+      })
+      await waitFor(win, `document.querySelector('.playerbar .now .title.resting')`, {
+        what: 'the bar to go back to rest when the panel that held the preview is closed'
+      })
+      console.log('    hand-back     the panel closed and the bar went back to rest')
+    } else {
+      console.log('  the chart panel is not drawn at this width, so there is no panel leg')
     }
     win.destroy()
   }
-  app.exit(0)
+  console.log(`images in ${shots}`)
+  app.exit(clean ? 0 : 1)
 })
