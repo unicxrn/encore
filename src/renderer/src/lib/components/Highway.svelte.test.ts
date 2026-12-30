@@ -82,8 +82,8 @@ describe('Highway: what is in the drawing', () => {
     expect(HIGHWAY_WIDTH / HIGHWAY_HEIGHT).toBeGreaterThan(16 / 9)
   })
 
-  it('is drawn in two frames and neither is wider than the aspect it is cropped for', () => {
-    for (const file of ['Rail.svelte', 'PreviewPane.svelte']) {
+  it('is drawn in three frames and none is wider than the aspect it is cropped for', () => {
+    for (const file of ['Rail.svelte', 'PreviewPane.svelte', 'PlayerBar.svelte']) {
       const source = readFileSync(join(__dirname, file), 'utf8')
       // The highway box in each, which is what this lane is drawn into.
       expect(source).toMatch(/aspect-ratio:\s*16\s*\/\s*9/)
