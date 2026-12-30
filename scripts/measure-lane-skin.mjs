@@ -83,7 +83,7 @@
  *
  * WebGL here is ANGLE over SwiftShader, which is software all the way down and never reaches the
  * graphics driver. That is deliberate: the `--disable-gpu` invocation the other harnesses use has
- * no WebGL at all, and the machine's own driver is the thing CLAUDE.md's xvfb box exists to keep
+ * no WebGL at all, and the machine's own driver is the thing the xvfb run exists to keep
  * Chromium away from.
  */
 import { app, BrowserWindow } from 'electron'

@@ -6,7 +6,7 @@
  *     SIZE=1121x800 node_modules/electron/dist/electron scripts/measure-library.mjs
  *     SHOTS=/some/dir node_modules/electron/dist/electron scripts/measure-library.mjs
  *
- * CLAUDE.md has the whole invocation; run it under xvfb, like every harness here.
+ * Run it under xvfb, muted, like every harness here.
  *
  * The jsdom tests cannot answer any of this: they apply no CSS and compute no layout, so every
  * row is zero pixels tall, no column is ever hidden and nothing can overflow. This runs the

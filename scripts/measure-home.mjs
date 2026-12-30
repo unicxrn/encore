@@ -5,7 +5,7 @@
  *     node_modules/electron/dist/electron scripts/measure-home.mjs
  *     SIZES=960x800,1120x800,1280x800,1440x900,1600x900,1920x1080 MODE=small ...
  *
- * Run it the way CLAUDE.md records, under xvfb. The jsdom tests cannot answer any of this: they
+ * Run it under xvfb, like every harness here. The jsdom tests cannot answer any of this: they
  * apply no CSS and compute no layout, so every tile is zero pixels wide, nothing wraps and
  * nothing is cut off. This runs the built renderer in an offscreen window, which is never shown
  * on any desktop but keeps producing frames, and reads the geometry back out.

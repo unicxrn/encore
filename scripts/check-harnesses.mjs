@@ -33,7 +33,7 @@
  *   describes     every `waitFor` says what it is waiting for. The default is the selector, which
  *                 is true and unreadable; `what` is the sentence somebody reads at 2am.
  *   gpu           no harness that opens a preview also calls `appendSwitch('disable-gpu')`. The
- *                 switch wins over the invocation, so the ANGLE flags CLAUDE.md records do
+ *                 switch wins over the invocation, so the ANGLE flags on it do
  *                 nothing while it stands, and the preview renders nothing with no error
  *                 anywhere. A harness that never draws a lane may ask for no GPU.
  *
@@ -205,7 +205,7 @@ if (!process.argv.includes('--run')) {
 /**
  * The harnesses that need WebGL, and the flags that give them software WebGL.
  *
- * CLAUDE.md records both invocations. The everyday one turns the GPU off, which leaves no WebGL
+ * There are two invocations. The everyday one turns the GPU off, which leaves no WebGL
  * at all, so anything drawing a lane has to be launched the other way.
  */
 const NEEDS_WEBGL = new Set([
@@ -220,7 +220,7 @@ const SOFTWARE = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-
 const MEASURED_NOTHING = [/\brows\s+0\b/, /\bNO CHART PAGE OPENED\b/, /"items":\s*0\b/]
 
 /**
- * The environment CLAUDE.md's invocation sets up.
+ * The environment that invocation sets up.
  *
  * The two display variables are unset rather than overridden, so Chromium cannot find the
  * machine's own session and reach past xvfb to it. TMPDIR is a real disk because the packagers

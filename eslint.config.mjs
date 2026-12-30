@@ -8,7 +8,7 @@ export default defineConfig(
   // scratch or tool directory holding one .js file turns the lint gate red over a file nobody
   // wrote. `.worktrees` is a nested checkout, so a half-written file in a sibling copy would
   // fail the main tree while the main tree is clean. `.build-tmp` is the one that actually
-  // bites: CLAUDE.md points TMPDIR at it, and the measure scripts write a generated
+  // bites: a build is run with TMPDIR pointed at it, and the measure scripts write a generated
   // preload.cjs into the temp directory they make there.
   {
     ignores: [
