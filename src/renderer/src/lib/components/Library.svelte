@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import { get } from 'svelte/store'
   import { SvelteMap, SvelteSet } from 'svelte/reactivity'
   import type {
@@ -75,7 +75,21 @@
   } from '../library-selection'
   import { addedLabel, addedTitle } from '../added-label'
   import { libraryGap } from '../empty-state'
-  import { summarizeIssues, issueTitle, type Counted } from '../issue-summary'
+  import { issueTitle, summaryOfMark } from '../issue-summary'
+  import {
+    HEALTH_MARKS_MAX,
+    HEALTH_ROWS_LIMIT_MAX,
+    type HealthMark
+  } from '../../../../shared/health'
+  import {
+    fetchHealthRows,
+    healthMarks,
+    healthRevision,
+    healthSummary,
+    initHealth,
+    loadHealthSummary,
+    refreshHealthMarks
+  } from '../stores/health'
   import Icon from './Icon.svelte'
   import DiffPips from './DiffPips.svelte'
   import type { ChartTarget } from './Home.svelte'
@@ -219,7 +233,7 @@
     {
       id: 'attention',
       label: 'Needs attention',
-      hint: 'Charts the last issue scan found a problem in'
+      hint: 'Charts the last check found broken'
     }
   ]
 
@@ -235,7 +249,7 @@
    * that is empty are different facts, and "0" would state the second.
    *
    * `all` and `attention` are not in here. The first is `libraryTotal`, which this view already
-   * keeps. The second is not something the catalog can count: see `attentionCount`.
+   * keeps. The second is counted by the health summary: see `attentionCount`.
    */
   const tabCounts = $state<Record<'favourites' | 'recent' | 'unplayed', number | null>>({
     favourites: null,
@@ -258,56 +272,48 @@
   }
 
   /**
-   * The charts the last issue scan found breakage in, by path.
+   * The charts the stored report finds breakage in, by path. Filled when "Needs attention" is
+   * loaded and not before: no other tab reads it.
    *
-   * This is what "Needs attention" lists, and it is deliberately the narrower of the two things
-   * the report holds. A report is roughly a hundred charting notes for every fault, and a tab
+   * Breakage is what the tab lists, and it is deliberately the narrower of the two things the
+   * report holds. A report is roughly a hundred charting notes for every fault, and a tab
    * holding every chart with a note would be most of the library. Breakage is also what the
-   * sidebar's figure beside Health counts, so the two say the same number about the same scan.
+   * sidebar's figure beside Health counts, so the two say the same number about the same check.
    */
   const brokenPaths = new SvelteSet<string>()
 
   /**
-   * Whether main holds a report at all: null until it has answered, then true or false.
+   * Whether a check has ever finished: null until main has answered, then true or false.
    *
-   * False is the ordinary state. Main keeps the report in memory and answers null until an
-   * issue scan has finished in this launch, so on most launches nobody has looked, and "nobody
-   * has looked" must not be drawn as "nothing is wrong".
+   * Main keeps the report in the catalog and checks by itself after every library scan, so
+   * false is the state of a library that has only just been added. It is still drawn apart from
+   * a clean one: "nobody has looked" must not read as "nothing is wrong".
    */
-  let reportExists = $state<boolean | null>(null)
-
-  /** Resolves once the report has been read or has failed to be, so a load can wait on it. */
-  let issuesRead: Promise<void> = Promise.resolve()
+  const reportExists = $derived($healthSummary === null ? null : $healthSummary.checkedAt !== null)
 
   /**
    * The whole of "Needs attention" under the current filters, in the catalog's order.
    *
-   * Held because this one view cannot be paged by the database. What it filters by is the issue
-   * report, which lives in main's memory and not in the catalog, and `catalog:query` cannot be
-   * asked for a set of paths. So the view walks every chart the other filters match, in the
-   * order SQL sorted them, and keeps the ones the report names. That is still a filter over the
-   * library and not over a page, which is the property that matters, and it costs one round
-   * trip per five hundred charts each time this tab is loaded. "Load more" then pages this list
-   * without asking anything.
+   * Held because this one view cannot be paged by the database. `catalog:query` has no
+   * constraint on a chart's health and cannot be asked for a set of paths, so the view walks
+   * every chart the other filters match, in the order SQL sorted them, and keeps the ones the
+   * report finds broken. That is still a filter over the library and not over a page, which is
+   * the property that matters, and it costs one round trip per five hundred charts each time
+   * this tab is loaded. "Load more" then pages this list without asking anything.
    *
-   * It goes when health is stored per chart: the catalog filter gains a constraint, the count
-   * becomes a `catalog:count`, and this list, the walk and `attentionExact` are all deleted.
+   * It goes when the catalog filter gains that constraint: this list and the walk are deleted
+   * and the tab is a page like the others.
    */
   let attentionAll: ChartRecord[] = []
 
   /**
-   * The exact figure for the tab, once the tab has been walked with no filter on top.
+   * Null until a check has finished, so the tab draws no figure rather than a zero.
    *
-   * Until then the figure is the number of charts the report names, which is the same number
-   * unless a chart has left the library since the scan: main does not prune its report when a
-   * chart is removed, so a remount can find one more path in it than the catalog holds. The
-   * walk is the only thing that knows, and it is not worth paying on every mount for a figure.
+   * Main's count of broken charts, which is the sidebar's number too. It needs no correcting
+   * from the walk: a chart that leaves the catalog takes its stored findings with it.
    */
-  let attentionExact = $state<number | null>(null)
-
-  /** Null while no report exists, so the tab draws no figure rather than a zero. */
   const attentionCount = $derived(
-    reportExists === true ? (attentionExact ?? brokenPaths.size) : null
+    reportExists === true && $healthSummary !== null ? $healthSummary.brokenCharts : null
   )
 
   function countFor(tab: LibraryTab): number | null {
@@ -597,62 +603,87 @@
   const platform = encore().platform
 
   /**
-   * What the last issue scan found, grouped by the path a row is keyed on.
+   * What the stored report holds against each chart on screen, by path.
    *
-   * Explore gets this for nothing, because Chorus Encore runs scan-chart over everything it
-   * ingests and ships the findings with the search result. Nothing equivalent rides along with
-   * a catalog row: Encore's issue scan reads every chart on disk, which takes seconds, and the
-   * catalog does not store what it found. So this replays the report main already holds from
-   * the last scan the user ran, which costs one call and no disk.
+   * Main answers this from the catalog for exactly the paths asked about, so the marks cost one
+   * request per 250 rows drawn and nothing for the rest of the library. A chart with no entry
+   * has not been checked, and draws nothing: a row with nothing to say looks the same as a
+   * clean one here, and Health is the place that says which it is.
    *
-   * Empty until that call answers, and empty for good on a machine where no issue scan has ever
-   * run. A row with nothing to say draws nothing either way, so an unscanned library looks the
-   * same as a clean one here, and Health is the place that says which it is.
+   * Kept here and not read straight off `healthMarks` because that store describes the last
+   * request only, and a list grown by "Load more" past 250 rows takes more than one.
    */
-  const issuesByPath = new SvelteMap<string, Counted[]>()
+  const marksByPath = new SvelteMap<string, HealthMark>()
+  let marksSeq = 0
 
   /**
-   * Fetched on mount only, not after a library scan.
-   *
-   * A library scan does not re-read charts for issues, so main's report says exactly what it
-   * said before and asking again would only spend a round trip. Running the issue scan means
-   * leaving this view, and App destroys it on navigation, so coming back is what picks up a
-   * fresh report.
+   * Ask about every row on screen again. Only the newest call's answer is kept, since a page
+   * landing and the report changing can each start one while another is out.
    */
-  async function loadIssues(): Promise<void> {
-    try {
-      const rows = await encore().issuesLast()
-      issuesByPath.clear()
-      brokenPaths.clear()
-      for (const row of rows ?? []) {
-        const found = issuesByPath.get(row.chartPath)
-        if (found) found.push({ code: row.code, description: row.description })
-        else issuesByPath.set(row.chartPath, [{ code: row.code, description: row.description }])
+  async function loadMarks(): Promise<void> {
+    const seq = ++marksSeq
+    const paths = charts.map((chart) => chart.path)
+    const found: HealthMark[] = []
+    for (let at = 0; at < paths.length; at += HEALTH_MARKS_MAX) {
+      const part = paths.slice(at, at + HEALTH_MARKS_MAX)
+      // Never rejects: a failed read leaves the store as it was, and the lookup below then
+      // finds none of these paths in it.
+      await refreshHealthMarks(part)
+      if (seq !== marksSeq) return
+      const answered = get(healthMarks)
+      for (const path of part) {
+        const mark = answered.get(path)
+        if (mark) found.push(mark)
       }
-      for (const [path, found] of issuesByPath) {
-        if (summarizeIssues(found, platform).worst === 'blocking') brokenPaths.add(path)
-      }
-      // An array is a report, even an empty one: a scan ran and found nothing. Anything else
-      // is main saying nobody has looked this launch.
-      reportExists = Array.isArray(rows)
-    } catch {
-      // Best effort, like the facets and the play counts: the list is complete without the
-      // health marks and nothing here may take it down.
-      reportExists = false
     }
+    marksByPath.clear()
+    for (const mark of found) marksByPath.set(mark.path, mark)
   }
+
+  // A repair, an undo or a finished check moves the report. The rows on screen are asked about
+  // again, and so is the tab that is built from it.
+  let seenRevision = get(healthRevision)
+  $effect(() => {
+    const revision = $healthRevision
+    if (revision === seenRevision) return
+    seenRevision = revision
+    untrack(() => {
+      if (get(libraryFilter).tab === 'attention') void load()
+      else void loadMarks()
+    })
+  })
 
   /** The row's health mark, or null for a chart with nothing recorded against it. */
   function healthOf(chart: ChartRecord): { broken: boolean; title: string } | null {
-    const found = issuesByPath.get(chart.path)
-    if (!found) return null
-    const summary = summarizeIssues(found, platform)
-    // Named for what actually looked. These rows came off this disk, not off api.enchor.us, and
-    // they are as fresh as the last scan the user ran rather than as fresh as the chart.
-    const title = issueTitle(summary, "Encore's last issue scan")
+    const mark = marksByPath.get(chart.path)
+    if (!mark) return null
+    const summary = summaryOfMark(mark, platform)
+    // Named for what actually looked. These findings came off this disk, not off api.enchor.us,
+    // and they are as fresh as the last check and not as fresh as the chart.
+    const title = issueTitle(summary, "Encore's last check")
     return summary.worst === null || title === null
       ? null
       : { broken: summary.worst === 'blocking', title }
+  }
+
+  /**
+   * Every chart with a blocking finding, read a page of findings at a time.
+   *
+   * Only the blocking ones are asked for, which on a real library is a few hundred rows of a
+   * report of tens of thousands, and only when this tab is loaded.
+   */
+  async function readBrokenPaths(): Promise<string[]> {
+    const paths: string[] = []
+    for (let offset = 0; ;) {
+      const page = await fetchHealthRows({
+        severity: 'blocking',
+        offset,
+        limit: HEALTH_ROWS_LIMIT_MAX
+      })
+      for (const row of page.rows) paths.push(row.chartPath)
+      offset += page.rows.length
+      if (page.rows.length === 0 || offset >= page.total) return paths
+    }
   }
 
   /**
@@ -776,9 +807,9 @@
     attentionAll = attentionAll.filter((row) => !left.has(row.path))
     total = Math.max(0, total - gone.length)
     libraryTotal = Math.max(0, libraryTotal - gone.length)
-    for (const path of left) {
-      if (brokenPaths.delete(path) && attentionExact !== null) attentionExact--
-    }
+    // The tab's figure is main's count, and main has just lost these charts' findings with
+    // the charts.
+    if ([...left].some((path) => brokenPaths.delete(path))) void loadHealthSummary()
     // Whatever could not be moved stays ticked, so the next press is a retry of exactly those.
     anchor = null
     selection = setSelected(
@@ -1089,6 +1120,7 @@
       // complete without badges and must not wait on them to paint.
       void loadPlays(rows, append)
       void loadLifetime(rows, append)
+      void loadMarks()
     } catch (err) {
       if (seq === loadSeq) loadError = err instanceof Error ? err.message : String(err)
     }
@@ -1097,9 +1129,8 @@
   /**
    * One page of "Needs attention". See `attentionAll` for why this is not a catalog page.
    *
-   * Waits for the report first, because the tab can be the one a remount opens on and the
-   * report is read on the same mount. With no report, or a report naming nothing, there is
-   * nothing to walk and nothing is asked.
+   * The broken charts are read first. With none there is nothing to walk and the catalog is
+   * not asked at all, which is also what happens before any check has finished.
    */
   async function loadAttention(
     state: LibraryFilterState,
@@ -1107,19 +1138,18 @@
     seq: number
   ): Promise<void> {
     if (!append) {
-      await issuesRead
+      const broken = await readBrokenPaths()
       const every =
-        brokenPaths.size === 0
+        broken.length === 0
           ? []
           : await fetchEveryMatch(
               (filter) => encore().catalogQuery(filter),
               toCatalogFilter(state, { offset: 0, limit: WALK_PAGE })
             )
       if (seq !== loadSeq) return
+      brokenPaths.clear()
+      for (const path of broken) brokenPaths.add(path)
       attentionAll = every.filter((chart) => brokenPaths.has(chart.path))
-      if (reportExists === true && activeFilterCount(state) === 0) {
-        attentionExact = attentionAll.length
-      }
     }
     const rows = attentionAll.slice(append ? charts.length : 0, (append ? charts.length : 0) + PAGE)
     charts = append ? [...charts, ...rows] : rows
@@ -1127,6 +1157,7 @@
     loadError = null
     void loadPlays(rows, append)
     void loadLifetime(rows, append)
+    void loadMarks()
   }
 
   /** True once the catalog has said how many charts it holds, so "All" can draw a figure. */
@@ -1382,7 +1413,9 @@
   )
 
   onMount(() => {
-    issuesRead = loadIssues()
+    // Counted, so this shares the sidebar's subscription where there is one and is the
+    // subscription where there is not.
+    const stopHealth = initHealth()
     void load()
     void loadLibraryTotal()
     void loadTabCount('recent')
@@ -1403,6 +1436,7 @@
     return () => {
       if (timer) clearTimeout(timer)
       offPlay?.()
+      stopHealth()
     }
   })
 </script>
@@ -1464,9 +1498,9 @@
             onclick={() => setTab(tab.id)}
           >
             {tab.label}
-            <!-- No figure at all while the count is unknown, which for Needs attention is every
-               launch nobody has run an issue scan in. A zero there would say the library is
-               clean, and nothing has looked. -->
+            <!-- No figure at all while the count is unknown, which for Needs attention is a
+               library no check has finished on. A zero there would say the library is clean,
+               and nothing has looked. -->
             {#if count !== null}
               <span class="tab-count">{count.toLocaleString()}</span>
             {/if}
@@ -1784,11 +1818,10 @@
       </p>
     {/if}
     {#if $libraryFilter.tab === 'attention' && reportExists === true}
-      <!-- Whose word this list is, and how old. The scan is not rerun from here, so the list is
-         as fresh as the last one the user ran, and says so. -->
+      <!-- Whose word this list is. The check runs by itself after every library scan and
+         after a repair, so there is no age to warn about any more. -->
       <p class="caveat">
-        Charts Encore's last issue scan found a problem in. The scan is the one from Health and is
-        not run again from here, so a chart fixed or added since is not reflected until it is.
+        Charts Encore's last check found broken. Health says what is wrong with each.
       </p>
     {/if}
 
@@ -2000,7 +2033,7 @@
                 >
                   {addedLabel(chart.addedAt, mountedAt)}
                 </td>
-                <!-- Nothing at all unless the last issue scan found something in this chart,
+                <!-- Nothing at all unless the last check found something in this chart,
                    which is Explore's rule: a mark on every row is a mark that means nothing.
                    It is also the only honest one. A green mark would say the chart is
                    healthy, and for a chart nobody has scanned Encore does not know that. -->
@@ -2039,8 +2072,8 @@
             <!-- The one empty state that is not an answer. Nothing has looked, so the list is
                empty because it has not been filled, and saying "nothing needs attention" here
                would be the zero this tab refuses to draw as a count. -->
-            No issue scan has run since Encore started, so there is nothing to list yet. Run one from
-            Health and the charts it finds broken are listed here.
+            No check of your library has finished yet, so there is nothing to list. One runs by itself
+            after a library scan, and the charts it finds broken are listed here.
           {:else if activeFilters > 0 && $libraryFilter.tab === 'all'}
             <!-- gap is null, so the catalog holds charts and the filters are what emptied the
                list. Deliberately does not quote them back: they are on screen above as chips,
@@ -2055,7 +2088,7 @@
           {:else if $libraryFilter.tab === 'unplayed'}
             Every chart in your library has a play on record.
           {:else if $libraryFilter.tab === 'attention'}
-            The last issue scan found nothing broken in your library.
+            The last check found nothing broken in your library.
           {/if}
         </p>
       {/if}

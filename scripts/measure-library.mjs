@@ -122,9 +122,10 @@ const records = Array.from({ length: 1204 }, (_, i) => ({
 }))
 const favourite = (r) => records.indexOf(r) % 32 === 0
 const unplayed = (r) => records.indexOf(r) % 3 === 0
-// What a row's health mark and the Needs attention tab read: the rows the issue scan left in
-// main's memory. Twelve charts are broken and one in three of the rest carries a charting note,
-// which is the proportion a real report has.
+// What a row's health mark and the Needs attention tab are drawn from: the report main keeps in
+// the catalog, answered below the way main answers it (a summary, marks for the paths asked
+// about, and the blocking findings a page at a time). Twelve charts are broken and one in three
+// of the rest carries a charting note, which is the proportion a real report has.
 const issues = records.flatMap((row, i) =>
   i % 100 === 6
     ? [{ chartPath: row.path, kind: 'folder', code: 'noChart', description: 'no chart file' }]
@@ -132,6 +133,7 @@ const issues = records.flatMap((row, i) =>
       ? [{ chartPath: row.path, kind: 'folder', code: 'albumArtSize', description: 'cover 2000px' }]
       : []
 )
+const brokenIssues = issues.filter((row) => row.code === 'noChart')
 const by = {
   title: (r) => r.name.toLowerCase(),
   artist: (r) => r.artist.toLowerCase(),
@@ -178,7 +180,52 @@ const answers = {
     totalBytes: 41.2 * 1024 * 1024 * 1024,
     videoBytes: 9 * 1024 * 1024 * 1024
   }),
-  issuesLast: () => issues,
+  healthSummary: () => ({
+    checkedAt: Date.now() - 2 * 60 * 1000,
+    checkedKind: 'full',
+    chartsChecked: records.length,
+    chartsWithFindings: issues.length,
+    brokenCharts: brokenIssues.length,
+    attentionCharts: brokenIssues.length,
+    bySeverity: {
+      blocking: { charts: brokenIssues.length, findings: brokenIssues.length },
+      portability: { charts: 0, findings: 0 },
+      quality: {
+        charts: issues.length - brokenIssues.length,
+        findings: issues.length - brokenIssues.length
+      }
+    },
+    fixable: { charts: 0, findings: 0 },
+    running: null
+  }),
+  healthMarks: (paths = []) =>
+    paths.map((path) => {
+      const found = issues.find((row) => row.chartPath === path)
+      const severity = !found ? null : found.code === 'noChart' ? 'blocking' : 'quality'
+      return {
+        path,
+        blocking: severity === 'blocking' ? 1 : 0,
+        quality: severity === 'quality' ? 1 : 0,
+        portability: 0,
+        fixable: 0,
+        worst: severity,
+        top: found ? [{ code: found.code, severity, findings: 1 }] : []
+      }
+    }),
+  healthRows: (request = {}) => {
+    const offset = request.offset ?? 0
+    return {
+      rows: brokenIssues.slice(offset, offset + (request.limit ?? 100)).map((row) => ({
+        ...row,
+        severity: 'blocking',
+        group: 'missing',
+        fixable: null,
+        chart: null
+      })),
+      total: brokenIssues.length,
+      charts: brokenIssues.length
+    }
+  },
   playStatus: () => ({ available: false, reason: 'noFile', path: null, playCount: 0 }),
   playSummaries: () => [],
   // Clone Hero's own table, answering for two charts in three, so the Plays column is drawn
