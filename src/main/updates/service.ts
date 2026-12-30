@@ -38,8 +38,9 @@ export interface UpdateServiceDeps {
  *
  * Results are held for the session rather than persisted. They are a claim about a remote index
  * that changes underneath us, and a stale "different version available" badge restored from disk
- * days later would point at an offer that may no longer exist. `issuesLast` keeps its report the
- * same way.
+ * days later would point at an offer that may no longer exist. The library-wide check in
+ * library.ts does store what it learns, and meets that objection by asking again about an offer
+ * once it is a week old.
  */
 export class UpdateService {
   private last: ChartVerdict[] = []

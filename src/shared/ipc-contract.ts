@@ -193,5 +193,45 @@ export const IPC = {
   // reads above it is drawing, and a payload would be a fourth shape of the same data to keep in
   // step. Fires only for a play that was NEW, never for the re-reads of an unchanged file that
   // make up almost every filesystem event the play watcher sees.
-  evPlayRecorded: 'ev:play-recorded'
+  evPlayRecorded: 'ev:play-recorded',
+  // The library's health, answered from the report main keeps in the catalog. These four are
+  // the cheap reads: the report itself can be 24,000 rows, and `issues:last` is still the one
+  // call that copies all of it. `healthSummary` is the counts by severity a badge or a tile
+  // draws, with when the library was last checked and against how many charts.
+  // `healthBreakdown` is the same findings counted by group and by code, for the page that
+  // lists them. `healthMarks` is what each chart on one page of rows carries, asked once per
+  // page. `healthRows` is the findings a page at a time, narrowed by severity, group, code,
+  // repairability or chart, with the total and the chart count for the whole narrowing.
+  // shared/health.ts has every shape.
+  healthSummary: 'health:summary',
+  healthBreakdown: 'health:breakdown',
+  healthMarks: 'health:marks',
+  healthRows: 'health:rows',
+  // The full check, for a screen that wants the counts and not the rows: it reads every chart,
+  // replaces the report, and resolves with the new summary. The same check as `issues:scan`,
+  // which resolves with every finding. Both are stopped by `issues:scan-cancel`, which also
+  // stops the check main runs by itself after a library scan, and both reject when stopped.
+  healthCheck: 'health:check',
+  // The library-wide check against Chorus, which is a different thing from `updates:check`
+  // above: that one asks about the charts it is given and holds the answers for the session,
+  // this one covers the library, runs by itself at most once a day, and stores what it learns.
+  // `updatesLibraryStatus` is the read: when it last ran, how much of the library has an answer,
+  // how many charts are outdated, and the run in flight. `updatesLibraryCheck` starts a run the
+  // user asked for and resolves with the status it ended on; it does not reject, since a run
+  // that was stopped or rate-limited is a state to draw. `updatesOutdated` lists the outdated
+  // charts with what is on offer for each and what queueing it would do, and `updatesMarks`
+  // answers for one page of rows. shared/updates.ts has every shape.
+  updatesLibraryStatus: 'updates:library-status',
+  updatesLibraryCheck: 'updates:library-check',
+  updatesLibraryCancel: 'updates:library-cancel',
+  updatesOutdated: 'updates:outdated',
+  updatesMarks: 'updates:marks',
+  // Every change to the issue check or to the stored report: a check starting, its progress at
+  // most once per percent, its end, and a repair or a removal changing what is stored. Carries
+  // the check running now (or null) and whether the report itself changed, which is the signal
+  // to read `healthSummary` again.
+  evHealth: 'ev:health',
+  // The library-wide update check's status, whenever it moves. The payload is the same object
+  // `updatesLibraryStatus` answers with, so a store that holds one needs no second read.
+  evUpdatesLibrary: 'ev:updates-library'
 } as const
