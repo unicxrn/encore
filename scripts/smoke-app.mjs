@@ -21,7 +21,8 @@
  *   a generated chart that no view ever shows by name
  *
  * How a row is found. By the sidebar's accessible structure and never by what a row says: the
- * rows are the buttons inside the labelled groups of the nav landmark, a row that carries
+ * rows are the buttons inside the labelled groups of the nav landmark and the Settings row under
+ * them, a row that carries
  * `aria-expanded` is a panel toggle and not a page, and a row is a page when pressing it gives it
  * `aria-current="page"`. Labels carry counts and get renamed; that structure is what a screen
  * reader navigates by, so it changes when the navigation does and not before. The label is read
@@ -272,11 +273,16 @@ function instrument() {
 /**
  * The sidebar's rows, in order, as the accessible structure gives them.
  *
+ * Settings is the ninth destination and sits in the footer, outside both groups, so it is asked
+ * for by where it is. The button beside it opens the shortcut sheet and carries an `aria-label`,
+ * which is how the two are told apart: Settings is named by its text, as the rows above are.
+ * Before 0.5 the walk left Settings out, and it is the longest form in the app.
+ *
  * `name` is for messages only. It prefers the label span because the button's whole text carries
  * the count ("Installed 1,204"), and falls back to the accessible name up to its comma, then to
  * the text, so a row is still named in a failure if the label span is renamed away.
  */
-const NAV_ROWS = `[...document.querySelectorAll('nav [role="group"] :is(button, a[href])')]`
+const NAV_ROWS = `[...document.querySelectorAll('nav [role="group"] :is(button, a[href]), nav .settings-row button:not([aria-label])')]`
 const ROW_INFO = `${NAV_ROWS}.map((b, index) => ({
   index,
   name: (b.querySelector('.label')?.textContent ?? b.getAttribute('aria-label')?.split(',')[0] ?? b.textContent ?? '').trim().replace(/\\s+/g, ' '),
