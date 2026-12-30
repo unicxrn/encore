@@ -126,6 +126,19 @@
   // The chart the metadata editor opens on when Library sends it one. Null is the editor's own
   // finder, which is what the sidebar row opens; it is cleared on the way there for that reason.
   let metadataChart = $state<ChartRecord | null>(null)
+  /**
+   * The Library selection Asset Studio was opened on, and null when it is on the whole library.
+   *
+   * Raw, because it can be every chart in the library and nothing here reads into a record.
+   * It belongs to one visit: the effect below drops it on any way out of the view, so the
+   * sidebar's Asset Studio row always opens the whole library. A chart page opened over the
+   * view leaves `view` alone, so coming back from one returns to the same selection. An effect
+   * and not a line in `goTo`, because several routes set `view` directly.
+   */
+  let assetScope = $state.raw<ChartRecord[] | null>(null)
+  $effect(() => {
+    if (view !== 'assets') assetScope = null
+  })
   let palette = $state<CommandPalette | null>(null)
 
   // The sidebar's labels, not the view ids. A bug report that says "Health view" can be matched
@@ -793,6 +806,10 @@
                 onSelectChart={selectChart}
                 onImport={openImport}
                 onPlayAll={playRecords}
+                onOpenAssets={(charts) => {
+                  assetScope = charts
+                  view = 'assets'
+                }}
                 onEditMetadata={(chart) => {
                   metadataChart = chart
                   view = 'metadata'
@@ -804,7 +821,7 @@
                  whole purpose, and the chart page is one navigation away from there. -->
               <Setlists onSelectChart={selectChart} onPlayAll={playRecords} />
             {:else if view === 'assets'}
-              <Assets />
+              <Assets scopeCharts={assetScope} onClearScope={() => (assetScope = null)} />
             {:else if view === 'stats'}
               <Stats onNavigate={goTo} />
             {:else if view === 'tools'}

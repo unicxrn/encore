@@ -1600,8 +1600,9 @@ describe('App: the chart panel opens on demand', () => {
   })
 
   // Settings is a form, Insights is a page of figures and Metadata is an editor with a table of
-  // its own. None of them lists charts to pick from, and each wants the width.
-  it.each(['Settings', 'Insights', 'Metadata'])(
+  // its own. None of them lists charts to pick from, and each wants the width. Asset Studio has
+  // an inspector of its own, and the panel beside both left its list 191px wide.
+  it.each(['Settings', 'Insights', 'Metadata', 'Asset Studio'])(
     'is never drawn on %s, whatever is selected',
     async (label) => {
       await selectYYZ()
@@ -1615,7 +1616,7 @@ describe('App: the chart panel opens on demand', () => {
 
   // The selection is something the user made, and walking through Settings is not the user
   // unmaking it. The panel is gone while they are there and is back, on the same chart, after.
-  it.each(['Settings', 'Insights', 'Metadata'])(
+  it.each(['Settings', 'Insights', 'Metadata', 'Asset Studio'])(
     'keeps the selection through %s, and is back on the same chart on a view that draws it',
     async (label) => {
       await selectYYZ()
@@ -1629,7 +1630,7 @@ describe('App: the chart panel opens on demand', () => {
     }
   )
 
-  it.each(['Explore', 'Library', 'Setlists', 'Asset Studio', 'Health'])(
+  it.each(['Explore', 'Library', 'Setlists', 'Health'])(
     'stays drawn on %s, which is a view that keeps it',
     async (label) => {
       await selectYYZ()

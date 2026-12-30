@@ -1337,12 +1337,12 @@
      400px. The cost is the video picker's result title, which shares the inspector, and the art
      grid, which re-flows from 3 columns to 2.
 
-     With the chart panel open the pane is narrower than any window makes it: 694px at a 1280px
-     window, where the pills line is 243.0px. That is the case the pills wrap for, below. At a
-     1121px window with the panel open the pane is 535px and the list 191px, which this layout
-     does not fit: the header's button hangs 51px out of the column and one pill alone is wider
-     than the line. Nothing in this file fixes that. It wants the panel not drawn beside a view
-     that has an inspector of its own, which is `PANELLESS_VIEWS` in `lib/rail-visible.ts`.
+     The chart panel is never drawn beside this view (`PANELLESS_VIEWS` in
+     `lib/rail-visible.ts`), because it has an inspector of its own. With the panel open the
+     pane was 694px at a 1280px window, where the pills line is 243.0px, and 535px at 1121px,
+     where the list was 191px and the header's button hung 51px out of the column. The pills
+     still wrap in the narrow layout below, which costs nothing now and holds if the pane is
+     ever that narrow again.
 
      Rejected: letting `.pills` wrap in the one-line layout. Grid hands an `auto` track its
      min-content width, and a wrapping flex row's min-content is one pill, so all four stack.

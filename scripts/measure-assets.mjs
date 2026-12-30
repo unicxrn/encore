@@ -44,8 +44,10 @@
  *               are missing nothing, so the banner has a count to state.
  *
  *   panel       asked for by name and not part of a plain run: a chart open in the chart
- *               panel, then the sidebar's row. The panel takes 374px off this view from a
- *               1121px window up, so the view is at its narrowest at 1121 and not at 960.
+ *               panel, then the sidebar's row. The panel used to stay beside this view and
+ *               take 374px off it from a 1121px window up. It is no longer drawn here
+ *               (PANELLESS_VIEWS in lib/rail-visible.ts), and this leg is what shows the view
+ *               at its full width after arriving that way.
  *
  *     LEG=whole            one leg only
  *     SIZES=960x600        other windows, comma separated
