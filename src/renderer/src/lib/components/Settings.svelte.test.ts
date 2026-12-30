@@ -3,7 +3,7 @@ import { get } from 'svelte/store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppUpdateStatus } from '../../../../shared/app-update'
 import type { ScoreFolderReport } from '../../../../shared/score-folder'
-import type { GameExecutableReport } from '../../../../shared/game-launch'
+import type { GameExecutableReport, GameId } from '../../../../shared/game-launch'
 import type { FixBackup } from '../../../../main/issues/backup-store'
 import { appUpdate } from '../stores/app-update'
 import { closeWhatsNew, whatsNew } from '../stores/whats-new'
@@ -48,6 +48,7 @@ const SCORE_FOLDER_FOUND: ScoreFolderReport = {
 
 /** No Clone Hero chosen: the state every user starts in, and what the row describes on mount. */
 const GAME_UNSET: GameExecutableReport = {
+  game: 'cloneHero',
   path: '',
   platform: 'linux',
   supported: true,
@@ -68,7 +69,9 @@ function stubEncore(over: Record<string, unknown> = {}): void {
   vi.stubGlobal('encore', {
     settingsGet: () => Promise.resolve({ libraryFolders: [], scoreFolder: '' }),
     scoreFolderReport: () => Promise.resolve(SCORE_FOLDER_FOUND),
-    gameExecutable: () => Promise.resolve(GAME_UNSET),
+    // Both rows ask, each about its own game, and each is told nothing is chosen for it.
+    gameExecutable: (_path: string, game: GameId = 'cloneHero') =>
+      Promise.resolve({ ...GAME_UNSET, game }),
     pickExecutable: () => Promise.resolve(null),
     sidecarStatus: () => Promise.resolve(SIDECAR),
     backupsList: (): Promise<{ backups: FixBackup[]; totalBytes: number }> =>
@@ -842,153 +845,285 @@ describe('Settings: folder name template', () => {
 })
 
 /**
- * The program the Launch button starts.
+ * The programs the launch controls start, one row per game.
  *
- * The one path in this view with no probe behind it: Encore knows where the songs are because
- * somebody named a folder it scans, and where the score files are because Clone Hero writes them
- * to a fixed place, but the game itself is wherever its owner installed it. So the tests that
- * matter are about the refusal. A path that cannot run must not be stored, because storing it
- * turns Launch into a button that never works and never says why, which is the same silent
- * failure the score-folder override exists to have fixed.
+ * The one kind of path in this view with no probe behind it: Encore knows where the songs are
+ * because somebody named a folder it scans, and where the score files are because Clone Hero
+ * writes them to a fixed place, but a game itself is wherever its owner installed it. So the
+ * tests that matter are about the refusal. A path that cannot run must not be stored, because
+ * storing it turns Launch into a button that never works and never says why, which is the same
+ * silent failure the score-folder override exists to have fixed.
  *
- * jsdom applies no CSS, so nothing here is about where the row sits; it pins which state is shown,
+ * Every test runs once for Clone Hero and once for YARG, against the same row. What each run
+ * also holds is that the OTHER row did not move: a path chosen for one game is written to that
+ * game's field and no other, and a refusal is drawn under the row it belongs to.
+ *
+ * jsdom applies no CSS, so nothing here is about where a row sits; it pins which state is shown,
  * what is written, and what is not.
  */
-describe('Settings: Clone Hero itself', () => {
-  const GAME = '/opt/clonehero/Clone Hero'
+const GAME_ROWS: {
+  game: GameId
+  name: string
+  field: 'gamePath' | 'yargPath'
+  otherField: 'gamePath' | 'yargPath'
+  otherName: string
+  path: string
+}[] = [
+  {
+    game: 'cloneHero',
+    name: 'Clone Hero',
+    field: 'gamePath',
+    otherField: 'yargPath',
+    otherName: 'YARG',
+    path: '/opt/clonehero/Clone Hero'
+  },
+  {
+    game: 'yarg',
+    name: 'YARG',
+    field: 'yargPath',
+    otherField: 'gamePath',
+    otherName: 'Clone Hero',
+    path: '/opt/YARC/YARG Installs/0d2f/installation/YARG'
+  }
+]
 
-  const reportFor = (over: Partial<GameExecutableReport>): GameExecutableReport => ({
-    ...GAME_UNSET,
-    ...over
-  })
+describe.each(GAME_ROWS)(
+  'Settings: the $name row',
+  ({ game, name, field, otherField, otherName, path: GAME }) => {
+    const reportFor = (over: Partial<GameExecutableReport>): GameExecutableReport => ({
+      ...GAME_UNSET,
+      game,
+      ...over
+    })
 
-  it('describes what Encore makes of the stored path, asking about the stored one', async () => {
-    const gameExecutable = vi
-      .fn()
-      .mockResolvedValue(reportFor({ path: GAME, kind: 'file', executable: true, usable: true }))
-    stubEncore({ gameExecutable })
-    render(Settings)
+    /**
+     * A bridge that answers for this game as the test says and for the other as unset, which is
+     * what makes "the other row did not move" something a test can see.
+     */
+    const answering =
+      (mine: (path: string) => GameExecutableReport) =>
+      (asked: string, about: GameId = 'cloneHero'): Promise<GameExecutableReport> =>
+        Promise.resolve(about === game ? mine(asked) : { ...GAME_UNSET, game: about })
 
-    // The path is the value. It used to be the end of a sentence about what Encore does with it.
-    expect((await screen.findByTitle(GAME)).textContent).toBe(GAME)
-    expect(screen.getByRole('button', { name: 'Change Clone Hero' })).toBeTruthy()
-    // The empty path is the "whatever is stored" call, so the row says where Encore would really
-    // look rather than what was true when the path was chosen.
-    expect(gameExecutable).toHaveBeenCalledWith('')
-  })
+    const row = (): Promise<HTMLElement> => screen.findByRole('group', { name })
+    const otherRow = (): HTMLElement => screen.getByRole('group', { name: otherName })
 
-  it('says nothing is chosen, which is where everybody starts', async () => {
-    stubEncore()
-    render(Settings)
+    it('describes what Encore makes of the stored path, asking about the stored one', async () => {
+      const gameExecutable = vi.fn(
+        answering(() => reportFor({ path: GAME, kind: 'file', executable: true, usable: true }))
+      )
+      stubEncore({ gameExecutable })
+      render(Settings)
 
-    expect(await screen.findByText('Not chosen')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Choose Clone Hero' })).toBeTruthy()
-  })
+      // The path is the value. It used to be the end of a sentence about what Encore does with it.
+      expect((await within(await row()).findByTitle(GAME)).textContent).toBe(GAME)
+      expect(within(await row()).getByRole('button', { name: `Change ${name}` })).toBeTruthy()
+      // The empty path is the "whatever is stored" call, so the row says where Encore would
+      // really look rather than what was true when the path was chosen. Each row asks for itself.
+      expect(gameExecutable).toHaveBeenCalledWith('', game)
+      // The other game's row is not drawn holding this one's path.
+      expect(within(otherRow()).queryByTitle(GAME)).toBeNull()
+    })
 
-  /**
-   * A path that was fine when it was chosen and is not now: the game was moved, or an update
-   * replaced the AppImage with one that has no execute bit. The row says which, in the words the
-   * refusal would have used, and offers the one control that fixes it.
-   */
-  it('says what is wrong with a stored path that has stopped working', async () => {
-    stubEncore({
-      gameExecutable: () =>
-        Promise.resolve(
+    it('says nothing is chosen, which is where everybody starts', async () => {
+      stubEncore()
+      render(Settings)
+
+      expect(await within(await row()).findByText('Not chosen')).toBeTruthy()
+      expect(within(await row()).getByRole('button', { name: `Choose ${name}` })).toBeTruthy()
+      expect(within(await row()).getByText(`Used by Launch ${name}.`)).toBeTruthy()
+    })
+
+    /**
+     * A path that was fine when it was chosen and is not now: the game was moved, or an update
+     * replaced the AppImage with one that has no execute bit. The row says which, in the words
+     * the refusal would have used, and offers the one control that fixes it.
+     */
+    it('says what is wrong with a stored path that has stopped working', async () => {
+      stubEncore({
+        gameExecutable: answering(() =>
           reportFor({ path: GAME, kind: 'missing', executable: false, usable: false })
         )
+      })
+      render(Settings)
+
+      expect(await within(await row()).findByText(`There is nothing at ${GAME}.`)).toBeTruthy()
+      expect(within(await row()).getByTitle(GAME)).toBeTruthy()
+      expect(within(await row()).getByRole('button', { name: `Change ${name}` })).toBeTruthy()
+      // Not an alert: nothing was just refused, and this is drawn on every visit until it is fixed.
+      expect(screen.queryByRole('alert')).toBeNull()
     })
-    render(Settings)
 
-    expect(await screen.findByText(`There is nothing at ${GAME}.`)).toBeTruthy()
-    expect(screen.getByTitle(GAME)).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Change Clone Hero' })).toBeTruthy()
-    // Not an alert: nothing was just refused, and this is drawn on every visit until it is fixed.
-    expect(screen.queryByRole('alert')).toBeNull()
-  })
-
-  it('refuses an AppImage nothing can start, and stores nothing', async () => {
-    const settingsSet = vi.fn().mockResolvedValue(undefined)
-    stubEncore({
-      settingsSet,
-      pickExecutable: () => Promise.resolve('/home/u/CloneHero.AppImage'),
-      gameExecutable: (path: string) =>
-        Promise.resolve(
-          path === ''
-            ? GAME_UNSET
-            : reportFor({ path, kind: 'file', executable: false, usable: false })
+    it('refuses a program nothing can start, and stores nothing', async () => {
+      const settingsSet = vi.fn().mockResolvedValue(undefined)
+      stubEncore({
+        settingsSet,
+        pickExecutable: () => Promise.resolve('/home/u/game.AppImage'),
+        gameExecutable: answering((asked) =>
+          asked === ''
+            ? reportFor({})
+            : reportFor({ path: asked, kind: 'file', executable: false, usable: false })
         )
+      })
+      render(Settings)
+      await within(await row()).findByText('Not chosen')
+
+      await fireEvent.click(within(await row()).getByRole('button', { name: `Choose ${name}` }))
+
+      // Under the row it is about, and not under the other game's.
+      const refusal = await within(await row()).findByRole('alert')
+      expect(refusal.textContent).toContain('chmod +x')
+      expect(within(otherRow()).queryByRole('alert')).toBeNull()
+      expect(settingsSet).not.toHaveBeenCalled()
+      expect(get(settings)[field]).toBe('')
     })
-    render(Settings)
-    await screen.findByText('Not chosen')
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Choose Clone Hero' }))
-
-    const refusal = await screen.findByRole('alert')
-    expect(refusal.textContent).toContain('chmod +x')
-    expect(settingsSet).not.toHaveBeenCalled()
-  })
-
-  it('stores a path this platform could actually run', async () => {
-    const settingsSet = vi.fn().mockResolvedValue(undefined)
-    stubEncore({
-      settingsSet,
-      pickExecutable: () => Promise.resolve(GAME),
-      gameExecutable: (path: string) =>
-        Promise.resolve(
-          path === ''
-            ? GAME_UNSET
-            : reportFor({ path, kind: 'file', executable: true, usable: true })
+    /**
+     * The refusal is main's verdict and not this view's: whatever the report says is unusable is
+     * not stored, including a kind of file this view has never heard of.
+     *
+     * Mutation: storing before asking, or ignoring `usable`, fails the last two lines.
+     */
+    it('takes the verdict from main, for a folder as for a missing file', async () => {
+      const settingsSet = vi.fn().mockResolvedValue(undefined)
+      const verdicts: Partial<GameExecutableReport>[] = [
+        { kind: 'directory' },
+        { kind: 'missing' },
+        { kind: 'file', platform: 'win32' }
+      ]
+      for (const verdict of verdicts) {
+        stubEncore({
+          settingsSet,
+          pickExecutable: () => Promise.resolve('/somewhere/else'),
+          gameExecutable: answering((asked) =>
+            asked === '' ? reportFor({}) : reportFor({ path: asked, usable: false, ...verdict })
+          )
+        })
+        const { unmount } = render(Settings)
+        await fireEvent.click(
+          await within(await row()).findByRole('button', { name: `Choose ${name}` })
         )
+        expect((await within(await row()).findByRole('alert')).textContent).toContain(
+          '/somewhere/else'
+        )
+        unmount()
+      }
+      expect(settingsSet).not.toHaveBeenCalled()
+      expect(get(settings)[field]).toBe('')
     })
-    render(Settings)
-    await screen.findByText('Not chosen')
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Choose Clone Hero' }))
+    it("stores a path this platform could actually run, in this game's field and no other", async () => {
+      const settingsSet = vi.fn().mockResolvedValue(undefined)
+      const gameExecutable = vi.fn(
+        answering((asked) =>
+          asked === ''
+            ? reportFor({})
+            : reportFor({ path: asked, kind: 'file', executable: true, usable: true })
+        )
+      )
+      stubEncore({ settingsSet, pickExecutable: () => Promise.resolve(GAME), gameExecutable })
+      render(Settings)
+      await within(await row()).findByText('Not chosen')
 
-    await waitFor(() =>
-      expect(settingsSet).toHaveBeenCalledWith(expect.objectContaining({ gamePath: GAME }))
-    )
-  })
+      await fireEvent.click(within(await row()).getByRole('button', { name: `Choose ${name}` }))
 
-  it('writes nothing when the picker is cancelled', async () => {
-    const settingsSet = vi.fn().mockResolvedValue(undefined)
-    stubEncore({ settingsSet, pickExecutable: () => Promise.resolve(null) })
-    render(Settings)
-    await screen.findByText('Not chosen')
+      await waitFor(() =>
+        expect(settingsSet).toHaveBeenCalledWith(
+          expect.objectContaining({ [field]: GAME, [otherField]: '' })
+        )
+      )
+      // The picked path was put to main as this game's, which is what names it in a refusal.
+      expect(gameExecutable).toHaveBeenCalledWith(GAME, game)
+    })
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Choose Clone Hero' }))
+    it('writes nothing when the picker is cancelled', async () => {
+      const settingsSet = vi.fn().mockResolvedValue(undefined)
+      stubEncore({ settingsSet, pickExecutable: () => Promise.resolve(null) })
+      render(Settings)
+      await within(await row()).findByText('Not chosen')
 
-    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
-    expect(settingsSet).not.toHaveBeenCalled()
-  })
+      await fireEvent.click(within(await row()).getByRole('button', { name: `Choose ${name}` }))
 
-  it('offers to forget a stored path, and only then', async () => {
-    const settingsSet = vi.fn().mockResolvedValue(undefined)
-    stubEncore({ settingsSet })
-    render(Settings)
-    await screen.findByText('Not chosen')
-    expect(screen.queryByRole('button', { name: 'Forget it' })).toBeNull()
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+      expect(settingsSet).not.toHaveBeenCalled()
+    })
 
-    settings.set({ ...defaultSettings(), gamePath: GAME })
-    await fireEvent.click(await screen.findByRole('button', { name: 'Forget it' }))
+    it("offers to forget a stored path, and only then, and leaves the other game's alone", async () => {
+      const settingsSet = vi.fn().mockResolvedValue(undefined)
+      stubEncore({ settingsSet })
+      render(Settings)
+      await within(await row()).findByText('Not chosen')
+      expect(screen.queryByRole('button', { name: 'Forget it' })).toBeNull()
 
-    await waitFor(() =>
-      expect(settingsSet).toHaveBeenCalledWith(expect.objectContaining({ gamePath: '' }))
-    )
-  })
+      settings.set({ ...defaultSettings(), [field]: GAME, [otherField]: '/opt/other/game' })
+      // Both are stored, so both rows offer it, and the one in this row is this game's.
+      await waitFor(() =>
+        expect(screen.getAllByRole('button', { name: 'Forget it' })).toHaveLength(2)
+      )
+      await fireEvent.click(within(await row()).getByRole('button', { name: 'Forget it' }))
 
-  /**
-   * macOS is out on purpose (main/game/executable.ts). The row says so and offers no control:
-   * a Choose button that refused every file anybody picked would be worse than no button.
-   */
-  it('says so on a platform Encore does not launch the game on, and offers nothing to press', async () => {
+      await waitFor(() =>
+        expect(settingsSet).toHaveBeenCalledWith(
+          expect.objectContaining({ [field]: '', [otherField]: '/opt/other/game' })
+        )
+      )
+    })
+
+    /**
+     * macOS is out on purpose (main/game/executable.ts). The row says so and offers no control:
+     * a Choose button that refused every file anybody picked would be worse than no button.
+     */
+    it('says so on a platform Encore does not launch the game on, and offers nothing to press', async () => {
+      stubEncore({
+        gameExecutable: (_asked: string, about: GameId = 'cloneHero') =>
+          Promise.resolve({ ...GAME_UNSET, game: about, platform: 'darwin', supported: false })
+      })
+      render(Settings)
+
+      expect(
+        await within(await row()).findByText(`Encore does not launch ${name} on macOS.`)
+      ).toBeTruthy()
+      expect(screen.queryByRole('button', { name: `Choose ${name}` })).toBeNull()
+    })
+  }
+)
+
+/**
+ * The two rows together, which is the state the title bar's two launch controls depend on.
+ */
+describe('Settings: both games', () => {
+  it('draws Clone Hero then YARG, each with its own path', async () => {
+    const paths: Record<GameId, string> = {
+      cloneHero: '/opt/clonehero/clonehero',
+      yarg: '/opt/yarg/YARG'
+    }
     stubEncore({
-      gameExecutable: () => Promise.resolve(reportFor({ platform: 'darwin', supported: false }))
+      gameExecutable: (_asked: string, about: GameId = 'cloneHero') =>
+        Promise.resolve({
+          ...GAME_UNSET,
+          game: about,
+          path: paths[about],
+          kind: 'file',
+          executable: true,
+          usable: true
+        })
     })
-    render(Settings)
+    const { container } = render(Settings)
 
-    expect(await screen.findByText(/does not launch Clone Hero on macOS/)).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Choose Clone Hero' })).toBeNull()
+    expect(
+      (await within(screen.getByRole('group', { name: 'Clone Hero' })).findByTitle(paths.cloneHero))
+        .textContent
+    ).toBe(paths.cloneHero)
+    expect(
+      (await within(screen.getByRole('group', { name: 'YARG' })).findByTitle(paths.yarg))
+        .textContent
+    ).toBe(paths.yarg)
+
+    const labels = [...container.querySelectorAll('[data-section="game"] .row-label')].map(
+      (el) => el.textContent
+    )
+    // Scores is last and is Clone Hero's own: Encore reads no scores of YARG's.
+    expect(labels).toEqual(['Clone Hero', 'YARG', 'Scores'])
   })
 })
 
@@ -1345,14 +1480,18 @@ describe('Settings: paths', () => {
       atHome({
         scoreFolderReport: () =>
           Promise.resolve({ ...SCORE_FOLDER_FOUND, folder: `${HOME}/.config/unity3d/CH` }),
-        gameExecutable: () =>
-          Promise.resolve({
-            ...GAME_UNSET,
-            path: `${HOME}/Games/clonehero`,
-            kind: 'file',
-            executable: true,
-            usable: true
-          })
+        gameExecutable: (_asked: string, about: GameId = 'cloneHero') =>
+          Promise.resolve(
+            about === 'cloneHero'
+              ? {
+                  ...GAME_UNSET,
+                  path: `${HOME}/Games/clonehero`,
+                  kind: 'file',
+                  executable: true,
+                  usable: true
+                }
+              : { ...GAME_UNSET, game: about }
+          )
       })
     )
     render(Settings)
@@ -1503,14 +1642,18 @@ describe('Settings: how much it says', () => {
     }
     stubEncore({
       appUpdateStatus: () => Promise.resolve(available),
-      gameExecutable: () =>
-        Promise.resolve({
-          ...GAME_UNSET,
-          path: '/opt/clonehero/clonehero',
-          kind: 'file',
-          executable: true,
-          usable: true
-        })
+      gameExecutable: (_asked: string, about: GameId = 'cloneHero') =>
+        Promise.resolve(
+          about === 'cloneHero'
+            ? {
+                ...GAME_UNSET,
+                path: '/opt/clonehero/clonehero',
+                kind: 'file',
+                executable: true,
+                usable: true
+              }
+            : { ...GAME_UNSET, game: about }
+        )
     })
     const { container } = render(Settings)
     settings.set({
@@ -1535,7 +1678,7 @@ describe('Settings: how much it says', () => {
     await screen.findByRole('button', { name: 'Check for an Encore update' })
 
     const rows = [...container.querySelectorAll('.row')]
-    expect(rows).toHaveLength(14)
+    expect(rows).toHaveLength(15)
     for (const row of rows) {
       const hints = row.querySelectorAll('.hint')
       expect(hints.length).toBeLessThanOrEqual(1)

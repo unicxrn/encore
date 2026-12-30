@@ -48,6 +48,43 @@ describe('settings persistence', () => {
     saveSettings(file, { ...loadSettings(file), tourSeen: true })
     expect(loadSettings(file).tourSeen).toBe(true)
   })
+  /**
+   * The YARG path, added in 0.5 beside Clone Hero's.
+   *
+   * Every settings.json on disk when 0.5 is installed has `gamePath` and no `yargPath`. That file
+   * has to load whole: a throw here is caught by `loadSettings` as an unreadable file, which
+   * renames it aside and starts from defaults, and the user loses their library folders to a
+   * field they have never heard of.
+   */
+  it('loads a settings file written before yargPath existed, with no YARG chosen', () => {
+    const file = tmpFile()
+    const before = {
+      libraryFolders: [{ path: '/songs', isDefault: true }],
+      downloadConcurrency: 5,
+      tourSeen: true,
+      gamePath: '/opt/clonehero/clonehero'
+    }
+    writeFileSync(file, JSON.stringify(before))
+    const loaded = loadSettings(file)
+    expect(loaded.yargPath).toBe('')
+    // Clone Hero's path is still Clone Hero's: the new field sits beside it and takes nothing.
+    expect(loaded.gamePath).toBe('/opt/clonehero/clonehero')
+    expect(loaded.libraryFolders).toEqual(before.libraryFolders)
+    expect(loaded.downloadConcurrency).toBe(5)
+    expect(existsSync(`${file}.bak`)).toBe(false)
+  })
+  it('round-trips yargPath without disturbing gamePath', () => {
+    const file = tmpFile()
+    saveSettings(file, {
+      ...loadSettings(file),
+      gamePath: '/opt/clonehero/clonehero',
+      yargPath: '/opt/yarg/YARG'
+    })
+    const loaded = loadSettings(file)
+    expect(loaded.yargPath).toBe('/opt/yarg/YARG')
+    expect(loaded.gamePath).toBe('/opt/clonehero/clonehero')
+    expect(JSON.parse(readFileSync(file, 'utf8')).yargPath).toBe('/opt/yarg/YARG')
+  })
   it('writes valid JSON to disk', () => {
     const file = tmpFile()
     saveSettings(file, loadSettings(file))
