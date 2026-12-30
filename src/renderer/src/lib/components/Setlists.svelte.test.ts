@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChartRecord } from '../../../../shared/schemas'
 import { SETLISTS_ARE_ENCORES, type Setlist, type SetlistEntry } from '../../../../shared/setlists'
 import { get } from 'svelte/store'
+import { noPaste, pasteDraft } from '../stores/paste-draft'
 import { setlists } from '../stores/setlists'
 import Setlists from './Setlists.svelte'
 
@@ -72,10 +73,14 @@ const rows = (): HTMLTableRowElement[] => [
   ...document.querySelectorAll<HTMLTableRowElement>('tbody .s-row')
 ]
 
-beforeEach(() => setlists.set([]))
+beforeEach(() => {
+  setlists.set([])
+  pasteDraft.set(noPaste())
+})
 afterEach(() => {
   vi.unstubAllGlobals()
   setlists.set([])
+  pasteDraft.set(noPaste())
 })
 
 describe('Setlists: what the screen says a setlist is', () => {
@@ -263,7 +268,7 @@ describe('Setlists: the cards', () => {
     render(Setlists)
     await waitFor(() =>
       expect([...document.querySelectorAll('.card-meta')].map((el) => el.textContent)).toEqual([
-        '2 charts · 7:30',
+        '2 charts \u00b7 7:30',
         '1 chart',
         'Empty'
       ])
@@ -392,7 +397,9 @@ describe('Setlists: the open setlist', () => {
       expect(el?.textContent).toContain('not in your library')
       return el
     })
-    expect(summary?.textContent).toBe('2 charts · 1 not in your library · 4:10 across the 1 timed')
+    expect(summary?.textContent).toBe(
+      '2 charts \u00b7 1 not in your library \u00b7 4:10 across the 1 timed'
+    )
   })
 
   // A chart the scanner never recorded a length for. A total that quietly counted it as zero
@@ -401,7 +408,7 @@ describe('Setlists: the open setlist', () => {
     setlists.set([list('a', 'Friday night', ['Everlong'])])
     stubBridge({ setlistsCharts: chartsBy({ a: [record('/lib/Everlong', null)] }) })
     render(Setlists)
-    await waitFor(() => expect(document.querySelector('.s-len')?.textContent).toBe('—'))
+    await waitFor(() => expect(document.querySelector('.s-len')?.textContent).toBe('\u2014'))
   })
 
   it('times nothing at all when the charts it holds carry no length', async () => {
@@ -412,7 +419,7 @@ describe('Setlists: the open setlist', () => {
       })
     })
     render(Setlists)
-    await waitFor(() => expect(document.querySelectorAll('.s-len')[1]?.textContent).toBe('—'))
+    await waitFor(() => expect(document.querySelectorAll('.s-len')[1]?.textContent).toBe('\u2014'))
     const summary = document.querySelector('.s-summary')?.textContent
     expect(summary).toBe('2 charts')
   })
@@ -426,7 +433,7 @@ describe('Setlists: the open setlist', () => {
     })
     render(Setlists)
     await waitFor(() =>
-      expect(document.querySelector('.s-summary')?.textContent).toBe('2 charts · 1 h 23 min')
+      expect(document.querySelector('.s-summary')?.textContent).toBe('2 charts \u00b7 1 h 23 min')
     )
   })
 })
@@ -492,7 +499,7 @@ describe('Setlists: what the library has not answered for', () => {
     const missing = document.querySelector('.s-row.missing')
     expect(missing?.querySelector('.s-name')?.textContent).toBe('Painkiller')
     expect([...document.querySelectorAll('.s-len')].map((c) => c.textContent)).toEqual([
-      '—',
+      '\u2014',
       '3:20'
     ])
   })
@@ -729,7 +736,7 @@ describe('Setlists: putting one in order', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Move Painkiller up' }))
     await waitFor(() => expect(rowTitles()).toEqual(['Painkiller', 'Everlong', 'YYZ']))
     expect([...document.querySelectorAll('.s-len')].map((c) => c.textContent)).toEqual([
-      '—',
+      '\u2014',
       '3:20',
       '4:20'
     ])
@@ -944,4 +951,769 @@ describe('Setlists: deleting one', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('The catalog is closed')
     expect(document.querySelectorAll('.lists .card')).toHaveLength(1)
   })
+})
+
+/**
+ * Pasting a list of songs.
+ *
+ * The reading of a line and the ranking of what it matched are pinned in setlist-paste.test.ts,
+ * and the batched write in stores/setlists.test.ts. What is pinned here is the view's part: that
+ * nothing is written before the review, that the review says what each line matched and how
+ * sure that is, that what is added is exactly what is ticked and in the order pasted, and that
+ * a line the library has nothing for cannot reach main.
+ */
+describe('Setlists: pasting a list', () => {
+  const chart = (name: string, artist: string, charter = 'Neversoft'): ChartRecord =>
+    ({
+      path: `/lib/${artist} - ${name} (${charter})`,
+      chartType: 'folder',
+      name,
+      artist,
+      charter,
+      albumArtMd5: null,
+      songLength: 200_000
+    }) as unknown as ChartRecord
+
+  const LIBRARY = [
+    chart('Everlong', 'Foo Fighters'),
+    chart('Everlong', 'Foo Fighters', 'Harmonix'),
+    chart('YYZ', 'Rush'),
+    chart('Painkiller', 'Judas Priest'),
+    chart('Smooth', 'Santana'),
+    chart('Hurt', 'Johnny Cash'),
+    chart('Hostage', 'Billie Eilish')
+  ]
+
+  const words = (text: string): string[] =>
+    text
+      .normalize('NFD')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim()
+      .split(' ')
+      .filter(Boolean)
+
+  /** `catalog:query` as main answers a search: every word starts a word of the three names. */
+  const searching = (charts: ChartRecord[]): ReturnType<typeof vi.fn> =>
+    vi.fn(async ({ search, limit }: { search: string; limit: number }) => {
+      const typed = words(search)
+      return charts
+        .filter((c) => {
+          const has = words(`${c.name} ${c.artist} ${c.charter}`)
+          return typed.every((t) => has.some((w) => w.startsWith(t)))
+        })
+        .slice(0, limit)
+    })
+
+  /**
+   * `setlists:set-entry` as main does it: a new chart at the end, one already held ignored.
+   *
+   * It keeps its own lists, read from the store on the first call, as main keeps its own. The
+   * store is not set again until a batch is over, so a stand-in that read the store on every
+   * call would answer each write as if it were the first.
+   */
+  type Ask = { id: string; name: string; artist: string; charter: string }
+  const writing = (): ((ask: Ask) => Promise<Setlist[]>) => {
+    let lists: Setlist[] | null = null
+    return async (ask) => {
+      lists = (lists ?? get(setlists)).map((l) =>
+        l.id !== ask.id ||
+        l.entries.some(
+          (e) => e.name === ask.name && e.artist === ask.artist && e.charter === ask.charter
+        )
+          ? l
+          : { ...l, entries: [...l.entries, entry(ask.name, ask)] }
+      )
+      return lists
+    }
+  }
+
+  const bridge = (over: Record<string, unknown> = {}): Record<string, ReturnType<typeof vi.fn>> =>
+    stubBridge({ catalogQuery: searching(LIBRARY), setlistsSetEntry: vi.fn(writing()), ...over })
+
+  const box = (): HTMLTextAreaElement =>
+    screen.getByRole('textbox', { name: 'Paste a list of songs' }) as HTMLTextAreaElement
+
+  const pasteRows = (): HTMLTableRowElement[] => [
+    ...document.querySelectorAll<HTMLTableRowElement>('tbody .p-row')
+  ]
+  const tick = (row: HTMLTableRowElement): HTMLInputElement =>
+    row.querySelector<HTMLInputElement>('input[type="checkbox"]') as HTMLInputElement
+  const statuses = (): (string | undefined)[] => pasteRows().map((r) => r.dataset.status)
+  const sent = (api: Record<string, ReturnType<typeof vi.fn>>): string[] =>
+    api.setlistsSetEntry.mock.calls.map(([ask]) => `${ask.artist} - ${ask.name} (${ask.charter})`)
+
+  /** Open the paste on the open setlist, type the text, look it up, and wait for the review. */
+  async function review(text: string): Promise<void> {
+    await fireEvent.click(await screen.findByRole('button', { name: 'Paste a list' }))
+    await fireEvent.input(box(), { target: { value: text } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Look up in library' }))
+    await screen.findByRole('heading', { name: 'Check what each line matched' })
+  }
+
+  it('offers it on the open setlist and puts the keyboard in the box', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong'])])
+    bridge()
+    render(Setlists)
+    await fireEvent.click(await screen.findByRole('button', { name: 'Paste a list' }))
+    await waitFor(() => expect(document.activeElement).toBe(box()))
+    // The table gives its place to the panel: two scrollers in one column would fight.
+    expect(rows()).toHaveLength(0)
+    expect(box().getAttribute('aria-describedby')).toBe('setlist-paste-hint')
+    expect(document.getElementById('setlist-paste-hint')?.textContent).toContain(
+      'nothing is added until you have checked'
+    )
+  })
+
+  it('says so in an empty setlist, where it is the quickest way to fill one', async () => {
+    setlists.set([list('a', 'Friday night')])
+    bridge()
+    render(Setlists)
+    await screen.findByRole('heading', { name: 'No charts in this setlist yet' })
+    expect(document.querySelector('.hollow')?.textContent).toContain('press Paste a list')
+    expect(screen.getAllByRole('button', { name: 'Paste a list' })).toHaveLength(1)
+  })
+
+  it('waits for a line that names a song, and says how many there are', async () => {
+    setlists.set([list('a', 'Friday night')])
+    bridge()
+    render(Setlists)
+    await fireEvent.click(await screen.findByRole('button', { name: 'Paste a list' }))
+    const look = screen.getByRole('button', { name: 'Look up in library' }) as HTMLButtonElement
+    expect(look.disabled).toBe(true)
+    expect(screen.getByText('Nothing to look up yet')).toBeTruthy()
+    await fireEvent.input(box(), { target: { value: '\n---\n\n' } })
+    expect(look.disabled).toBe(true)
+    await fireEvent.input(box(), { target: { value: '1. Rush - YYZ\n\n2. Everlong\n' } })
+    expect(look.disabled).toBe(false)
+    expect(screen.getByText('2 lines')).toBeTruthy()
+  })
+
+  it('closes on Cancel and on Escape, keeps the text, and gives the keyboard back', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong'])])
+    bridge()
+    render(Setlists)
+    await fireEvent.click(await screen.findByRole('button', { name: 'Paste a list' }))
+    await fireEvent.input(box(), { target: { value: 'Rush - YYZ' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Paste a list' }))
+    )
+    expect(rows()).toHaveLength(1)
+    await fireEvent.click(screen.getByRole('button', { name: 'Paste a list' }))
+    expect(box().value).toBe('Rush - YYZ')
+    await fireEvent.keyDown(box(), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull())
+  })
+
+  it('asks the library about each line and nothing else, and writes nothing yet', async () => {
+    setlists.set([list('a', 'Friday night')])
+    const api = bridge()
+    render(Setlists)
+    await review('Rush - YYZ\nPainkiller by Judas Priest')
+    expect(api.catalogQuery.mock.calls.map(([ask]) => ask)).toEqual([
+      { search: 'Rush YYZ', limit: 50 },
+      { search: 'Judas Priest Painkiller', limit: 50 }
+    ])
+    expect(api.setlistsSetEntry).not.toHaveBeenCalled()
+    // Only the library was asked. A search of Chorus per line would be refused within a minute.
+    expect(
+      Object.keys(api)
+        .filter((name) => api[name].mock.calls.length > 0)
+        .sort()
+    ).toEqual(['catalogQuery', 'setlistsList'])
+  })
+
+  it('shows each line beside the chart it matched', async () => {
+    setlists.set([list('a', 'Friday night')])
+    bridge()
+    render(Setlists)
+    await review('3. Rush - YYZ  4:25\nPainkiller by Judas Priest')
+    const [first, second] = pasteRows()
+    // The line as it was read, which is what was looked up. As pasted, it is on the hover.
+    expect(first.querySelector('.from')?.textContent).toBe('Rush - YYZ')
+    expect(first.querySelector('.from')?.getAttribute('title')).toBe('3. Rush - YYZ 4:25')
+    expect(first.querySelector('.title')?.textContent).toBe('YYZ')
+    expect(first.querySelector('.artist')?.textContent).toBe('Rush \u00b7 Neversoft')
+    expect(second.querySelector('.title')?.textContent).toBe('Painkiller')
+    expect(statuses()).toEqual(['add', 'add'])
+    expect(tick(first).checked).toBe(true)
+    // An exact match says nothing more. Every mark is a reason to look twice.
+    expect(first.querySelector('.mark')).toBeNull()
+    expect(screen.getByText('2 to add')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Add 2 charts' })).toBeTruthy()
+  })
+
+  // Enter on arrival must not add anything.
+  it('puts the keyboard on the heading of the review and not on Add', async () => {
+    setlists.set([list('a', 'Friday night')])
+    bridge()
+    render(Setlists)
+    await review('Rush - YYZ')
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole('heading', { name: 'Check what each line matched' })
+      )
+    )
+  })
+
+  it('adds what is ticked in one press, in the order pasted, and says what it did', async () => {
+    setlists.set([list('a', 'Friday night')])
+    const api = bridge()
+    render(Setlists)
+    await review('Santana - Smooth\nRush - YYZ\nJudas Priest - Painkiller\nBillie Eilish - Hostage')
+    await fireEvent.click(screen.getByRole('button', { name: 'Add 4 charts' }))
+    await waitFor(() => expect(rowTitles()).toEqual(['Smooth', 'YYZ', 'Painkiller', 'Hostage']))
+    // Mutation: adding from the end, or sorted by title, fails this.
+    expect(sent(api)).toEqual([
+      'Santana - Smooth (Neversoft)',
+      'Rush - YYZ (Neversoft)',
+      'Judas Priest - Painkiller (Neversoft)',
+      'Billie Eilish - Hostage (Neversoft)'
+    ])
+    expect(api.setlistsSetEntry.mock.calls.every(([ask]) => ask.id === 'a' && ask.member)).toBe(
+      true
+    )
+    expect(screen.getByRole('status').textContent).toContain('Added 4 charts to Friday night.')
+    // Everything went in, so the text is done with.
+    await fireEvent.click(screen.getByRole('button', { name: 'Paste a list' }))
+    expect(box().value).toBe('')
+  })
+
+  // The guard the feature rests on. Mutation: sending every row's first chart, or every ticked
+  // row, in place of the plan fails this.
+  it('never adds a line the library has nothing for, and says how many were left out', async () => {
+    setlists.set([list('a', 'Friday night')])
+    const api = bridge()
+    const onFindChart = vi.fn()
+    render(Setlists, { onFindChart })
+    await review('Rush - YYZ\nNobody - A Song Nobody Charted\nFoo Fighters - The Pretender\nSmooth')
+    expect(statuses()).toEqual(['add', 'none', 'none', 'add'])
+    const gone = pasteRows()[1]
+    expect(gone.querySelector('.title')?.textContent).toBe('Not in your library')
+    expect(tick(gone).checked).toBe(false)
+    expect(tick(gone).disabled).toBe(true)
+    expect(screen.getByText('2 to add \u00b7 2 not in your library')).toBeTruthy()
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add 2 charts' }))
+    await waitFor(() => expect(rowTitles()).toEqual(['YYZ', 'Smooth']))
+    expect(sent(api)).toEqual(['Rush - YYZ (Neversoft)', 'Santana - Smooth (Neversoft)'])
+    expect(screen.getByRole('status').textContent).toBe(
+      'Added 2 charts to Friday night. Left out: 2 lines matched nothing in your library and stay in Paste a list.'
+    )
+    // And they do: what is left in the box is the lines to look up again once the charts are
+    // downloaded, as they were pasted.
+    await fireEvent.click(screen.getByRole('button', { name: 'Paste a list' }))
+    expect(box().value).toBe('Nobody - A Song Nobody Charted\nFoo Fighters - The Pretender')
+  })
+
+  it('offers to find an unmatched line on Chorus, by its words', async () => {
+    setlists.set([list('a', 'Friday night')])
+    bridge()
+    const onFindChart = vi.fn()
+    render(Setlists, { onFindChart })
+    await review('7. Foo Fighters - The Pretender (4:29)\nRush - YYZ')
+    expect(screen.getAllByRole('button', { name: /on Chorus$/ })).toHaveLength(1)
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Find Foo Fighters - The Pretender on Chorus' })
+    )
+    expect(onFindChart).toHaveBeenCalledWith('Foo Fighters The Pretender')
+  })
+
+  it('draws no link when nothing can follow it', async () => {
+    setlists.set([list('a', 'Friday night')])
+    bridge()
+    render(Setlists)
+    await review('Foo Fighters - The Pretender')
+    expect(statuses()).toEqual(['none'])
+    expect(screen.queryByRole('button', { name: /on Chorus$/ })).toBeNull()
+  })
+
+  it('leaves out a line the user unticks', async () => {
+    setlists.set([list('a', 'Friday night')])
+    const api = bridge()
+    render(Setlists)
+    await review('Rush - YYZ\nSantana - Smooth\nJudas Priest - Painkiller')
+    await fireEvent.click(tick(pasteRows()[1]))
+    expect(statuses()).toEqual(['add', 'off', 'add'])
+    expect(screen.getByText('2 to add \u00b7 1 unticked')).toBeTruthy()
+    await fireEvent.click(screen.getByRole('button', { name: 'Add 2 charts' }))
+    await waitFor(() => expect(rowTitles()).toEqual(['YYZ', 'Painkiller']))
+    expect(sent(api)).toEqual(['Rush - YYZ (Neversoft)', 'Judas Priest - Painkiller (Neversoft)'])
+    expect(screen.getByRole('status').textContent).toContain('Left out: 1 you left unticked.')
+  })
+
+  it('has nothing to add once everything is unticked', async () => {
+    setlists.set([list('a', 'Friday night')])
+    const api = bridge()
+    render(Setlists)
+    await review('Rush - YYZ')
+    await fireEvent.click(tick(pasteRows()[0]))
+    const add = screen.getByRole('button', { name: 'Add 0 charts' }) as HTMLButtonElement
+    expect(add.disabled).toBe(true)
+    await fireEvent.click(add)
+    expect(api.setlistsSetEntry).not.toHaveBeenCalled()
+  })
+
+  // Never a silent guess: the pick is shown as a pick, with the others one press away.
+  it('shows every chart a line could be, says the pick was a tie, and adds the one chosen', async () => {
+    setlists.set([list('a', 'Friday night')])
+    const api = bridge()
+    render(Setlists)
+    await review('Foo Fighters - Everlong')
+    const [row] = pasteRows()
+    const chooser = screen.getByRole('combobox', { name: 'Chart for line 1' }) as HTMLSelectElement
+    expect([...chooser.options].map((o) => o.textContent)).toEqual([
+      'Everlong \u00b7 Foo Fighters \u00b7 Neversoft',
+      'Everlong \u00b7 Foo Fighters \u00b7 Harmonix'
+    ])
+    expect(chooser.selectedIndex).toBe(0)
+    expect(row.querySelector('.mark')?.textContent).toBe('2 charts match equally')
+
+    await fireEvent.change(chooser, { target: { value: '1' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Add 1 chart' }))
+    await waitFor(() => expect(rowTitles()).toEqual(['Everlong']))
+    // Mutation: adding the first candidate whatever was chosen fails this.
+    expect(sent(api)).toEqual(['Foo Fighters - Everlong (Harmonix)'])
+  })
+
+  it('draws no chooser for a line that could only be one chart', async () => {
+    setlists.set([list('a', 'Friday night')])
+    bridge()
+    render(Setlists)
+    await review('Rush - YYZ')
+    expect(screen.queryByRole('combobox')).toBeNull()
+  })
+
+  it('offers the song by somebody else unticked, and adds it only if ticked', async () => {
+    setlists.set([list('a', 'Friday night')])
+    const api = bridge()
+    render(Setlists)
+    await review('Nine Inch Nails - Hurt\nRush - YYZ')
+    const [cover] = pasteRows()
+    expect(cover.querySelector('.title')?.textContent).toBe('Hurt')
+    expect(cover.querySelector('.artist')?.textContent).toBe('Johnny Cash \u00b7 Neversoft')
+    expect(cover.querySelector('.mark.warn')?.textContent).toBe('By a different artist')
+    expect(tick(cover).checked).toBe(false)
+    expect(tick(cover).disabled).toBe(false)
+    expect(statuses()).toEqual(['off', 'add'])
+
+    await fireEvent.click(tick(cover))
+    await fireEvent.click(screen.getByRole('button', { name: 'Add 2 charts' }))
+    await waitFor(() => expect(rowTitles()).toEqual(['Hurt', 'YYZ']))
+    expect(sent(api)[0]).toBe('Johnny Cash - Hurt (Neversoft)')
+  })
+
+  // Mutation: opening every matched row ticked, or sending a held row, fails this.
+  it('marks a chart the setlist already holds, unticked, and does not send it', async () => {
+    setlists.set([
+      {
+        ...list('a', 'Friday night'),
+        entries: [entry('YYZ', { artist: 'Rush', charter: 'Neversoft' })]
+      }
+    ])
+    const api = bridge()
+    render(Setlists)
+    await review('Santana - Smooth\nrush - yyz\nJudas Priest - Painkiller')
+    expect(statuses()).toEqual(['add', 'held', 'add'])
+    const held = pasteRows()[1]
+    expect(held.querySelector('.mark')?.textContent).toBe('Already in this setlist')
+    expect(tick(held).checked).toBe(false)
+    expect(tick(held).disabled).toBe(true)
+    expect(screen.getByText('2 to add \u00b7 1 already in this setlist')).toBeTruthy()
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add 2 charts' }))
+    await waitFor(() => expect(rowTitles()).toEqual(['YYZ', 'Smooth', 'Painkiller']))
+    expect(sent(api)).toEqual([
+      'Santana - Smooth (Neversoft)',
+      'Judas Priest - Painkiller (Neversoft)'
+    ])
+    expect(screen.getByRole('status').textContent).toBe(
+      'Added 2 charts to Friday night. Left out: 1 already in the setlist.'
+    )
+  })
+
+  it("leaves another charter's chart of a held song for the user to tick", async () => {
+    setlists.set([
+      {
+        ...list('a', 'Friday night'),
+        entries: [entry('Everlong', { artist: 'Foo Fighters', charter: 'Neversoft' })]
+      }
+    ])
+    bridge()
+    render(Setlists)
+    await review('Foo Fighters - Everlong')
+    const [row] = pasteRows()
+    expect(statuses()).toEqual(['held'])
+    await fireEvent.change(screen.getByRole('combobox', { name: 'Chart for line 1' }), {
+      target: { value: '1' }
+    })
+    expect(statuses()).toEqual(['off'])
+    expect(tick(row).disabled).toBe(false)
+    expect(tick(row).checked).toBe(false)
+  })
+
+  it('adds a song listed twice once, and says which line has it', async () => {
+    setlists.set([list('a', 'Friday night')])
+    const api = bridge()
+    render(Setlists)
+    await review('Rush - YYZ\nSantana - Smooth\n\nYYZ by Rush')
+    expect(statuses()).toEqual(['add', 'add', 'repeat'])
+    expect(pasteRows()[2].querySelector('.mark')?.textContent).toBe('Same chart as line 1')
+    await fireEvent.click(screen.getByRole('button', { name: 'Add 2 charts' }))
+    await waitFor(() => expect(rowTitles()).toEqual(['YYZ', 'Smooth']))
+    expect(sent(api)).toHaveLength(2)
+    expect(screen.getByRole('status').textContent).toContain('Left out: 1 listed twice.')
+  })
+
+  it('looks a line up again once it is retyped, in its own place', async () => {
+    setlists.set([list('a', 'Friday night')])
+    const api = bridge()
+    render(Setlists)
+    await review('Rush - YYZ\nSanatna - Smoth\nJudas Priest - Painkiller')
+    expect(statuses()).toEqual(['add', 'none', 'add'])
+    await fireEvent.click(screen.getByRole('button', { name: 'Change line 2' }))
+    const typed = screen.getByRole('textbox', { name: 'Line 2' }) as HTMLInputElement
+    await waitFor(() => expect(document.activeElement).toBe(typed))
+    expect(typed.value).toBe('Sanatna - Smoth')
+    await fireEvent.input(typed, { target: { value: 'Santana - Smooth' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Look up' }))
+    await waitFor(() => expect(statuses()).toEqual(['add', 'add', 'add']))
+    expect(pasteRows()[1].querySelector('.title')?.textContent).toBe('Smooth')
+    expect(pasteRows()[1].querySelector('.p-num')?.textContent).toBe('2')
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Change line 2' }))
+    )
+    await fireEvent.click(screen.getByRole('button', { name: 'Add 3 charts' }))
+    await waitFor(() => expect(rowTitles()).toEqual(['YYZ', 'Smooth', 'Painkiller']))
+    expect(sent(api)[1]).toBe('Santana - Smooth (Neversoft)')
+  })
+
+  it('leaves a line as it was when the retyping is cancelled', async () => {
+    setlists.set([list('a', 'Friday night')])
+    bridge()
+    render(Setlists)
+    await review('Rush - YYZ')
+    await fireEvent.click(screen.getByRole('button', { name: 'Change line 1' }))
+    const typed = screen.getByRole('textbox', { name: 'Line 1' })
+    await fireEvent.input(typed, { target: { value: 'Something else' } })
+    await fireEvent.keyDown(typed, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Line 1' })).toBeNull())
+    expect(pasteRows()[0].querySelector('.title')?.textContent).toBe('YYZ')
+    expect(statuses()).toEqual(['add'])
+  })
+
+  // A review of the lines answered before the failure would call the rest not in the library.
+  it('goes back to the text with what went wrong when the library cannot be searched', async () => {
+    setlists.set([list('a', 'Friday night')])
+    const catalogQuery = vi
+      .fn()
+      .mockResolvedValueOnce([chart('YYZ', 'Rush')])
+      .mockRejectedValue(new Error('The catalog is closed'))
+    const api = bridge({ catalogQuery })
+    render(Setlists)
+    await fireEvent.click(await screen.findByRole('button', { name: 'Paste a list' }))
+    await fireEvent.input(box(), { target: { value: 'Rush - YYZ\nSantana - Smooth' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Look up in library' }))
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Encore could not search your library: The catalog is closed'
+    )
+    expect(pasteRows()).toHaveLength(0)
+    expect(box().value).toBe('Rush - YYZ\nSantana - Smooth')
+    expect(api.setlistsSetEntry).not.toHaveBeenCalled()
+  })
+
+  it('treats an answer that is not a list of charts as nothing found', async () => {
+    setlists.set([list('a', 'Friday night')])
+    const api = bridge({ catalogQuery: vi.fn().mockResolvedValue({ rows: 'nope' }) })
+    render(Setlists)
+    await review('Rush - YYZ')
+    expect(statuses()).toEqual(['none'])
+    expect(api.setlistsSetEntry).not.toHaveBeenCalled()
+  })
+
+  it('says how many went in when main refuses part of the way, and keeps the text', async () => {
+    setlists.set([list('a', 'Friday night')])
+    const write = writing()
+    const setlistsSetEntry = vi.fn((ask: Ask) =>
+      ask.name === 'Painkiller' ? Promise.reject(new Error('The catalog is closed')) : write(ask)
+    )
+    bridge({ setlistsSetEntry })
+    render(Setlists)
+    const text = 'Rush - YYZ\nSantana - Smooth\nJudas Priest - Painkiller\nBillie Eilish - Hostage'
+    await review(text)
+    await fireEvent.click(screen.getByRole('button', { name: 'Add 4 charts' }))
+    await waitFor(() => expect(rowTitles()).toEqual(['YYZ', 'Smooth']))
+    expect(screen.getByRole('status').textContent).toBe(
+      'Added 2 charts to Friday night. 2 charts did not go in.'
+    )
+    expect(screen.getByRole('alert').textContent).toBe('The catalog is closed')
+    expect(setlistsSetEntry).toHaveBeenCalledTimes(3)
+    await fireEvent.click(screen.getByRole('button', { name: 'Paste a list' }))
+    expect(box().value).toBe(text)
+  })
+
+  it('stops between writes when told to, and keeps what went in', async () => {
+    setlists.set([list('a', 'Friday night')])
+    const write = writing()
+    const waiting: (() => void)[] = []
+    const setlistsSetEntry = vi.fn(
+      (ask: Ask) => new Promise((resolve) => waiting.push(() => resolve(write(ask))))
+    )
+    bridge({ setlistsSetEntry })
+    render(Setlists)
+    await review('Rush - YYZ\nSantana - Smooth\nJudas Priest - Painkiller')
+    await fireEvent.click(screen.getByRole('button', { name: 'Add 3 charts' }))
+    expect((await screen.findByRole('status')).textContent).toContain(
+      'Adding 3 charts to Friday night'
+    )
+    // Not while a paste is being written.
+    expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(
+      true
+    )
+    await fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    waiting[0]()
+    await waitFor(() => expect(rowTitles()).toEqual(['YYZ']))
+    expect(setlistsSetEntry).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('status').textContent).toBe(
+      'Added 1 chart to Friday night. 2 charts did not go in.'
+    )
+  })
+
+  it('goes back to the text from the review, and looks it up afresh', async () => {
+    setlists.set([list('a', 'Friday night')])
+    bridge()
+    render(Setlists)
+    await review('Rush - YYZ')
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit the list' }))
+    await waitFor(() => expect(document.activeElement).toBe(box()))
+    expect(box().value).toBe('Rush - YYZ')
+    await fireEvent.input(box(), { target: { value: 'Rush - YYZ\nSmooth' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Look up in library' }))
+    await waitFor(() => expect(pasteRows()).toHaveLength(2))
+  })
+
+  it('closes when another setlist is opened, and keeps the text for either', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong']), list('b', 'Encores', ['Painkiller'])])
+    const api = bridge()
+    render(Setlists)
+    await review('Rush - YYZ')
+    await fireEvent.click(screen.getByRole('button', { name: /Encores/ }))
+    await waitFor(() => expect(rowTitles()).toEqual(['Painkiller']))
+    expect(pasteRows()).toHaveLength(0)
+    await fireEvent.click(screen.getByRole('button', { name: /Friday night/ }))
+    // Not still open on the way back, and nothing was written on the way.
+    await waitFor(() => expect(rowTitles()).toEqual(['Everlong']))
+    expect(api.setlistsSetEntry).not.toHaveBeenCalled()
+    await fireEvent.click(screen.getByRole('button', { name: 'Paste a list' }))
+    expect(box().value).toBe('Rush - YYZ')
+  })
+
+  it('lets the result be dismissed', async () => {
+    setlists.set([list('a', 'Friday night')])
+    bridge()
+    render(Setlists)
+    await review('Rush - YYZ')
+    await fireEvent.click(screen.getByRole('button', { name: 'Add 1 chart' }))
+    await waitFor(() => expect(rowTitles()).toEqual(['YYZ']))
+    await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  /**
+   * App tears this view down on every navigation, and Find on Chorus is a navigation. These
+   * unmount and render again, which is what going to Explore and coming back is.
+   */
+  describe('across the view being torn down', () => {
+    it('comes back to the review as it was left: ticks, choices and all', async () => {
+      setlists.set([list('a', 'Friday night'), list('b', 'Encores', ['Painkiller'])])
+      const api = bridge()
+      const first = render(Setlists)
+      await review('Foo Fighters - Everlong\nRush - YYZ\nSantana - Smooth')
+      await fireEvent.change(screen.getByRole('combobox', { name: 'Chart for line 1' }), {
+        target: { value: '1' }
+      })
+      await fireEvent.click(tick(pasteRows()[1]))
+      first.unmount()
+
+      render(Setlists)
+      await screen.findByRole('heading', { name: 'Check what each line matched' })
+      expect(statuses()).toEqual(['add', 'off', 'add'])
+      expect(
+        (screen.getByRole('combobox', { name: 'Chart for line 1' }) as HTMLSelectElement)
+          .selectedIndex
+      ).toBe(1)
+      expect(tick(pasteRows()[1]).checked).toBe(false)
+      await fireEvent.click(screen.getByRole('button', { name: 'Add 2 charts' }))
+      await waitFor(() => expect(rowTitles()).toEqual(['Everlong', 'Smooth']))
+      expect(sent(api)).toEqual([
+        'Foo Fighters - Everlong (Harmonix)',
+        'Santana - Smooth (Neversoft)'
+      ])
+    })
+
+    // The reason to come back from Explore is that the chart is now downloaded.
+    it('looks the lines it had nothing for up again on the way back', async () => {
+      setlists.set([list('a', 'Friday night')])
+      const held = [...LIBRARY]
+      bridge({ catalogQuery: searching(held) })
+      const onFindChart = vi.fn()
+      const first = render(Setlists, { onFindChart })
+      await review('Rush - YYZ\nFoo Fighters - The Pretender')
+      expect(statuses()).toEqual(['add', 'none'])
+      await fireEvent.click(tick(pasteRows()[0]))
+      await fireEvent.click(screen.getByRole('button', { name: /The Pretender on Chorus$/ }))
+      first.unmount()
+
+      held.push(chart('The Pretender', 'Foo Fighters'))
+      render(Setlists, { onFindChart })
+      await waitFor(() => expect(statuses()).toEqual(['off', 'add']))
+      expect(pasteRows()[1].querySelector('.title')?.textContent).toBe('The Pretender')
+      // The row that was left alone is as it was left.
+      expect(tick(pasteRows()[0]).checked).toBe(false)
+    })
+
+    it('keeps the rows as they were when the library cannot be asked again', async () => {
+      setlists.set([list('a', 'Friday night')])
+      const catalogQuery = searching(LIBRARY)
+      bridge({ catalogQuery })
+      const first = render(Setlists)
+      await review('Rush - YYZ\nFoo Fighters - The Pretender')
+      first.unmount()
+      catalogQuery.mockRejectedValue(new Error('The catalog is closed'))
+      render(Setlists)
+      await screen.findByRole('heading', { name: 'Check what each line matched' })
+      await waitFor(() => expect(catalogQuery.mock.calls.length).toBeGreaterThan(3))
+      expect(statuses()).toEqual(['add', 'none'])
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    it('comes back to the text when it was left before the lookup', async () => {
+      setlists.set([list('a', 'Friday night', ['Everlong']), list('b', 'Encores', ['Painkiller'])])
+      bridge()
+      const first = render(Setlists)
+      await fireEvent.click(await screen.findByRole('button', { name: /Encores/ }))
+      await fireEvent.click(await screen.findByRole('button', { name: 'Paste a list' }))
+      await fireEvent.input(box(), { target: { value: 'Rush - YYZ' } })
+      first.unmount()
+
+      render(Setlists)
+      // On the setlist it was opened on, not on the first one.
+      expect(await screen.findByRole('heading', { name: 'Encores' })).toBeTruthy()
+      expect(box().value).toBe('Rush - YYZ')
+    })
+
+    it('keeps the text and stays closed when it was closed', async () => {
+      setlists.set([list('a', 'Friday night', ['Everlong'])])
+      bridge()
+      const first = render(Setlists)
+      await fireEvent.click(await screen.findByRole('button', { name: 'Paste a list' }))
+      await fireEvent.input(box(), { target: { value: 'Rush - YYZ' } })
+      await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      first.unmount()
+
+      render(Setlists)
+      await waitFor(() => expect(rowTitles()).toEqual(['Everlong']))
+      expect(screen.queryByRole('textbox')).toBeNull()
+      await fireEvent.click(screen.getByRole('button', { name: 'Paste a list' }))
+      expect(box().value).toBe('Rush - YYZ')
+    })
+
+    it('does not restore a paste onto another setlist when its own has gone', async () => {
+      setlists.set([list('a', 'Friday night'), list('b', 'Encores', ['Painkiller'])])
+      bridge()
+      const first = render(Setlists)
+      await review('Rush - YYZ')
+      first.unmount()
+      setlists.set([list('b', 'Encores', ['Painkiller'])])
+
+      const second = render(Setlists)
+      await waitFor(() => expect(rowTitles()).toEqual(['Painkiller']))
+      expect(pasteRows()).toHaveLength(0)
+      expect(screen.queryByRole('heading', { name: 'Check what each line matched' })).toBeNull()
+      // Nor is it carried on underneath, to come back if a setlist is later given that id.
+      second.unmount()
+      expect(get(pasteDraft).openOn).toBeNull()
+      expect(get(pasteDraft).rows).toEqual([])
+    })
+
+    // Half a list added without a word is worse than a result nobody was there to read.
+    // Mutation: stopping the run when the view is torn down fails this.
+    it('finishes an add that was under way, in order', async () => {
+      setlists.set([list('a', 'Friday night')])
+      const write = writing()
+      const waiting: (() => void)[] = []
+      const setlistsSetEntry = vi.fn(
+        (ask: Ask) => new Promise((resolve) => waiting.push(() => resolve(write(ask))))
+      )
+      bridge({ setlistsSetEntry })
+      const first = render(Setlists)
+      await review('Rush - YYZ\nSantana - Smooth\nJudas Priest - Painkiller')
+      await fireEvent.click(screen.getByRole('button', { name: 'Add 3 charts' }))
+      await waitFor(() => expect(waiting).toHaveLength(1))
+      first.unmount()
+      for (let i = 0; i < 3; i++) {
+        await waitFor(() => expect(waiting).toHaveLength(i + 1))
+        waiting[i]()
+      }
+      await waitFor(() =>
+        expect(get(setlists)[0].entries.map((e) => e.name)).toEqual(['YYZ', 'Smooth', 'Painkiller'])
+      )
+      // And it does not come back as a paste still to do.
+      expect(get(pasteDraft)).toEqual(noPaste())
+    })
+
+    it('abandons a lookup that was under way and writes nothing', async () => {
+      setlists.set([list('a', 'Friday night')])
+      const waiting: (() => void)[] = []
+      const catalogQuery = vi.fn(
+        () => new Promise((resolve) => waiting.push(() => resolve([chart('YYZ', 'Rush')])))
+      )
+      const api = bridge({ catalogQuery })
+      const first = render(Setlists)
+      await fireEvent.click(await screen.findByRole('button', { name: 'Paste a list' }))
+      await fireEvent.input(box(), { target: { value: 'Rush - YYZ\nSantana - Smooth' } })
+      await fireEvent.click(screen.getByRole('button', { name: 'Look up in library' }))
+      await waitFor(() => expect(waiting).toHaveLength(1))
+      first.unmount()
+      waiting[0]()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(catalogQuery).toHaveBeenCalledTimes(1)
+      expect(api.setlistsSetEntry).not.toHaveBeenCalled()
+      // The text is there to look up again.
+      expect(get(pasteDraft).text).toBe('Rush - YYZ\nSantana - Smooth')
+      expect(get(pasteDraft).rows).toEqual([])
+    })
+  })
+
+  it('reviews five hundred lines and adds the ticked ones in order', async () => {
+    const charts = Array.from({ length: 500 }, (_, i) => chart(`Song${i}x`, `Artist${i}x`))
+    // Every tenth line is a song the library does not hold.
+    const text = charts
+      .map((c, i) => `${i + 1}. ${c.artist} - ${i % 10 === 7 ? 'Missing' : c.name}  3:2${i % 10}`)
+      .join('\n')
+    setlists.set([list('a', 'Friday night')])
+    const api = bridge({ catalogQuery: searching(charts) })
+    render(Setlists)
+    await fireEvent.click(await screen.findByRole('button', { name: 'Paste a list' }))
+    await fireEvent.input(box(), { target: { value: text } })
+    expect(screen.getByText('500 lines')).toBeTruthy()
+    await fireEvent.click(screen.getByRole('button', { name: 'Look up in library' }))
+    await screen.findByRole(
+      'heading',
+      { name: 'Check what each line matched' },
+      { timeout: 20_000 }
+    )
+    expect(pasteRows()).toHaveLength(500)
+    expect(screen.getByText('450 to add \u00b7 50 not in your library')).toBeTruthy()
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add 450 charts' }))
+    await waitFor(() => expect(get(setlists)[0].entries).toHaveLength(450), { timeout: 20_000 })
+    const wanted = charts.filter((_, i) => i % 10 !== 7).map((c) => c.name)
+    expect(api.setlistsSetEntry.mock.calls.map(([ask]) => ask.name)).toEqual(wanted)
+    expect(get(setlists)[0].entries.map((e) => e.name)).toEqual(wanted)
+    expect(screen.getByRole('status').textContent).toBe(
+      'Added 450 charts to Friday night. Left out: 50 lines matched nothing in your library and stay in Paste a list.'
+    )
+  }, 60_000)
 })
