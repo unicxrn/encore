@@ -15,11 +15,8 @@ import { healthSummary, initHealth } from './health'
  * what stops. No view has to remember to start it, and a test that never subscribes never
  * reaches for the bridge.
  *
- * Still a `writable`, and the Health view still sets it from its own rows when it loads a
- * report. The two writers count the same thing by the same rule (distinct charts with at least
- * one `blocking` finding, graded for this platform), so they agree; the view's write is simply
- * no longer the only way the number arrives. See the store's own tests for what happens when
- * both write.
+ * Still a `writable`, which is what lets it start itself, though the summary is now its only
+ * writer in the app: the Health view draws the same summary and sets nothing here.
  *
  * Null means "no check has ever finished", and it is drawn as nothing at all rather than as a
  * zero. A check that was stopped partway has read some charts, and the count of broken ones

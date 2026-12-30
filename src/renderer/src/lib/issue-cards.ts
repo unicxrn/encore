@@ -1,25 +1,16 @@
 import type { IssueSeverity } from '../../../shared/issue-labels'
 
 /**
- * The state of a library, read off an issue report, in the two or three counts a person can hold
- * in their head at once.
+ * Two rules about an issue report that more than one place has to agree on: how findings are
+ * counted by severity, and which findings Encore declines to repair and why.
  *
- * The report itself is 24,151 rows on the reference library's 219 charts. Nobody reads that, and
- * the old view asked them to start trying immediately: chips, a totals line, then rows. The cards
- * these counts feed are what goes above the rows instead, so the first thing on screen is how much
- * of the library is actually in trouble.
- *
- * **What is deliberately not here: a count of healthy charts.** The prototype had one and the
- * scanner cannot fill it. `issuesScan` resolves with findings, not with charts, so a report of 182
- * affected charts says nothing about how many clean ones it walked past. The two denominators
- * within reach, the catalog's row count and the duplicate report's `totalCharts`, are a different
- * reading taken at a different time by a different mechanism: a library with 50 charts added since
- * the last catalog scan would have them counted as findings and not counted in the total, and
- * "1,204 healthy of 1,190" is the kind of number that costs a view its credibility. Adding the
- * walked count to the scan's payload would make it sayable; until something does, it is not.
+ * The counting rule is main's now. The report is kept in the catalog and counted in SQL
+ * (catalog/health.ts), and the Health page draws those counts and no longer holds the rows to
+ * count for itself. `countBySeverity` stays as the rule stated in the fewest lines, with the
+ * tests that pin it: shared/health.ts names it as the reason its own counts overlap.
  */
 
-/** A graded row, in the fields the counts read. `ExplainedRow` in Tools.svelte satisfies it. */
+/** A graded row, in the fields the counts read. A `HealthRow` satisfies it. */
 export interface GradedRow {
   chartPath: string
   severity: IssueSeverity

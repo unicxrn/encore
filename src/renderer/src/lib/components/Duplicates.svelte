@@ -39,6 +39,14 @@
    */
 
   /**
+   * `embedded` is Health mounting this as the body of its Duplicates section. The section's own
+   * heading names it and counts it, so the page title and the one-line summary are left out and
+   * the padding is the section's. Everything else is the same report with the same rules, which
+   * is the point of mounting it and not writing a second one.
+   */
+  let { embedded = false }: { embedded?: boolean } = $props()
+
+  /**
    * Groups drawn per tier before the rest are folded behind a button.
    *
    * A library that has been collected for years can report alternate charts in the hundreds, and
@@ -256,9 +264,11 @@
   }
 </script>
 
-<div class="dupes">
+<div class="dupes" class:embedded>
   <div class="d-head">
-    <h1 class="d-title">Duplicate charts</h1>
+    {#if !embedded}
+      <h1 class="d-title">Duplicate charts</h1>
+    {/if}
     {#if report !== null && loadError === null && anything}
       <div class="d-acts">
         <button class="hairline" onclick={() => void exportCsv()}>Export CSV</button>
@@ -269,7 +279,7 @@
     <p class="d-sum mono">READING THE CATALOGUE…</p>
   {:else if loadError !== null}
     <p class="d-sum mono">ERROR: {loadError}</p>
-  {:else}
+  {:else if !embedded}
     <p class="d-sum">{summary}</p>
   {/if}
 
@@ -503,6 +513,14 @@
     flex-direction: column;
     gap: 7px;
     padding: 14px 16px 24px;
+  }
+  /* Inside Health's section the section pads, and the export button has no title to sit beside,
+     so it goes to the end of its line. */
+  .dupes.embedded {
+    padding: 0 10px 10px;
+  }
+  .embedded .d-head {
+    justify-content: flex-end;
   }
   /* The title and the export button on one line, the summary under them across the whole width.
      Measured while this was a card: with the summary sharing the line, the 430px left beside the
