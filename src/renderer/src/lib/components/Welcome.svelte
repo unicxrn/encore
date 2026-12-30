@@ -37,18 +37,50 @@
   // library" / "nothing found"), so neither may render on a guess.
   let detected = $state<Candidate[] | null>(null)
   let busy = $state(false)
+  // Which folder is being added, so that with several on offer only the button that was pressed
+  // says so. Every button is disabled meanwhile; the others keep their own words.
+  let adding = $state<string | null>(null)
   let error = $state<string | null>(null)
 
-  const candidate = $derived(detected?.[0] ?? null)
+  /**
+   * Everything the probe found, in the order main sent it: Clone Hero's own songs folder first
+   * when there is one, then the folders YARG's settings list.
+   *
+   * Filtered, because the list is read with `.path` and `.source` below and main's answer is not
+   * this view's to trust. An entry that is not a candidate is left out and the rest are offered.
+   */
+  const candidates = $derived(
+    (detected ?? []).filter(
+      (found): found is Candidate =>
+        typeof found === 'object' && found !== null && typeof found.path === 'string'
+    )
+  )
 
-  const countLabel = $derived.by(() => {
-    if (!candidate) return ''
+  /**
+   * How Encore came to know about a folder, in the words under its path.
+   *
+   * Said for every folder and not only YARG's. One is found by looking where Clone Hero puts
+   * its songs and the other by reading a list out of YARG's settings, and a path offered with
+   * no word about which reads as Encore having searched the disk, which it did not.
+   */
+  const SOURCE_LABELS: Record<Candidate['source'], string> = {
+    cloneHero: "Clone Hero's songs folder",
+    yarg: "From YARG's settings"
+  }
+  // A candidate from a main that does not say is Clone Hero's: that was the only kind there was.
+  const sourceLabel = (found: Candidate): string =>
+    SOURCE_LABELS[found.source] ?? SOURCE_LABELS.cloneHero
+
+  const countLabel = (found: Candidate): string => {
     // `chartCount` stopped at the cap, so it is a floor. Printing it as an exact total would be
     // a lie about a library that could be any size above it.
-    if (candidate.countCapped) return `${candidate.chartCount}+ charts`
-    if (candidate.chartCount === 0) return 'No charts in it yet'
-    return `${candidate.chartCount} ${candidate.chartCount === 1 ? 'chart' : 'charts'}`
-  })
+    if (found.countCapped) return `${found.chartCount}+ charts`
+    if (found.chartCount === 0) return 'No charts in it yet'
+    return `${found.chartCount} ${found.chartCount === 1 ? 'chart' : 'charts'}`
+  }
+
+  /** Whether any folder on offer has something to scan, which is when the cost is worth saying. */
+  const anyCharts = $derived(candidates.some((found) => found.chartCount > 0))
 
   onMount(() => {
     void (async () => {
@@ -66,6 +98,7 @@
   async function useFolder(path: string): Promise<void> {
     if (busy) return
     busy = true
+    adding = path
     error = null
     const next = { ...get(settings), libraryFolders: [{ path, isDefault: true }] }
     // Flush the disabled button and its "Scanning" label before anything can block. The IPC
@@ -114,22 +147,44 @@
            are looking at, so it names the region rather than being decoration.
            Both branches use the same id because only one of them ever renders. -->
       <section class="offer" aria-labelledby="welcome-offer">
-        {#if candidate}
+        {#if candidates.length > 0}
           <h2 id="welcome-offer">FOUND ON THIS COMPUTER</h2>
-          <p class="path selectable">{candidate.path}</p>
-          <p class="count">{countLabel}</p>
-          {#if candidate.chartCount > 0}
-            <p class="warn">
-              Adding it starts a one-time scan of every chart in the folder. {SCAN_WARNING}
-            </p>
+          <!-- One block per folder, each with its own button, because each is a different
+               answer to the question this screen asks. The first is drawn as the offer always
+               was; the others sit under a rule with a quieter button, so the screen still has
+               one obvious thing to press. With several, each button is named by its folder,
+               or a screen reader would list the same three words once per folder. -->
+          {#each candidates as found, i (i)}
+            <div class="found" class:also={i > 0}>
+              <p class="path selectable">{found.path}</p>
+              <!-- The dot is spaced by its margin and not by spaces beside it: the compiler
+                   trims the whitespace off the ends of an element's text. -->
+              <p class="count">
+                <span>{sourceLabel(found)}</span><span class="dot" aria-hidden="true">·</span><span
+                  >{countLabel(found)}</span
+                >
+              </p>
+              {#if i === 0 && anyCharts}
+                <p class="warn">
+                  {candidates.length === 1
+                    ? 'Adding it starts a one-time scan of every chart in the folder.'
+                    : 'Adding a folder starts a one-time scan of every chart in it.'}
+                  {SCAN_WARNING}
+                </p>
+              {/if}
+              <button
+                class={i === 0 ? 'btn-primary' : 'ghost'}
+                disabled={busy}
+                aria-label={candidates.length > 1 ? `Use ${found.path}` : undefined}
+                onclick={() => void useFolder(found.path)}
+              >
+                {busy && adding === found.path ? 'Scanning…' : 'Use this folder'}
+              </button>
+            </div>
+          {/each}
+          {#if candidates.length > 1}
+            <p class="more">The others can be added in Settings afterwards.</p>
           {/if}
-          <button
-            class="btn-primary"
-            disabled={busy}
-            onclick={() => void useFolder(candidate.path)}
-          >
-            {busy ? 'Scanning…' : 'Use this folder'}
-          </button>
         {:else}
           <!-- Named for the step the user takes next, not for what the probe failed to find.
                Nothing has gone wrong here: the folder is somewhere this machine does not keep
@@ -168,18 +223,24 @@
 </div>
 
 <style>
+  /* Scrolls, and centres with the card's own margin and not `align-items`. With one folder
+     found the card is shorter than any window and the two are the same picture. With four it is
+     taller than the smallest window, and a card centred by its container overflows equally off
+     both ends, where the top half cannot be scrolled to. An auto margin gives up the centring
+     instead of the top. */
   .welcome {
     height: 100%;
     display: flex;
-    align-items: center;
     justify-content: center;
     padding: 24px;
+    overflow-y: auto;
   }
   .card {
     width: min(460px, 100%);
     display: flex;
     flex-direction: column;
     gap: 14px;
+    margin: auto 0;
   }
   /* The name, set as the app's own micro-caps rather than as a heading: the heading is the thing
      the screen is asking for, and a wordmark competing with it at the same size would make the
@@ -234,6 +295,24 @@
     font-size: var(--fs-secondary);
     color: var(--text-3);
     margin-top: 3px;
+  }
+  /* One character each side, which in this face is exactly the space a typed one would be. */
+  .count .dot {
+    margin: 0 1ch;
+  }
+  /* A second or third folder: the same block under a rule, set off from the offer above it. */
+  .found.also {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--hairline);
+  }
+  .found.also .ghost {
+    margin-top: 10px;
+  }
+  .more {
+    font-size: var(--fs-caption);
+    color: var(--text-3);
+    margin-top: 12px;
   }
   .warn {
     font-size: var(--fs-secondary);

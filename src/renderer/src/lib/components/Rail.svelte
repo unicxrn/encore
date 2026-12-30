@@ -596,7 +596,7 @@
     window.addEventListener('resize', releaseIfHidden)
     // The teardown, and the reason nothing is left playing behind a panel that has gone. The
     // panel is drawn on demand, so App destroys it whenever it stops being wanted: the close
-    // control clears the selection, and Settings, Insights and Metadata never draw it. Each of
+    // control clears the selection, and four views (`PANELLESS_VIEWS`) never draw it. Each of
     // those is this function running. A hiding case added later is covered without knowing
     // this exists, because the only way App has to hide the panel is to stop rendering it.
     return () => {

@@ -273,24 +273,18 @@ describe('DiffPips as an instrument icon', () => {
 })
 
 /**
- * Every fixed track the ring form is dropped into, against the width it actually draws in.
- *
- * Library and Home, which are the two lists that draw it. Explore was the third and draws chips
- * now: a chip is as wide as what it says and sits in a track sized by its content, so there is
- * no fixed number there to check it against.
+ * How wide one group of the ring form draws, which is the number every track it sits in is
+ * counted in.
  *
  * `.part` declares `flex-shrink: 0`, which is the point of it: the width of this thing is the
  * information it carries, so it does not negotiate. That makes a track one pixel short a group
- * painted over whatever is beside it rather than a group squeezed, and jsdom cannot see either.
- * What is checkable without layout is the arithmetic the track widths were chosen by, read back
- * out of the sources: a group is as wide as its six pips and their gaps, the track has to hold
- * every group the view draws plus the gaps between them, and the numbers are all declared.
+ * painted over whatever is beside it and not a group squeezed, and jsdom cannot see either.
  *
- * It catches the realistic regression, which is a fourth instrument added to a row whose track
- * was sized for three. `scripts/measure-explore-row.mjs` and `scripts/measure-home.mjs` are what
- * report the other half, which is what the track costs the title beside it.
+ * No grid track is checked against it here any more. Home's list was the last row to give the
+ * rings a fixed `grid-template-columns` entry, and Home draws no difficulty now. Library draws
+ * three rings in a table cell, and Library.svelte.test.ts does that arithmetic against the cell.
  */
-describe('the row tracks are wide enough for the groups in them', () => {
+describe('one group of rings is as wide as its pips', () => {
   const source = (name: string): string => readFileSync(join(__dirname, name), 'utf8')
   const pips = source('DiffPips.svelte')
 
@@ -311,61 +305,8 @@ describe('the row tracks are wide enough for the groups in them', () => {
   /** What one group comes to: six 4px dots with 2px between them, which is 34px. */
   const group = SLOTS * pipWidth + (SLOTS - 1) * pipGap
 
-  /**
-   * Each row that draws the ring form in a grid track, with the track it was given.
-   *
-   * Home is the only one left. Explore's row draws the chip form now, and Library draws three
-   * rings in a table cell rather than a grid track, so its width is not a
-   * `grid-template-columns` entry this can read. Library.svelte.test.ts does the same
-   * arithmetic against the cell.
-   */
-  const ROWS = [{ file: 'Home.svelte', rule: '\\.diffs', parts: 3, track: 124 }]
-
   it('draws six 4px pips to a group, which is what the tracks are counted in', () => {
     expect(SLOTS).toBe(6)
     expect(group).toBe(34)
   })
-
-  /**
-   * One gap for both rows, because a chart has to read the same in whichever list it is
-   * met in. Wider than the 4px between a group's ring and its own pips and than the 2px between
-   * the pips: the gap inside a group has to read as smaller than the gap between groups, or the
-   * pips read as one run rather than as a mark per instrument.
-   */
-  it('separates the groups by the same gap in every row, and by more than the pips', () => {
-    const gaps = ROWS.map((row) => px(source(row.file), row.rule, 'gap'))
-    expect(new Set(gaps).size).toBe(1)
-    expect(gaps[0]).toBeGreaterThan(px(pips, '\\.iconic', 'gap'))
-    expect(gaps[0]).toBeGreaterThan(pipGap)
-  })
-
-  for (const row of ROWS) {
-    it(`gives ${row.file} room for its ${row.parts} groups`, () => {
-      const text = source(row.file)
-      const gap = px(text, row.rule, 'gap')
-      const drawn = row.parts * group + (row.parts - 1) * gap
-
-      // The count is read out of the source rather than written here twice, so a part added to
-      // the row without the track being widened is what fails this rather than a stale number.
-      const list = /const ROW_PARTS[^[]*\[([\s\S]*?)\n {2}\]/.exec(text)
-      if (!list) throw new Error(`no ROW_PARTS in ${row.file}`)
-      expect((list[1].match(/\bkey:/g) ?? []).length).toBe(row.parts)
-
-      expect(drawn).toBeLessThanOrEqual(row.track)
-      // Every fixed declaration of that track, and not only the first: each container query
-      // redeclares the row's grid, and one left at the old width is a column that clips at
-      // exactly one range of window sizes.
-      const declared = [...text.matchAll(/grid-template-columns:([^;]*);/g)]
-        .map((m) => m[1])
-        .filter((tracks) => /\bminmax\(0, 1fr\)/.test(tracks))
-        // `minmax(0, 130px)` is a text track that gives way, not a fixed one, and its number is
-        // in the same range as the difficulty track's. Dropped before the numbers are read.
-        .map((tracks) => tracks.replace(/minmax\([^)]*\)/g, ''))
-        .flatMap((tracks) => tracks.match(/\d+(?=px)/g) ?? [])
-        .map(Number)
-        .filter((n) => n >= drawn)
-      expect(declared.length).toBeGreaterThan(0)
-      expect([...new Set(declared)]).toEqual([row.track])
-    })
-  }
 })

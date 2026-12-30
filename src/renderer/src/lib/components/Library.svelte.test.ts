@@ -16,6 +16,16 @@ import type {
 } from '../../../../shared/play'
 import type { ChartVerdict } from '../../../../shared/updates'
 import type { ChartIssueRow } from '../../../../main/catalog/issues'
+import type {
+  HealthEvent,
+  HealthMark,
+  HealthRow,
+  HealthRowsPage,
+  HealthRowsRequest,
+  HealthSummary
+} from '../../../../shared/health'
+import { explainIssue } from '../../../../shared/issue-labels'
+import { resetHealth } from '../stores/health'
 import { scanProgress } from '../stores/scan'
 import { EMPTY_LIBRARY_FILTER, libraryFilter } from '../stores/library-filter'
 import { setlists } from '../stores/setlists'
@@ -47,6 +57,103 @@ function chart(overrides: Partial<ChartRecord> & { path: string }): ChartRecord 
     songLength: 273_000,
     ...overrides
   })
+}
+
+/**
+ * Main's stored issue report, as far as this view can tell, built from the findings a test
+ * names. `null` is a library no check has finished on.
+ *
+ * It counts, marks and pages the way the catalog does: the summary's `brokenCharts` is the
+ * distinct charts with a blocking finding, a mark exists for every chart that was checked (a
+ * clean one included, with `worst` null) and for no chart otherwise, and the rows come a page
+ * at a time. `report.issues` can be replaced and `report.changed()` called to play a repair or
+ * a finished check.
+ */
+interface StoredReport {
+  issues: ChartIssueRow[] | null
+  /** What main sends when the stored report has moved. */
+  changed: () => void
+  marksAsked: string[][]
+  rowsAsked: Partial<HealthRowsRequest>[]
+  bridge: Record<string, unknown>
+}
+
+function storedReport(issues: ChartIssueRow[] | null, platform = 'linux'): StoredReport {
+  let listener: ((event: unknown) => void) | null = null
+  const grade = (row: ChartIssueRow): HealthRow => {
+    const { severity, group } = explainIssue(row.code, row.description, platform)
+    return { ...row, severity, group, fixable: null, chart: null } as HealthRow
+  }
+  const graded = (): HealthRow[] => (report.issues ?? []).map(grade)
+  const count = (rows: HealthRow[]): { charts: number; findings: number } => ({
+    charts: new Set(rows.map((row) => row.chartPath)).size,
+    findings: rows.length
+  })
+  const of = (severity: string): HealthRow[] => graded().filter((row) => row.severity === severity)
+  const report: StoredReport = {
+    issues,
+    changed: () => {
+      const event: HealthEvent = { check: null, changed: true }
+      listener?.(event)
+    },
+    marksAsked: [],
+    rowsAsked: [],
+    bridge: {
+      healthSummary: (): Promise<HealthSummary> =>
+        Promise.resolve({
+          checkedAt: report.issues === null ? null : 1,
+          checkedKind: report.issues === null ? null : 'full',
+          chartsChecked: report.issues === null ? 0 : 1000,
+          chartsWithFindings: count(graded()).charts,
+          brokenCharts: count(of('blocking')).charts,
+          attentionCharts: count(of('blocking')).charts,
+          bySeverity: {
+            blocking: count(of('blocking')),
+            portability: count(of('portability')),
+            quality: count(of('quality'))
+          },
+          fixable: { charts: 0, findings: 0 },
+          running: null
+        }),
+      healthMarks: (paths: string[]): Promise<HealthMark[]> => {
+        report.marksAsked.push(paths)
+        if (report.issues === null) return Promise.resolve([])
+        return Promise.resolve(
+          paths.map((path) => {
+            const rows = graded().filter((row) => row.chartPath === path)
+            const n = (severity: string): number =>
+              rows.filter((row) => row.severity === severity).length
+            return {
+              path,
+              blocking: n('blocking'),
+              quality: n('quality'),
+              portability: n('portability'),
+              fixable: 0,
+              worst: n('blocking') > 0 ? 'blocking' : n('quality') > 0 ? 'quality' : null,
+              top: rows.map((row) => ({ code: row.code, severity: row.severity, findings: 1 }))
+            }
+          })
+        )
+      },
+      healthRows: (request: Partial<HealthRowsRequest>): Promise<HealthRowsPage> => {
+        report.rowsAsked.push(request)
+        const rows = graded().filter(
+          (row) => request.severity === undefined || row.severity === request.severity
+        )
+        const offset = request.offset ?? 0
+        return Promise.resolve({
+          rows: rows.slice(offset, offset + (request.limit ?? 100)),
+          total: rows.length,
+          charts: count(rows).charts
+        })
+      },
+      onHealth: (heard: (event: unknown) => void) => {
+        listener = heard
+        return () => (listener = null)
+      }
+    }
+  }
+  return report
 }
 
 /**
@@ -90,6 +197,11 @@ const alternate = (path: string): ChartVerdict => ({
 const current = (path: string): ChartVerdict => ({ kind: 'current', local: identity(path) })
 
 afterEach(() => {
+  // Unmount before the health store is reset. The library's own cleanup runs after this hook,
+  // and a view that lets go of its listener after the count has been zeroed leaves it at minus
+  // one, so the next test's view would never be the first listener and never read a summary.
+  cleanup()
+  resetHealth()
   vi.unstubAllGlobals()
   // `settings` is a module-level writable shared by every test in this file; the setup file
   // knows nothing about it.
@@ -653,35 +765,41 @@ describe('Library: the table', () => {
 })
 
 /**
- * The health mark, which is Explore's dot drawn from Encore's own issue scan.
+ * The health mark, which is Explore's dot drawn from Encore's own check of the library.
  *
  * What is pinned here is the claim, not the drawing: whether a mark appears at all, and whether
  * it says breakage or a charting note. jsdom applies no CSS, so the ring and the disc are the
  * same element to this test and only the class tells them apart.
  */
 describe('Library: the health mark', () => {
-  function renderScanned(rows: ChartRecord[], issues: ChartIssueRow[] | null): void {
+  function renderScanned(
+    rows: ChartRecord[],
+    issues: ChartIssueRow[] | null,
+    extra: Record<string, unknown> = {}
+  ): StoredReport {
+    const report = storedReport(issues)
     vi.stubGlobal('encore', {
       platform: 'linux',
       catalogQuery: (): Promise<ChartRecord[]> => Promise.resolve(rows),
       catalogCount: (): Promise<number> => Promise.resolve(rows.length),
       updatesLast: (): Promise<ChartVerdict[]> => Promise.resolve([]),
-      issuesLast: (): Promise<ChartIssueRow[] | null> => Promise.resolve(issues)
+      ...report.bridge,
+      ...extra
     })
     render(Library, { onOpenChart: () => {}, onSelectChart: () => {} })
+    return report
   }
 
   const dot = (row: HTMLElement): Element | null => row.querySelector('.health .dot')
+  const noChart = (chartPath: string): ChartIssueRow => ({
+    chartPath,
+    kind: 'folder',
+    code: 'noChart',
+    description: 'no chart file'
+  })
 
-  it('marks a chart the scan found breakage in, and leaves a clean one bare', async () => {
-    renderScanned(LIBRARY, [
-      {
-        chartPath: '/library/Rush - YYZ',
-        kind: 'folder',
-        code: 'noChart',
-        description: 'no chart file'
-      }
-    ])
+  it('marks a chart the check found breakage in, and leaves a clean one bare', async () => {
+    renderScanned(LIBRARY, [noChart('/library/Rush - YYZ')])
 
     await waitFor(async () => expect(dot(await rowTitled('YYZ'))).not.toBeNull())
     expect(dot(await rowTitled('YYZ'))?.classList.contains('broken')).toBe(true)
@@ -704,64 +822,71 @@ describe('Library: the health mark', () => {
     expect(dot(await rowTitled('YYZ'))?.classList.contains('broken')).toBe(false)
   })
 
-  // The hover has to name who looked. These rows came off this disk from a scan the user ran,
-  // and Explore's wording would tell them a remote service had read their files.
-  it('says Encore found it, never Chorus', async () => {
-    renderScanned(LIBRARY, [
-      {
-        chartPath: '/library/Rush - YYZ',
-        kind: 'folder',
-        code: 'noChart',
-        description: 'no chart file'
-      }
-    ])
+  // The hover has to name who looked. These findings came off this disk, and Explore's wording
+  // would tell the user a remote service had read their files.
+  it('says Encore found it, never Chorus, and names what it found', async () => {
+    renderScanned(LIBRARY, [noChart('/library/Rush - YYZ')])
 
     await waitFor(async () => expect(dot(await rowTitled('YYZ'))).not.toBeNull())
     const title = dot(await rowTitled('YYZ'))?.getAttribute('title') ?? ''
-    expect(title).toContain("Encore's last issue scan found")
+    expect(title).toContain("Encore's last check found 1 problem in this chart.")
+    expect(title).toContain(explainIssue('noChart', undefined, 'linux').label)
     expect(title).not.toContain('Chorus')
   })
 
-  // A library nobody has run the issue scan over. Every row is bare, which is the same thing a
-  // clean library looks like, and the Issues view is where the difference is stated.
-  it('draws nothing at all when no scan has ever run', async () => {
+  // A library no check has finished on. Every row is bare, which is the same thing a clean
+  // library looks like, and Health is where the difference is stated.
+  it('draws nothing at all when no check has ever finished', async () => {
     renderScanned(LIBRARY, null)
 
     expect(await rowTitled('YYZ')).toBeTruthy()
     expect(document.querySelector('.health .dot')).toBeNull()
   })
 
-  // Best effort, like the facets and the play counts. A bridge with no issue channel at all is
-  // the realistic case: this view must not be the thing that breaks on it.
-  it('keeps the list when the report cannot be read', async () => {
-    vi.stubGlobal('encore', {
-      platform: 'linux',
-      catalogQuery: (): Promise<ChartRecord[]> => Promise.resolve(LIBRARY),
-      catalogCount: (): Promise<number> => Promise.resolve(LIBRARY.length),
-      updatesLast: (): Promise<ChartVerdict[]> => Promise.resolve([]),
-      issuesLast: (): Promise<ChartIssueRow[]> => Promise.reject(new Error('no channel'))
+  // Best effort, like the facets and the play counts. A bridge with no health channel at all
+  // is the realistic case: this view must not be the thing that breaks on it.
+  it('keeps the list when the marks cannot be read', async () => {
+    renderScanned(LIBRARY, [noChart('/library/Rush - YYZ')], {
+      healthMarks: (): Promise<never> => Promise.reject(new Error('no channel'))
     })
-    render(Library, { onOpenChart: () => {}, onSelectChart: () => {} })
 
     expect(await screen.findByText('YYZ')).toBeTruthy()
     expect(screen.getByText('Limelight')).toBeTruthy()
+    expect(document.querySelector('.health .dot')).toBeNull()
   })
 
-  // It costs one call for the whole visit, not one per row and not one per page: the report is
-  // keyed by path and main hands back the whole of it.
-  it('asks main once, however many rows are on screen', async () => {
-    const issuesLast = vi.fn(() => Promise.resolve([]))
-    vi.stubGlobal('encore', {
-      platform: 'linux',
-      catalogQuery: (): Promise<ChartRecord[]> => Promise.resolve(LIBRARY),
-      catalogCount: (): Promise<number> => Promise.resolve(LIBRARY.length),
-      updatesLast: (): Promise<ChartVerdict[]> => Promise.resolve([]),
-      issuesLast
+  it('keeps the list, and draws no mark, on an answer that is not a list of marks', async () => {
+    renderScanned(LIBRARY, [noChart('/library/Rush - YYZ')], {
+      healthMarks: (): Promise<unknown> => Promise.resolve([{ path: 7, worst: 'awful' }])
     })
-    render(Library, { onOpenChart: () => {}, onSelectChart: () => {} })
 
     expect(await screen.findByText('YYZ')).toBeTruthy()
-    await waitFor(() => expect(issuesLast).toHaveBeenCalledTimes(1))
+    expect(document.querySelector('.health .dot')).toBeNull()
+  })
+
+  // One request for the page on screen, naming its rows, and never the whole report: that was
+  // one call of up to 24,151 rows on every visit to this view.
+  it('asks main about the rows on screen, once, and never for the whole report', async () => {
+    const issuesLast = vi.fn(() => Promise.resolve([]))
+    const report = renderScanned(LIBRARY, [noChart('/library/Rush - YYZ')], { issuesLast })
+
+    await waitFor(async () => expect(dot(await rowTitled('YYZ'))).not.toBeNull())
+    expect(report.marksAsked).toEqual([LIBRARY.map((row) => row.path)])
+    expect(report.rowsAsked).toEqual([])
+    expect(issuesLast).not.toHaveBeenCalled()
+  })
+
+  // A repair made on Health, or a check that finished while this view was open.
+  it('asks again when main says the report changed, and redraws the marks', async () => {
+    const report = renderScanned(LIBRARY, [noChart('/library/Rush - YYZ')])
+    await waitFor(async () => expect(dot(await rowTitled('YYZ'))).not.toBeNull())
+
+    report.issues = [noChart('/library/Rush - Limelight')]
+    report.changed()
+
+    await waitFor(async () => expect(dot(await rowTitled('Limelight'))).not.toBeNull())
+    expect(dot(await rowTitled('YYZ'))).toBeNull()
+    expect(report.marksAsked).toHaveLength(2)
   })
 })
 
@@ -1956,6 +2081,7 @@ interface Catalog {
     onOpenChart: ReturnType<typeof vi.fn>
     onSelectChart: ReturnType<typeof vi.fn>
   }
+  report: StoredReport
 }
 
 function renderCatalogOf(
@@ -1972,6 +2098,7 @@ function renderCatalogOf(
 ): Catalog {
   const queries: CatalogFilter[] = []
   const counts: CatalogFilter[] = []
+  const report = storedReport(options.issues ?? null)
   let held = rows
   const matching = (f: CatalogFilter): ChartRecord[] =>
     held.filter(
@@ -1985,8 +2112,9 @@ function renderCatalogOf(
   const chartRemove =
     options.chartRemove ??
     vi.fn((path: string) => {
-      // What main does: the catalog row goes with the chart.
+      // What main does: the catalog row goes with the chart, and its findings with the row.
       held = held.filter((row) => row.path !== path)
+      if (report.issues) report.issues = report.issues.filter((row) => row.chartPath !== path)
       return Promise.resolve({ path, outcome: 'trashed' as const })
     })
   vi.stubGlobal('encore', {
@@ -2009,7 +2137,7 @@ function renderCatalogOf(
         years: []
       }),
     updatesLast: (): Promise<ChartVerdict[]> => Promise.resolve([]),
-    issuesLast: (): Promise<ChartIssueRow[] | null> => Promise.resolve(options.issues ?? null),
+    ...report.bridge,
     chartRemove,
     ...options.bridge
   })
@@ -2018,7 +2146,7 @@ function renderCatalogOf(
   settings.set({ ...get(settings), libraryFolders: [{ path: '/library', isDefault: true }] })
   const props = { onOpenChart: vi.fn(), onSelectChart: vi.fn() }
   render(Library, { ...props, ...options.props })
-  return { queries, counts, chartRemove, props }
+  return { queries, counts, chartRemove, props, report }
 }
 
 /**
@@ -2247,15 +2375,15 @@ describe('Library: the saved views', () => {
 })
 
 /**
- * Needs attention, which is built on a report main holds in memory and nowhere else.
+ * Needs attention, which is built on the report main keeps in the catalog.
  *
- * There is no catalog constraint for it, so the view walks what the other filters match and
- * keeps the charts the report calls broken. These pin the three things that could go wrong with
- * that: a zero where nothing has looked, a list built from one page, and a charting note
- * counted as breakage.
+ * The count is main's. The list has no catalog constraint to ask for, so the view reads which
+ * charts are broken and walks what the other filters match, keeping those. These pin what could
+ * go wrong with that: a zero where nothing has looked, a list built from one page, a charting
+ * note counted as breakage, and a list that stays as it was after the report has moved.
  */
 describe('Library: needs attention', () => {
-  it('draws no figure at all while no issue scan has run, rather than a zero', async () => {
+  it('draws no figure at all while no check has finished, rather than a zero', async () => {
     renderCatalogOf(manyCharts(3), { issues: null })
     await rowTitled('Chart 0000')
     await waitFor(() => expect(tabCount('All')).toBe('3'))
@@ -2264,15 +2392,28 @@ describe('Library: needs attention', () => {
     expect(tab('Needs attention').getAttribute('aria-label')).toBe('Needs attention')
   })
 
-  it('says nothing has looked, not that nothing is wrong, when the tab is opened unscanned', async () => {
-    renderCatalogOf(manyCharts(3), { issues: null })
+  it('draws no figure when the summary is not one', async () => {
+    renderCatalogOf(manyCharts(3), {
+      issues: [],
+      bridge: { healthSummary: () => Promise.resolve({ brokenCharts: 'several' }) }
+    })
     await rowTitled('Chart 0000')
+    await waitFor(() => expect(tabCount('All')).toBe('3'))
+
+    expect(tabCount('Needs attention')).toBeNull()
+  })
+
+  it('says nothing has looked, not that nothing is wrong, when the tab is opened unchecked', async () => {
+    const { queries } = renderCatalogOf(manyCharts(3), { issues: null })
+    await rowTitled('Chart 0000')
+    const asked = queries.length
 
     await fireEvent.click(tab('Needs attention'))
     const text = await emptyText()
-    expect(text).toMatch(/No issue scan has run/)
-    expect(text).toMatch(/Health/)
+    expect(text).toMatch(/No check of your library has finished yet/)
     expect(text).not.toMatch(/nothing broken/i)
+    // Nothing is broken as far as anyone knows, so there is nothing to walk the catalog for.
+    expect(queries.length).toBe(asked)
   })
 
   it('counts a clean report as zero, because that one is an answer', async () => {
@@ -2286,12 +2427,14 @@ describe('Library: needs attention', () => {
 
   it('counts and lists the charts with breakage, not the ones with a charting note', async () => {
     const rows = manyCharts(6)
-    renderCatalogOf(rows, {
+    const { report } = renderCatalogOf(rows, {
       issues: [broken(rows[1].path), broken(rows[4].path), noted(rows[2].path), noted(rows[4].path)]
     })
     await rowTitled('Chart 0000')
     // The same number the sidebar draws beside Health: charts, and only the broken ones.
     await waitFor(() => expect(tabCount('Needs attention')).toBe('2'))
+    // Counted by main. Which charts they are is not asked until the tab is.
+    expect(report.rowsAsked).toEqual([])
 
     await fireEvent.click(tab('Needs attention'))
     await rowTitled('Chart 0001')
@@ -2299,6 +2442,21 @@ describe('Library: needs attention', () => {
       [...document.querySelectorAll('tbody .title')].map((el) => el.textContent?.trim())
     ).toEqual(['Chart 0001', 'Chart 0004'])
     expect(await screen.findByText(/^2 of 6 charts$/)).toBeTruthy()
+    // Only the blocking findings, in the largest pages the channel allows.
+    expect(report.rowsAsked).toEqual([{ severity: 'blocking', offset: 0, limit: 500 }])
+  })
+
+  it('reads every broken chart when they take more than one page of findings', async () => {
+    const rows = manyCharts(520)
+    const { report } = renderCatalogOf(rows, { issues: rows.map((row) => broken(row.path)) })
+    await rowTitled('Chart 0000')
+
+    await fireEvent.click(tab('Needs attention'))
+    await waitFor(() => expect(document.querySelectorAll('tbody tr')).toHaveLength(100))
+    expect(report.rowsAsked.map((request) => request.offset)).toEqual([0, 500])
+    // All 520 are in the list, though only the first page of them is drawn.
+    expect(await screen.findByRole('button', { name: /Load more/ })).toBeTruthy()
+    expect(tabCount('Needs attention')).toBe('520')
   })
 
   it('finds a broken chart past the first page, because it filters the library and not a page', async () => {
@@ -2336,18 +2494,26 @@ describe('Library: needs attention', () => {
     expect(queries[queries.length - 1]).toMatchObject({ artist: 'Iron Maiden', limit: 500 })
   })
 
-  it('corrects its figure to what the library still holds once the tab has been walked', async () => {
-    // Main does not prune its report when a chart is removed, so a path can outlive its chart.
+  it('follows the report when a repair or a check moves it, figure and list both', async () => {
     const rows = manyCharts(4)
-    renderCatalogOf(rows, {
-      issues: [broken(rows[1].path), broken('/library/gone-since-the-scan')]
+    const { report } = renderCatalogOf(rows, {
+      issues: [broken(rows[1].path), broken(rows[2].path)]
     })
     await rowTitled('Chart 0000')
     await waitFor(() => expect(tabCount('Needs attention')).toBe('2'))
-
     await fireEvent.click(tab('Needs attention'))
-    await rowTitled('Chart 0001')
+    await rowTitled('Chart 0002')
+
+    // Chart 2 was repaired from Health while this tab was open.
+    report.issues = [broken(rows[1].path)]
+    report.changed()
+
     await waitFor(() => expect(tabCount('Needs attention')).toBe('1'))
+    await waitFor(() =>
+      expect(
+        [...document.querySelectorAll('tbody .title')].map((el) => el.textContent?.trim())
+      ).toEqual(['Chart 0001'])
+    )
   })
 
   it('says whose word the list is', async () => {
@@ -2357,7 +2523,7 @@ describe('Library: needs attention', () => {
     await fireEvent.click(tab('Needs attention'))
 
     await waitFor(() =>
-      expect(document.querySelector('.caveat')?.textContent).toMatch(/last issue scan/)
+      expect(document.querySelector('.caveat')?.textContent).toMatch(/last check found broken/)
     )
   })
 })

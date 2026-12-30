@@ -203,6 +203,22 @@ const answers = {
   // column and the busy one are both measured in one window.
   downloadList: () => [],
   issuesLast: () => issueRows,
+  // What the Health row's pill is drawn from: main's own count of broken charts.
+  healthSummary: () => ({
+    checkedAt: Date.now() - 2 * 60 * 1000,
+    checkedKind: 'full',
+    chartsChecked: 1204,
+    chartsWithFindings: issueRows.length,
+    brokenCharts: issueRows.length,
+    attentionCharts: issueRows.length,
+    bySeverity: {
+      blocking: { charts: issueRows.length, findings: issueRows.length },
+      portability: { charts: 0, findings: 0 },
+      quality: { charts: 0, findings: 0 }
+    },
+    fixable: { charts: 0, findings: 0 },
+    running: null
+  }),
   issuesFixable: () => [],
   backupsList: () => ({ backups: [], totalBytes: 0 }),
   playStatus: () => ({ available: false, reason: 'noFile', path: null, playCount: 0 }),
@@ -708,8 +724,8 @@ app.whenReady().then(async () => {
     room('resting', await evalIn(win, ROOM))
     await capture(win, width, height, 'resting')
 
-    // The pill is published by the Health view, not by the bridge, so it takes a visit. Back to
-    // Home afterwards, because what is being measured is the sidebar on an ordinary screen.
+    // The pill is drawn from main's summary and needs no visit. Health is visited all the same
+    // and left again, so the column is measured after a navigation and not only at launch.
     await clickNav(win, 'Health')
     await waitFor(win, `document.querySelector('nav.sidebar .count.pill')`, {
       what: "the Health row's pill"

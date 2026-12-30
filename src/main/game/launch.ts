@@ -1,5 +1,12 @@
 import { spawn as nodeSpawn } from 'node:child_process'
 import { dirname } from 'node:path'
+import {
+  GAME_PATH_KEY,
+  describeGameExecutable,
+  type GameId,
+  type GamePaths
+} from '../../shared/game-launch'
+import { inspectGameExecutable, type StatFn } from './executable'
 
 /**
  * Starting a process Encore does not own.
@@ -15,7 +22,7 @@ import { dirname } from 'node:path'
  * `execve` as one string and never splits it, so a path is a path. The moment a shell is
  * involved, `/games/Clone Hero/"weird$dir"/CloneHero` becomes several words and one of them is
  * whatever the shell decides `$dir` means. There is no interpolation here and no command line is
- * ever built; the argument vector is empty because the game takes no arguments from Encore.
+ * ever built; the argument vector is empty because neither game takes an argument from Encore.
  *
  * **Detached, with no inherited stdio.** `detached: true` puts the child in its own process
  * group, so the signals that stop Encore do not reach it, and `unref()` drops it from Encore's
@@ -67,7 +74,8 @@ export interface LaunchGameDeps {
  *
  * `cwd` is the executable's own directory. Clone Hero reads its settings, profiles and songs list
  * relative to where it is installed, and a child inherits Encore's working directory unless told
- * otherwise, which on a packaged Linux build is `/` as often as not.
+ * otherwise, which on a packaged Linux build is `/` as often as not. YARG gets the same and is
+ * indifferent to it: it keeps its settings in Unity's data directory, not beside the program.
  */
 export function launchGame(execPath: string, deps: LaunchGameDeps = {}): Promise<void> {
   const spawn: SpawnGameFn =
@@ -90,4 +98,38 @@ export function launchGame(execPath: string, deps: LaunchGameDeps = {}): Promise
     // spawn has nothing to unreference and does not mind being told.
     child.unref()
   })
+}
+
+export interface LaunchConfiguredDeps extends LaunchGameDeps {
+  /** Injected so a test can describe a missing file or a folder without creating one. */
+  stat?: StatFn
+}
+
+/**
+ * Start the game the settings name, or refuse and say why.
+ *
+ * The one route from "the user pressed Launch" to a spawned process, for every game. Which game
+ * is the only thing the caller chooses, and it chooses from a closed list: the path is looked up
+ * here from the settings record, never handed in, so there is no version of this call that runs
+ * a program the user did not store themselves.
+ *
+ * The path is inspected again on every launch even though it was inspected when it was chosen.
+ * A program that was fine then can have been uninstalled, moved or replaced by a file with no
+ * execute bit since, and the refusal is the same sentence Settings would show for that path,
+ * which is the whole difference between a button that explains itself and one that does nothing.
+ * Nothing is spawned on a refusal: the check comes first and throws.
+ *
+ * `platform` is a parameter for the reason it is one in `inspectGameExecutable`, so the macOS
+ * refusal can be tested on a machine that is not a Mac.
+ */
+export async function launchConfiguredGame(
+  game: GameId,
+  paths: GamePaths,
+  platform: NodeJS.Platform,
+  deps: LaunchConfiguredDeps = {}
+): Promise<void> {
+  const configured = paths[GAME_PATH_KEY[game]]
+  const report = inspectGameExecutable(game, configured, platform, deps.stat)
+  if (!report.usable) throw new Error(describeGameExecutable(report))
+  await launchGame(configured, deps)
 }

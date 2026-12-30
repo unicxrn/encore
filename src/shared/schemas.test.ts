@@ -77,9 +77,12 @@ describe('SettingsSchema: appearance', () => {
     expect(EXPLORE_LAYOUTS).toContain(SETTINGS_DEFAULTS.exploreLayout)
   })
 
-  it('loads a 0.4.1 settings file whole, and gives it the defaults for the three new fields', () => {
+  it('loads a 0.4.1 settings file whole, and gives it the defaults for the fields 0.5 added', () => {
     expect(SettingsSchema.parse(FROM_0_4_1)).toEqual({
       ...FROM_0_4_1,
+      // Not about appearance, and here because this is the one test that holds a whole 0.4.1
+      // file to what 0.5 makes of it: YARG's path is new too, and loads as not chosen.
+      yargPath: '',
       theme: 'violet',
       interfaceSize: 'default',
       exploreLayout: 'list'
@@ -114,6 +117,15 @@ describe('SettingsSchema: appearance', () => {
     expect(parsed.exploreLayout).toBe('list')
     expect(parsed.libraryFolders).toEqual(FROM_0_4_1.libraryFolders)
     expect(parsed.gamePath).toBe(FROM_0_4_1.gamePath)
+  })
+
+  it('refuses a YARG path that is not text, as it refuses one for Clone Hero', () => {
+    expect(() => SettingsSchema.parse({ ...FROM_0_4_1, yargPath: 7 })).toThrow()
+    expect(() => SettingsSchema.parse({ ...FROM_0_4_1, yargPath: null })).toThrow()
+    expect(() => SettingsSchema.parse({ ...FROM_0_4_1, gamePath: 7 })).toThrow()
+    expect(SettingsSchema.parse({ ...FROM_0_4_1, yargPath: '/opt/yarg/YARG' }).yargPath).toBe(
+      '/opt/yarg/YARG'
+    )
   })
 
   it('still refuses a bad value in a field that is not about appearance', () => {

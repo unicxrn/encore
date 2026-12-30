@@ -38,6 +38,7 @@ import { SHORTCUTS, SHORTCUT_VIEWS, SHORTCUT_VIEW_LABELS } from './shortcuts'
 const ready: PaletteContext = {
   canLaunchGame: true,
   gameChosen: true,
+  yargChosen: true,
   hasLibraryFolder: true,
   scanning: false,
   theme: 'violet',
@@ -62,6 +63,7 @@ describe('the command list', () => {
   it('holds every command the palette is specified to run', () => {
     expect(COMMANDS.map((c) => c.title)).toEqual([
       'Launch Clone Hero',
+      'Launch YARG',
       'Surprise me',
       'Scan library',
       'Import charts',
@@ -112,6 +114,7 @@ describe('the command list', () => {
     const actions = COMMANDS.flatMap((c) => (c.run.kind === 'action' ? [c.run.action] : []))
     const every: PaletteAction[] = [
       'launchGame',
+      'launchYarg',
       'surpriseMe',
       'scanLibrary',
       'importCharts',
@@ -186,8 +189,9 @@ describe('matching commands', () => {
   it('finds a command from the start of any word of its name', () => {
     expect(titles('sett')).toEqual(['Go to Settings'])
     expect(titles('stud')).toEqual(['Go to Asset Studio'])
-    expect(titles('lau')).toEqual(['Launch Clone Hero'])
+    expect(titles('lau')).toEqual(['Launch Clone Hero', 'Launch YARG'])
     expect(titles('hero')).toEqual(['Launch Clone Hero'])
+    expect(titles('yarg')).toEqual(['Launch YARG'])
   })
 
   it('needs every typed word to fit, in any order', () => {
@@ -292,7 +296,7 @@ describe('matching commands', () => {
    */
   it('never promotes a guess: an ordinary word one edit from a command is a near miss', () => {
     expect(titles('lunch')).toEqual([])
-    expect(near('lunch')).toEqual(['Launch Clone Hero'])
+    expect(near('lunch')).toEqual(['Launch Clone Hero', 'Launch YARG'])
     expect(titles('scar')).toEqual([])
   })
 
@@ -491,7 +495,11 @@ describe('the rows', () => {
 
     it('puts a near miss under the Chorus row, so a guess is never what Enter takes', () => {
       const rows = flat(sections('lunch'))
-      expect(rows.map((row) => row.id)).toEqual(['chorus', 'command:launch-game'])
+      expect(rows.map((row) => row.id)).toEqual([
+        'chorus',
+        'command:launch-game',
+        'command:launch-yarg'
+      ])
     })
 
     it('shows the answer it holds when the answer is for this text', () => {
@@ -566,6 +574,21 @@ describe('the rows', () => {
     it('leaves Import out of a build that cannot import', () => {
       expect(command(sections('', { canImport: false }), 'import-charts')).toBeUndefined()
       expect(command(sections('', { canImport: true }), 'import-charts')).toBeDefined()
+    })
+
+    it('sends Launch YARG to Settings until a program is chosen, and hides it where no game starts', () => {
+      const unset = command(sections('', { yargChosen: false }), 'launch-yarg')
+      expect(unset?.kind === 'command' && unset.blocked).toEqual({
+        reason: 'YARG is not chosen yet. Opens Settings to pick it.',
+        fix: 'settings'
+      })
+      // A record from before 0.5 has no such field, and no field is not a chosen game.
+      const absent = command(sections('', { yargChosen: undefined }), 'launch-yarg')
+      expect(absent?.kind === 'command' && absent.blocked).not.toBeNull()
+      expect(command(sections('', { canLaunchGame: false }), 'launch-yarg')).toBeUndefined()
+      // Clone Hero's row does not depend on it.
+      const hero = command(sections('', { yargChosen: false }), 'launch-game')
+      expect(hero?.kind === 'command' && hero.blocked).toBeNull()
     })
 
     it('blocks nothing when everything is in place', () => {

@@ -49,7 +49,7 @@ import {
   type ScoreFolderRequest
 } from '../shared/play'
 import type { ScoreFolderReport } from '../shared/score-folder'
-import type { GameExecutableReport } from '../shared/game-launch'
+import { GAMES, type GameExecutableReport, type GameId } from '../shared/game-launch'
 import type { ChartVerdict, UpdateCheckSummary } from '../shared/updates'
 import { UpdateCheckRequestSchema } from '../shared/updates'
 import {
@@ -202,31 +202,31 @@ export interface IpcDeps {
   windowControl: (action: 'minimize' | 'maximize' | 'close', sender: unknown) => void
   pickFolder: (sender: unknown) => Promise<string | null>
   /**
-   * The file picker behind the Clone Hero setting. Separate from `pickFolder` because it opens
+   * The file picker behind the two game settings. Separate from `pickFolder` because it opens
    * on a file, and because the filter it offers is per platform: a `.exe` on Windows, anything on
-   * Linux, where the game arrives as an AppImage or as an extension-less binary. `sender` is
+   * Linux, where a game arrives as an AppImage or as an extension-less binary. `sender` is
    * passed for the reason `pickFolder` takes it, so the dialog attaches to the right window.
    */
   pickExecutable: (sender: unknown) => Promise<string | null>
   /**
    * What one path is, in the terms the setting needs before it stores anything.
    *
-   * The Clone Hero half of what `scoreFolderReport` does for the score files, and it exists for
-   * the same reason: a path stored without being checked fails silently, and the failure looks
+   * The game half of what `scoreFolderReport` does for the score files, and it exists for the
+   * same reason: a path stored without being checked fails silently, and the failure looks
    * exactly like the bug the setting was added to fix. An empty path asks about whatever is
-   * stored, which is how the Settings row describes itself on mount.
+   * stored for that game, which is how each Settings row describes itself on mount.
    */
-  gameExecutableReport: (req: { path: string }) => GameExecutableReport
+  gameExecutableReport: (req: { path: string; game: GameId }) => GameExecutableReport
   /**
-   * Start Clone Hero, detached, and let go of it.
+   * Start one of the games, detached, and let go of it.
    *
-   * Takes nothing: the path is the stored setting rather than something the renderer names, so
-   * there is no payload to trust. It is re-inspected here before anything is spawned, because a
-   * program that was checked when it was chosen can have been uninstalled since, and rejects with
-   * the same sentence Settings would have shown rather than resolving on a launch that did not
-   * happen.
+   * Takes the game and nothing else: the path is the stored setting rather than something the
+   * renderer names, so the only thing to trust is one of two words. It is re-inspected in main
+   * before anything is spawned, because a program that was checked when it was chosen can have
+   * been uninstalled since, and rejects with the same sentence Settings would have shown rather
+   * than resolving on a launch that did not happen.
    */
-  launchGame: () => Promise<void>
+  launchGame: (game: GameId) => Promise<void>
   readChartFiles: (
     path: string,
     chartType: 'folder' | 'sng'
@@ -645,10 +645,25 @@ const IssueRowSchema: z.ZodType<ChartIssueRow> = z.object({
  * 32,767 with the extended prefix), so a hostile caller cannot turn one `stat` into a megabyte of
  * string. Empty is allowed and means "the stored one", the same shape `ScoreFolderRequestSchema`
  * uses. There is no containment check and there cannot be one: the whole point of the setting is
- * that Clone Hero lives outside every folder Encore knows about. Nothing is opened, nothing is
+ * that a game lives outside every folder Encore knows about. Nothing is opened, nothing is
  * written, and the answer is metadata about a path the user picked themselves.
+ *
+ * An absent `game` is Clone Hero, which is what every caller meant before there were two.
  */
-const GameExecutableSchema = z.object({ path: z.string().max(32_767) })
+const GameIdSchema = z.enum(GAMES)
+const GameExecutableSchema = z.object({
+  path: z.string().max(32_767),
+  game: GameIdSchema.default('cloneHero')
+})
+/**
+ * Which game to start, and nothing else.
+ *
+ * Strict, so that a payload carrying anything beside the game is refused whole and not quietly
+ * trimmed: the one thing this channel must never grow is a path, and a caller that sends one
+ * should find out here. A bare string, which is what a path would arrive as, is not an object
+ * and fails the same way.
+ */
+const GameLaunchSchema = z.strictObject({ game: GameIdSchema.default('cloneHero') })
 const SaveTextFileSchema = z.object({
   defaultName: z
     .string()
@@ -746,10 +761,12 @@ export function registerIpc(ipcMain: IpcMain, deps: IpcDeps): void {
   ipcMain.handle(IPC.gameExecutable, (_e, raw) =>
     deps.gameExecutableReport(GameExecutableSchema.parse(raw ?? { path: '' }))
   )
-  // No payload: the path this runs is the stored setting, not the renderer's to supply. A channel
-  // that took one would be a channel for running an arbitrary program, which is the one thing
-  // this feature must not become.
-  ipcMain.handle(IPC.gameLaunch, () => deps.launchGame())
+  // The game and no path: what this runs is the stored setting for that game, not the renderer's
+  // to supply. A channel that took a path would be a channel for running an arbitrary program,
+  // which is the one thing this feature must not become. An absent payload is Clone Hero.
+  ipcMain.handle(IPC.gameLaunch, (_e, raw) =>
+    deps.launchGame(GameLaunchSchema.parse(raw ?? {}).game)
+  )
   ipcMain.handle(IPC.chartReadFiles, (_e, raw) => {
     const { path, chartType } = ChartReadFilesSchema.parse(raw)
     return deps.readChartFiles(path, chartType)
