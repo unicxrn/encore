@@ -1243,7 +1243,7 @@
     letter-spacing: var(--ls-caps);
     text-transform: uppercase;
     color: var(--text-2);
-    background: rgba(7, 6, 16, 0.75);
+    background: color-mix(in srgb, var(--ground-0) 75%, transparent);
     border: 1px solid var(--border-1);
     border-radius: var(--radius-sm);
     padding: 1px 7px;
@@ -1455,7 +1455,7 @@
   .act.primary {
     border-color: transparent;
     background: var(--accent-grad);
-    color: #fff;
+    color: var(--on-accent);
     box-shadow: var(--elev-2);
   }
   .act.primary:hover {

@@ -60,6 +60,7 @@
   import { togglePlay } from './lib/stores/preview-controller'
   import { matchShortcut, type ShortcutView } from './lib/shortcuts'
   import { surprise } from './lib/stores/surprise'
+  import { playCharts } from './lib/preview/queue-entry'
   import { themeOf } from './lib/appearance'
   import type { Theme } from '../../shared/settings-defaults'
   import CommandPalette from './lib/components/CommandPalette.svelte'
@@ -260,6 +261,13 @@
   const checkForUpdates = (): void => {
     goTo('settings')
     void checkAppUpdate()
+  }
+  /**
+   * Play charts the library holds one after another, in the order given. The bar hosts the
+   * queue in a lane of its own, so this needs no panel open and survives a change of screen.
+   */
+  const playRecords = (records: ChartRecord[]): void => {
+    void playCharts(records.map((record) => ({ kind: 'local', record })))
   }
   const surpriseFromPalette = (): void => {
     goTo('browse')
@@ -770,6 +778,7 @@
                 onOpenChart={(target) => (detailChart = target)}
                 onSelectChart={selectChart}
                 onImport={openImport}
+                onPlayAll={playRecords}
                 onEditMetadata={(chart) => {
                   metadataChart = chart
                   view = 'metadata'
@@ -779,7 +788,7 @@
               <!-- Given `selectChart` and not `onOpenChart`: a setlist row's job is to let a reader
                  check a chart without leaving the order they are reading, which is the panel's
                  whole purpose, and the chart page is one navigation away from there. -->
-              <Setlists onSelectChart={selectChart} />
+              <Setlists onSelectChart={selectChart} onPlayAll={playRecords} />
             {:else if view === 'assets'}
               <Assets />
             {:else if view === 'stats'}
