@@ -2,9 +2,16 @@ import { describe, expect, it } from 'vitest'
 import { get } from 'svelte/store'
 import {
   EMPTY_LIBRARY_FILTER,
+  LIBRARY_TABS,
+  RECENT_DAYS,
   activeFilterCount,
   clearedFilters,
+  effectiveSort,
+  filterChips,
+  firstDirection,
   libraryFilter,
+  nextSort,
+  tabCountFilter,
   toCatalogFilter,
   type LibraryFilterState
 } from './library-filter'
@@ -89,6 +96,196 @@ describe('toCatalogFilter', () => {
   })
 })
 
+/**
+ * The saved views as queries.
+ *
+ * Each tab has to leave for the catalog as a constraint, because the list is paged and a tab
+ * applied to the rows that came back would be a tab over one page. The SQL each constraint
+ * runs is proved in main/catalog; this is the half that decides which constraint is sent.
+ */
+describe('the saved views', () => {
+  it('sends nothing extra for All', () => {
+    expect(toCatalogFilter(state({ tab: 'all' }), PAGE)).toEqual({
+      search: '',
+      offset: 0,
+      limit: 100
+    })
+  })
+
+  it('sends favouritesOnly for Favourites and neverPlayed for Never played', () => {
+    expect(toCatalogFilter(state({ tab: 'favourites' }), PAGE)).toMatchObject({
+      favouritesOnly: true
+    })
+    expect(toCatalogFilter(state({ tab: 'favourites' }), PAGE)).not.toHaveProperty('neverPlayed')
+    expect(toCatalogFilter(state({ tab: 'unplayed' }), PAGE)).toMatchObject({ neverPlayed: true })
+    expect(toCatalogFilter(state({ tab: 'unplayed' }), PAGE)).not.toHaveProperty('favouritesOnly')
+  })
+
+  it('sends the window for Recently added, and only for it', () => {
+    expect(RECENT_DAYS).toBe(7)
+    expect(toCatalogFilter(state({ tab: 'recent' }), PAGE).addedWithinDays).toBe(RECENT_DAYS)
+    for (const tab of LIBRARY_TABS.filter((t) => t !== 'recent')) {
+      expect(toCatalogFilter(state({ tab }), PAGE)).not.toHaveProperty('addedWithinDays')
+    }
+  })
+
+  // The report this tab filters by is not in the catalog, so there is no constraint to send:
+  // the view walks what the rest of the filter matches. A constraint invented here would be a
+  // key the schema strips and a tab that silently lists the whole library.
+  it('sends no constraint of its own for Needs attention', () => {
+    expect(toCatalogFilter(state({ tab: 'attention' }), PAGE)).toEqual({
+      search: '',
+      offset: 0,
+      limit: 100
+    })
+  })
+
+  it('joins a tab to the filters set on top of it', () => {
+    expect(
+      toCatalogFilter(state({ tab: 'favourites', artist: 'Rush', neverPlayed: true }), PAGE)
+    ).toMatchObject({ favouritesOnly: true, artist: 'Rush', neverPlayed: true })
+  })
+
+  it('counts a tab over the whole library, whatever the filters are', () => {
+    expect(tabCountFilter('favourites')).toEqual({
+      search: '',
+      offset: 0,
+      limit: 1,
+      favouritesOnly: true
+    })
+    expect(tabCountFilter('recent')).toMatchObject({ addedWithinDays: RECENT_DAYS })
+    expect(tabCountFilter('unplayed')).toMatchObject({ neverPlayed: true })
+    expect(tabCountFilter('all')).toEqual({ search: '', offset: 0, limit: 1 })
+  })
+
+  it('is not a filter: it is not counted, and clearing the filters leaves it open', () => {
+    expect(activeFilterCount(state({ tab: 'favourites' }))).toBe(0)
+    expect(clearedFilters(state({ tab: 'recent', artist: 'Rush' }))).toMatchObject({
+      tab: 'recent',
+      artist: ''
+    })
+    expect(filterChips(state({ tab: 'unplayed' }))).toEqual([])
+  })
+})
+
+describe('the order in effect', () => {
+  it('is the catalog default until something is picked', () => {
+    expect(effectiveSort(state())).toBeNull()
+    expect(toCatalogFilter(state(), PAGE)).not.toHaveProperty('sort')
+  })
+
+  it('is newest first in Recently added, and reaches the query that way', () => {
+    expect(effectiveSort(state({ tab: 'recent' }))).toEqual({ field: 'added', direction: 'desc' })
+    expect(toCatalogFilter(state({ tab: 'recent' }), PAGE)).toMatchObject({
+      sort: 'added',
+      direction: 'desc'
+    })
+  })
+
+  it('lets a picked sort override the tab default', () => {
+    const picked = state({ tab: 'recent', sort: 'title', direction: 'asc' })
+    expect(effectiveSort(picked)).toEqual({ field: 'title', direction: 'asc' })
+    expect(toCatalogFilter(picked, PAGE)).toMatchObject({ sort: 'title', direction: 'asc' })
+  })
+})
+
+describe('pressing a column header', () => {
+  it('starts each column the way round somebody pressing it wants', () => {
+    expect(firstDirection('title')).toBe('asc')
+    expect(firstDirection('charter')).toBe('asc')
+    expect(firstDirection('length')).toBe('asc')
+    expect(firstDirection('added')).toBe('desc')
+    expect(firstDirection('year')).toBe('desc')
+  })
+
+  it('goes first direction, other direction, then back to the default', () => {
+    const first = nextSort(state(), 'length')
+    expect(first).toEqual({ sort: 'length', direction: 'asc' })
+    const second = nextSort(state(first), 'length')
+    expect(second).toEqual({ sort: 'length', direction: 'desc' })
+    expect(nextSort(state(second), 'length')).toEqual({ sort: '', direction: 'asc' })
+  })
+
+  it('starts over on a different column instead of carrying the direction across', () => {
+    expect(nextSort(state({ sort: 'length', direction: 'desc' }), 'charter')).toEqual({
+      sort: 'charter',
+      direction: 'asc'
+    })
+  })
+
+  // Recently added is already newest first with nothing picked. A first press on Added that
+  // asked for newest first again would be a press that appears to do nothing.
+  it('turns the tab default round on the first press, rather than restating it', () => {
+    expect(nextSort(state({ tab: 'recent' }), 'added')).toEqual({
+      sort: 'added',
+      direction: 'asc'
+    })
+  })
+})
+
+describe('filterChips', () => {
+  it('is empty for an untouched view', () => {
+    expect(filterChips(state())).toEqual([])
+  })
+
+  it('names each filter and carries the change that takes exactly it off', () => {
+    const chips = filterChips(state({ artist: 'Rush', album: ' Moving ', genre: 'Rock' }))
+    expect(chips.map((chip) => chip.label)).toEqual([
+      'Artist: Rush',
+      'Album has: Moving',
+      'Genre: Rock'
+    ])
+    expect(chips[0].clear).toEqual({ artist: '' })
+    expect(chips[1].clear).toEqual({ album: '' })
+  })
+
+  it('draws a range as one chip, whichever ends are set', () => {
+    const label = (over: Partial<LibraryFilterState>): string => filterChips(state(over))[0].label
+    expect(label({ yearMin: '1980', yearMax: '1989' })).toBe('Year: 1980 to 1989')
+    expect(label({ yearMin: '1980' })).toBe('Year: from 1980')
+    expect(label({ yearMax: '1989' })).toBe('Year: up to 1989')
+    expect(label({ lengthMinMin: '3', lengthMaxMin: '6' })).toBe('Length: 3 to 6 min')
+    expect(label({ lengthMaxMin: '4' })).toBe('Length: up to 4 min')
+    // One decision, so one removal: both ends go together.
+    expect(filterChips(state({ yearMin: '1980', yearMax: '1989' }))[0].clear).toEqual({
+      yearMin: '',
+      yearMax: ''
+    })
+  })
+
+  it('gives the two toggles a chip each and the search box none', () => {
+    expect(
+      filterChips(state({ search: 'rush', neverPlayed: true, favouritesOnly: true })).map(
+        (chip) => chip.label
+      )
+    ).toEqual(['No plays recorded', 'Favourites'])
+  })
+
+  it('shows a stored value the way the caller names it, and still clears the stored one', () => {
+    const chips = filterChips(state({ charter: '<b>Skyline</b>' }), () => 'Skyline')
+    expect(chips[0].label).toBe('Charter: Skyline')
+    expect(chips[0].clear).toEqual({ charter: '' })
+  })
+
+  // Every filter the count says is on has a chip, except the search box, which is on screen.
+  it('has one chip per counted filter, a range counting as its two ends', () => {
+    const full = state({
+      artist: 'Rush',
+      genre: 'Rock',
+      charter: 'Skyline',
+      album: 'Moving',
+      yearMin: '1980',
+      yearMax: '1989',
+      lengthMinMin: '2',
+      lengthMaxMin: '6',
+      neverPlayed: true,
+      favouritesOnly: true
+    })
+    expect(filterChips(full)).toHaveLength(8)
+    expect(activeFilterCount(full)).toBe(10)
+  })
+})
+
 describe('activeFilterCount', () => {
   it('is zero for an untouched bar', () => {
     expect(activeFilterCount(state())).toBe(0)
@@ -146,7 +343,7 @@ describe('clearedFilters', () => {
 })
 
 describe('the shared store', () => {
-  // Module-scoped for the same reason Explore's search store is: App destroys the Installed
+  // Module-scoped for the same reason Explore's search store is: App destroys the Library
   // view on every navigation and whenever a chart Detail opens.
   it('starts empty and holds what is written to it', () => {
     const before = get(libraryFilter)
