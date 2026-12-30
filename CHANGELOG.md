@@ -10,6 +10,94 @@ describes the build that is running, and `scripts/release-notes.mjs` reads a ver
 write that release's notes on GitHub. See the contributing section of the README for how to cut a
 release.
 
+## [0.5.0] - 2026-12-30
+
+### Added
+
+- A command palette in the title bar, opened with Ctrl K (Cmd K on macOS). It finds charts in your
+  library, searches Chorus, and runs any command: go to a view, scan, import, launch a game,
+  switch theme. A command that cannot run says why.
+- Three themes: Violet, Midnight and Light. The note highway stays dark in all of them.
+- An interface size setting: Compact, Default or Large.
+- Importing charts you already have. Drop a folder, a `.sng` or a `.zip` on the window, or press
+  Import in the Library. A chart you already have is never overwritten. `.7z` and `.rar` are not
+  read.
+- Home is rebuilt around four tiles: library size, broken charts, outdated charts and disk use.
+  Each opens the view behind its number, and a figure nobody has counted says so in a word.
+- Jump back in, on Home: the charts you played last, playable as a queue.
+- Recently added, on Home: your newest charts.
+- New from charters in your library, on Home: recent Chorus uploads by the charters you have the
+  most charts from, with a Download button each.
+- An empty library gets one screen with three ways forward: add a folder, find charts in Explore,
+  or import a file.
+- Saved views across the top of the Library: All, Favourites, Recently added, Never played and
+  Needs attention, each with a count.
+- Charts in the Library can be ticked, a range at a time with Shift. One bar acts on what is
+  ticked: play, add to a setlist, fetch missing assets, edit metadata, or remove.
+- The Library shows when each chart was added and can be sorted by it.
+- A play queue. Play a Library selection or a whole setlist, and the player bar lists what is
+  queued and keeps playing when you change screen.
+- Previous, Next and Repeat in the player bar, and a Lane button that shows the note highway
+  above it.
+- Health is one page that says how your library is doing: a score, what is broken, what Encore
+  can repair, outdated charts, spare copies and missing assets.
+- The health check runs by itself after every scan and its report is stored, so the counts are
+  there at launch.
+- Encore checks the whole library against Chorus for newer versions, at most once a day. An
+  update is saved as a second copy: nothing is replaced or removed.
+- Insights describes your library whether or not you have played it: charts, charters, hours of
+  music, disk use, genres, decades, lengths and difficulty. A genre, charter or decade opens the
+  Library filtered to it.
+- Asset Studio can open on just the charts ticked in the Library.
+- A setlist entry for a chart you do not have offers Find on Chorus.
+- Encore can start YARG as well as Clone Hero. Choose it in Settings, Game. With both chosen the
+  title bar has a button for each. Play statistics are still Clone Hero's alone.
+- On first run, Encore also offers the song folders set up in YARG.
+
+### Changed
+
+- The sidebar is two short groups: Home, Explore, Library, Setlists and Insights, then Health,
+  Asset Studio and Metadata. Installed is now Library, Statistics is Insights and Issues is
+  Health. Ctrl 1 to 9 follow the new order.
+- The chart panel on the right opens when you pick a chart and closes with its own button.
+  Settings, Insights, Metadata and Asset Studio never show it.
+- Explore has one search field, the one in the title bar, and no longer asks Chorus on every
+  letter typed. The search term sits in the filter row as a chip.
+- Explore's controls are one row: instrument, difficulty, the filters that are on, one Filter
+  button, then order and layout.
+- An Explore row shows a chip for each charted instrument with its rating, and one action:
+  Download, or "In library".
+- The Library is a table. Column headers sort the whole library, filters are behind one button,
+  a press opens the chart panel and a double-click opens the chart page.
+- Setlists is rebuilt: setlists are cards with covers, a chart count and a running time, and the
+  open one is a table.
+- Deleting a setlist takes two presses, and a double click cannot do it.
+- Metadata is rebuilt: search first, then the chart's cover beside a two-column form, with Save
+  and Revert pinned to the foot saying which fields a save will write.
+- Settings is six short sections: Library, Downloads, Game, Appearance, Updates and Advanced.
+  Removing a library folder takes two presses.
+- Asset Studio and the chart page use the same header, buttons and spacing as the Library.
+- The first-run screen, the tour, the release notes, the shortcut sheet and the downloads panel
+  say less and use the same buttons as the views.
+- The note highway fills its frame: the lane takes about four fifths of the width, up from a
+  little over a third.
+- The lane drawn before you press Play has the lanes of the instrument picked: four for drums,
+  three for six-fret guitar.
+- A player bar control that cannot act says why when you hover over it.
+- Tick boxes are drawn in the theme.
+
+### Fixed
+
+- The chart page could show another chart's progress under its lane.
+- Insights never asked for the library's size again after one failed read.
+- Complete missing in Asset Studio with nothing listed came back as an error.
+- Lengths and "not in your library" marks landed on the wrong charts after a setlist was
+  reordered, and every chart showed as missing while a setlist was loading.
+- The Metadata page said a chart leaves its gameplay values at their defaults when the chart
+  could not be read at all.
+- The shortcut sheet said Ctrl K searches charts. It opens the command palette.
+- The downloads panel cut off the reason a download failed.
+
 ## [0.4.1] - 2026-12-15
 
 ### Fixed
@@ -630,6 +718,7 @@ The first release.
 - The deb and the snap were inspected, not installed.
 - x86_64 only.
 
+[0.5.0]: https://github.com/unicxrn/encore/releases/tag/v0.5.0
 [0.4.1]: https://github.com/unicxrn/encore/releases/tag/v0.4.1
 [0.4.0]: https://github.com/unicxrn/encore/releases/tag/v0.4.0
 [0.3.1]: https://github.com/unicxrn/encore/releases/tag/v0.3.1
