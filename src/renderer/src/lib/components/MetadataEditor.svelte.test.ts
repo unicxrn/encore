@@ -257,6 +257,27 @@ describe('MetadataEditor', () => {
     expect(saved[0].album).toBe('Moving Pictures')
   })
 
+  it('names two saved fields as a pair, not as a list with a comma in it', async () => {
+    stubEncore({
+      chartWriteMetadata: vi.fn().mockResolvedValue({
+        chartPath: CHART.path,
+        chartType: 'folder',
+        changed: ['album', 'year'],
+        chartHash: 'hash',
+        cloneHeroChecksum: 'checksum',
+        record: null
+      })
+    })
+
+    await openOnChart()
+    await fireEvent.input(box('Album'), { target: { value: 'Moving Pictures' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Save to the chart' }))
+
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent).toMatch(/^Saved\. Album and Year are now/)
+    )
+  })
+
   it('re-reads the chart after a save, so a second save diffs against the file', async () => {
     const api = stubEncore()
 
@@ -425,6 +446,271 @@ describe('MetadataEditor', () => {
 
     await waitFor(() => expect(screen.getByText('YYZ')).toBeTruthy())
     expect(api.catalogQuery).toHaveBeenCalledWith({ search: 'yyz', limit: 25 })
+  })
+
+  /**
+   * The finder's own states. Each one is a line or a row a user reads to decide what to do next,
+   * and each replaced a different arrangement when the page was rebuilt, which is why they are
+   * pinned one by one and not by a snapshot.
+   */
+  describe('the finder', () => {
+    /** Types into the finder and lets its debounce run, so the next line can read the answer. */
+    async function search(term: string): Promise<void> {
+      vi.useFakeTimers()
+      render(MetadataEditor)
+      await fireEvent.input(screen.getByLabelText('Find a chart'), { target: { value: term } })
+      await vi.advanceTimersByTimeAsync(250)
+      vi.useRealTimers()
+    }
+
+    it('says what to do before anything is typed, and lists nothing', () => {
+      stubEncore()
+
+      render(MetadataEditor)
+
+      expect(screen.getByText(/Search for the one to correct/)).toBeTruthy()
+      expect(screen.queryByRole('list', { name: 'Matching charts' })).toBeNull()
+    })
+
+    it('draws a match as a row with its cover, its details and its chart shape', async () => {
+      stubEncore({
+        catalogQuery: vi
+          .fn()
+          .mockResolvedValue([
+            { ...CHART, album: 'Moving Pictures', year: 1981, albumArtMd5: 'abc' }
+          ])
+      })
+
+      await search('yyz')
+      await waitFor(() => expect(screen.getByText('YYZ')).toBeTruthy())
+
+      const row = screen.getByText('YYZ').closest('button') as HTMLButtonElement
+      expect(row.querySelector('img.thumb')?.getAttribute('src')).toBe('encore-art://abc')
+      expect(row.textContent).toContain('Rush · Moving Pictures · 1981 · Rock')
+      expect(row.textContent).toContain('Harmonix')
+      expect(row.textContent).toContain('Folder')
+      expect(screen.getByText('1 match')).toBeTruthy()
+    })
+
+    it('draws a placeholder for a chart with no cover, and again for a cover that fails', async () => {
+      stubEncore({
+        catalogQuery: vi
+          .fn()
+          .mockResolvedValue([CHART, { ...SNG, name: 'Limelight', albumArtMd5: 'gone' }])
+      })
+
+      await search('rush')
+      await waitFor(() => expect(screen.getByText('Limelight')).toBeTruthy())
+
+      const bare = screen.getByText('YYZ').closest('button') as HTMLButtonElement
+      expect(bare.querySelector('img')).toBeNull()
+      expect(bare.querySelector('.thumb.placeholder')).toBeTruthy()
+
+      // The engine's broken-image mark is what this replaces: a cover the catalog has a hash for
+      // and the art cache no longer holds.
+      const broken = screen.getByText('Limelight').closest('button') as HTMLButtonElement
+      await fireEvent.error(broken.querySelector('img') as HTMLImageElement)
+      expect(broken.querySelector('img')).toBeNull()
+      expect(broken.querySelector('.thumb.placeholder')).toBeTruthy()
+      expect(broken.textContent).toContain('.sng')
+    })
+
+    it('calls a full page the first 25 and not 25, because there may be a 26th', async () => {
+      stubEncore({
+        catalogQuery: vi.fn().mockResolvedValue(
+          Array.from({ length: 25 }, (_, i) => ({
+            ...CHART,
+            path: `/library/${i}`,
+            name: `Song ${i}`
+          }))
+        )
+      })
+
+      await search('song')
+
+      await waitFor(() => expect(screen.getByText('First 25 matches')).toBeTruthy())
+    })
+
+    it('says so when nothing matches, and why a new chart might be missing', async () => {
+      stubEncore({ catalogQuery: vi.fn().mockResolvedValue([]) })
+
+      await search('nothing')
+
+      await waitFor(() =>
+        expect(screen.getByText(/No chart in your library matches/).textContent).toMatch(
+          /since the last scan/
+        )
+      )
+    })
+
+    it("shows main's message when the search itself fails", async () => {
+      stubEncore({ catalogQuery: vi.fn().mockRejectedValue(new Error('The catalog is locked.')) })
+
+      await search('yyz')
+
+      await waitFor(() =>
+        expect(screen.getByRole('alert').textContent).toBe('The catalog is locked.')
+      )
+    })
+
+    it('goes back to the finder from a chart, and reads nothing on the way', async () => {
+      const api = stubEncore()
+
+      await openOnChart()
+      await fireEvent.click(screen.getByRole('button', { name: 'Choose another chart' }))
+
+      expect(screen.getByLabelText('Find a chart')).toBeTruthy()
+      expect(screen.queryByLabelText('Album')).toBeNull()
+      // No bar either: Save with no chart behind it would be a button that cannot do anything.
+      expect(screen.queryByRole('button', { name: 'Save to the chart' })).toBeNull()
+      expect(api.chartReadMetadata).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  /**
+   * The sheet: the chart's identity beside its fields, and the bar that says what Save will do.
+   * jsdom cannot say where any of it sits; that is scripts/measure-metadata-editor.mjs.
+   */
+  describe('the sheet', () => {
+    it('names the chart beside the form, from the file and not from the catalog row', async () => {
+      stubEncore({
+        chartReadMetadata: vi
+          .fn()
+          .mockResolvedValue({ ...READ, fields: { ...READ.fields, name: 'YYZ (Live)' } })
+      })
+
+      await openOnChart({ ...CHART, albumArtMd5: 'abc' } as ChartRecord)
+
+      const identity = screen.getByRole('complementary', { name: 'Chart' })
+      expect(identity.textContent).toContain('YYZ (Live)')
+      expect(identity.textContent).toContain('Rush')
+      expect(identity.textContent).toContain(CHART.path)
+      expect(identity.querySelector('img.cover')?.getAttribute('src')).toBe('encore-art://abc')
+    })
+
+    it('draws no cover box for a chart that has none', async () => {
+      stubEncore()
+
+      await openOnChart()
+
+      expect(
+        screen.getByRole('complementary', { name: 'Chart' }).querySelector('.cover')
+      ).toBeNull()
+    })
+
+    it('says beside Save that nothing has changed, and which file a save writes', async () => {
+      stubEncore()
+
+      await openOnChart()
+
+      expect(screen.getByText('No changes. A save writes song.ini.')).toBeTruthy()
+    })
+
+    it('names exactly the fields a save will write, as they are typed', async () => {
+      stubEncore()
+
+      await openOnChart()
+      await fireEvent.input(box('Album'), { target: { value: 'Moving Pictures' } })
+      expect(screen.getByText('Changes Album in song.ini.')).toBeTruthy()
+
+      await fireEvent.input(box('Year'), { target: { value: '1981' } })
+      expect(screen.getByText('Changes Album and Year in song.ini.')).toBeTruthy()
+
+      await fireEvent.input(box('Artist'), { target: { value: 'RUSH' } })
+      expect(screen.getByText('Changes Artist, Album and Year in song.ini.')).toBeTruthy()
+
+      // Typed back to what the file says, so it is no longer something a save would write.
+      await fireEvent.input(box('Album'), { target: { value: '' } })
+      expect(screen.getByText('Changes Artist and Year in song.ini.')).toBeTruthy()
+    })
+
+    it('says a .sng save writes the header and rebuilds the archive, with the fields named', async () => {
+      stubEncore({
+        chartReadMetadata: vi
+          .fn()
+          .mockResolvedValue({ ...READ, chartPath: SNG.path, chartType: 'sng', synthetic: true })
+      })
+
+      render(MetadataEditor, { chart: SNG })
+      await waitFor(() => expect(box('Album')).toBeTruthy())
+      await fireEvent.input(box('Album'), { target: { value: 'Moving Pictures' } })
+
+      expect(
+        screen.getByText('Changes Album in the header, and rebuilds the archive around it.')
+      ).toBeTruthy()
+    })
+
+    it('marks the box holding an unsaved value, and only that one', async () => {
+      stubEncore()
+
+      await openOnChart()
+      await fireEvent.input(box('Artist'), { target: { value: 'RUSH' } })
+
+      expect(box('Artist').closest('.field')?.classList.contains('changed')).toBe(true)
+      expect(box('Title').closest('.field')?.classList.contains('changed')).toBe(false)
+    })
+
+    it('says a blank is what a filled-in field replaced', async () => {
+      stubEncore()
+
+      await openOnChart()
+      await fireEvent.input(box('Album'), { target: { value: 'Moving Pictures' } })
+
+      expect(screen.getByText('Was empty')).toBeTruthy()
+    })
+
+    it('puts the year refusal under the year box, where the mistake is', async () => {
+      stubEncore()
+
+      await openOnChart()
+      await fireEvent.input(box('Year'), { target: { value: 'late nineties' } })
+
+      expect(box('Year').closest('.field')?.contains(screen.getByRole('alert'))).toBe(true)
+    })
+
+    it('keeps a failed save beside the button that made it, in place of the summary', async () => {
+      stubEncore({ chartWriteMetadata: vi.fn().mockRejectedValue(new Error('The write failed.')) })
+
+      await openOnChart()
+      await fireEvent.input(box('Album'), { target: { value: 'Moving Pictures' } })
+      await fireEvent.click(screen.getByRole('button', { name: 'Save to the chart' }))
+
+      const alert = await screen.findByRole('alert')
+      expect(alert.closest('footer')).toBeTruthy()
+      expect(screen.queryByText(/^Changes Album/)).toBeNull()
+      // Still pressable: the typed value is still there and the refusal may be one that passes.
+      expect(
+        (screen.getByRole('button', { name: 'Save to the chart' }) as HTMLButtonElement).disabled
+      ).toBe(false)
+    })
+
+    it('offers no Save for a chart that cannot be edited at all', async () => {
+      stubEncore({
+        chartReadMetadata: vi.fn().mockResolvedValue({ ...READ, refusal: 'Not this one.' })
+      })
+
+      render(MetadataEditor, { chart: CHART })
+
+      await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Not this one.'))
+      expect(screen.queryByRole('button', { name: 'Save to the chart' })).toBeNull()
+    })
+
+    it('says nothing about the gameplay keys of a chart it could not read', async () => {
+      // The gameplay card used to be drawn for any chosen chart, read or not, so a failed read
+      // put "leaves all seven at their defaults" under the error: a statement about a file
+      // nobody had opened.
+      stubEncore({
+        chartReadMetadata: vi.fn().mockRejectedValue(new Error('The chart has moved.'))
+      })
+
+      render(MetadataEditor, { chart: CHART })
+
+      await waitFor(() =>
+        expect(screen.getByRole('alert').textContent).toBe('The chart has moved.')
+      )
+      expect(screen.queryByText(/leaves all seven at their defaults/)).toBeNull()
+      expect(screen.queryByText(/matches charts between players/)).toBeNull()
+    })
   })
 
   it('loads the chart the finder picked', async () => {
