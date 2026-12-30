@@ -63,8 +63,8 @@ vi.mock('./lib/api/enchor', async (importOriginal) => ({
   searchCharts: (...args: unknown[]) => searchCharts(...args) as Promise<unknown>
 }))
 
-// Home's latest-charts row fetches from the Enchor API on mount. Stubbed at the store, as
-// Home's own tests do, so the downloads-panel tests below can render Home without a network.
+// The latest-charts store fetches from the Enchor API, and Surprise me reads it. Stubbed at
+// the store so nothing below reaches the network.
 vi.mock('./lib/stores/latest-charts', () => ({
   latestCharts: readable({ charts: [], loading: false, error: null, total: null }),
   loadLatestCharts: (): Promise<void> => Promise.resolve()
@@ -852,7 +852,8 @@ describe('App downloads panel', () => {
   it('closes when a Home link navigates', async () => {
     stubEncore({ settingsGet: vi.fn().mockResolvedValue(homeSettings()) })
     render(App)
-    const explore = await screen.findByRole('button', { name: 'Explore charts' })
+    // The empty library's own way into Explore, which is a link on Home like any other.
+    const explore = await screen.findByRole('button', { name: /^Find charts/ })
     await fireEvent.click(navItem('Downloads'))
     await screen.findByText(PANEL)
 
@@ -875,7 +876,8 @@ describe('App downloads panel', () => {
   it('closes when a chart opens', async () => {
     stubEncore({
       settingsGet: vi.fn().mockResolvedValue(homeSettings()),
-      catalogQuery: vi.fn().mockResolvedValue([record])
+      catalogQuery: vi.fn().mockResolvedValue([record]),
+      catalogCount: vi.fn().mockResolvedValue(1)
     })
     render(App)
     await fireEvent.click(await screen.findByRole('button', { name: /YYZ/ }))
@@ -909,7 +911,8 @@ describe('App downloads panel', () => {
   it('still yields to Escape before the chart underneath, so the dismiss order holds', async () => {
     stubEncore({
       settingsGet: vi.fn().mockResolvedValue(homeSettings()),
-      catalogQuery: vi.fn().mockResolvedValue([record])
+      catalogQuery: vi.fn().mockResolvedValue([record]),
+      catalogCount: vi.fn().mockResolvedValue(1)
     })
     render(App)
     await fireEvent.click(await screen.findByRole('button', { name: /YYZ/ }))
