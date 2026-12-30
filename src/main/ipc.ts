@@ -52,6 +52,23 @@ import type { ScoreFolderReport } from '../shared/score-folder'
 import type { GameExecutableReport } from '../shared/game-launch'
 import type { ChartVerdict, UpdateCheckSummary } from '../shared/updates'
 import { UpdateCheckRequestSchema } from '../shared/updates'
+import {
+  HealthMarksRequestSchema,
+  HealthRowsRequestSchema,
+  type HealthBreakdown,
+  type HealthMark,
+  type HealthRowsPage,
+  type HealthRowsRequest,
+  type HealthSummary
+} from '../shared/health'
+import {
+  UpdateLibraryCheckRequestSchema,
+  UpdateMarksRequestSchema,
+  type OutdatedChart,
+  type UpdateLibraryCheckRequest,
+  type UpdateLibraryStatus,
+  type UpdateMark
+} from '../shared/updates'
 import type { SidecarName, SidecarStatus } from './sidecars/manager'
 import { VIDEO_ID_RE, type VideoSearchResult } from './sidecars/ytdlp'
 import { IMPORT_MAX_PATHS, type ImportPickKind, type ImportSnapshot } from '../shared/import'
@@ -277,14 +294,14 @@ export interface IpcDeps {
   // First-run probe for a Clone Hero install the user already has. Synchronous and bounded
   // (see CHART_COUNT_CAP) because the welcome view awaits it before it can say anything useful.
   detectLibraries: () => LibraryCandidate[]
-  // Issue scanning: scans all library folders; issuesLast returns the cached report.
+  // Issue scanning: scans all library folders; issuesLast returns the report the catalog holds.
   scanIssues: () => Promise<ChartIssueRow[]>
   // Aborts the running scan, if there is one. The scan's own invoke rejects with the
   // cancellation rather than resolving with a partial report; this one resolves as soon as the
   // signal has been fired. `lastIssues` is deliberately unaffected: the previous complete
   // report is still the last thing that was actually finished.
   cancelIssueScan: () => void
-  lastIssues: () => ChartIssueRow[] | null
+  lastIssues: () => ChartIssueRow[] | null | Promise<ChartIssueRow[] | null>
   // Fix actions. fixIssue repairs one row and resolves with that chart's fresh rows. It does
   // NOT re-run the library report, which takes 3.4 s and would say nothing the per-chart re-scan
   // has not already said. Progress rides on evAssetProgress under jobId `fix:<chartPath>`.
@@ -409,6 +426,44 @@ export interface IpcDeps {
   importCancel: () => void
   importList: () => ImportSnapshot
   importClearFinished: () => void
+
+  /**
+   * The library's health, counted in SQL from the report main keeps in the catalog. All four
+   * are synchronous reads and none of them copies the report.
+   *
+   * `healthSummary` is the counts by severity, when the library was last checked and against
+   * how many charts, and the check running now. `healthBreakdown` is the counts by group and by
+   * code, which costs more and is kept between changes. `healthMarks` answers for the charts it
+   * is given, which is one page of rows, and leaves out a chart nobody has checked.
+   * `healthRows` is one page of findings narrowed by the request, with the totals for the whole
+   * narrowing.
+   */
+  healthSummary: () => HealthSummary
+  healthBreakdown: () => HealthBreakdown
+  healthMarks: (paths: string[]) => HealthMark[]
+  healthRows: (req: HealthRowsRequest) => HealthRowsPage
+  /**
+   * Read every chart, replace the report, and resolve with the new summary.
+   *
+   * The same full check `scanIssues` runs, for a caller that draws counts and should not be
+   * handed 24,000 rows to throw away. Rejects when `cancelIssueScan` stops it, exactly as that
+   * one does, and stores nothing in that case.
+   */
+  checkHealth: () => Promise<HealthSummary>
+  /**
+   * The library-wide check against Chorus. `updateLibraryStatus` costs no request and can be
+   * mounted on. `checkLibraryUpdates` is a run the user asked for: it has no daily limit and no
+   * request budget, and it resolves with the status the run ended on rather than rejecting,
+   * because stopped, out of budget and rate-limited are all states a screen draws.
+   *
+   * `outdatedCharts` and `updateMarks` read what the check has stored. Neither asks Chorus
+   * anything.
+   */
+  updateLibraryStatus: () => UpdateLibraryStatus
+  checkLibraryUpdates: (req: UpdateLibraryCheckRequest) => Promise<UpdateLibraryStatus>
+  cancelLibraryUpdateCheck: () => void
+  outdatedCharts: () => OutdatedChart[]
+  updateMarks: (paths: string[]) => UpdateMark[]
 }
 
 /**
@@ -829,4 +884,29 @@ export function registerIpc(ipcMain: IpcMain, deps: IpcDeps): void {
   ipcMain.handle(IPC.importCancel, () => deps.importCancel())
   ipcMain.handle(IPC.importList, () => deps.importList())
   ipcMain.handle(IPC.importClearFinished, () => deps.importClearFinished())
+  // No payload on either: both describe the whole library.
+  ipcMain.handle(IPC.healthSummary, () => deps.healthSummary())
+  ipcMain.handle(IPC.healthBreakdown, () => deps.healthBreakdown())
+  // Paths are capped at HEALTH_MARKS_MAX, so one page of rows cannot become an unbounded IN
+  // clause. Nothing is opened: a path outside the library finds no row and gets no mark.
+  ipcMain.handle(IPC.healthMarks, (_e, raw) =>
+    deps.healthMarks(HealthMarksRequestSchema.parse(raw).paths)
+  )
+  // An absent payload is the ordinary "the first page of everything" call.
+  ipcMain.handle(IPC.healthRows, (_e, raw) =>
+    deps.healthRows(HealthRowsRequestSchema.parse(raw ?? {}))
+  )
+  // No payload: it always reads the settings' library folders, as issues:scan does.
+  ipcMain.handle(IPC.healthCheck, () => deps.checkHealth())
+  // No payload on the status, the cancel or the list: there is one library and one run.
+  ipcMain.handle(IPC.updatesLibraryStatus, () => deps.updateLibraryStatus())
+  ipcMain.handle(IPC.updatesLibraryCheck, (_e, raw) =>
+    deps.checkLibraryUpdates(UpdateLibraryCheckRequestSchema.parse(raw ?? {}))
+  )
+  ipcMain.handle(IPC.updatesLibraryCancel, () => deps.cancelLibraryUpdateCheck())
+  ipcMain.handle(IPC.updatesOutdated, () => deps.outdatedCharts())
+  // Capped for the reason health:marks is.
+  ipcMain.handle(IPC.updatesMarks, (_e, raw) =>
+    deps.updateMarks(UpdateMarksRequestSchema.parse(raw).paths)
+  )
 }

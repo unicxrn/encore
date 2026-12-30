@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { makeSng } from '../../../test/helpers/make-sng'
 import { JobProgress } from '../../shared/schemas'
-import { cancelIssueScan, IssueScanCanceled, lastIssueReport, scanIssues } from './issues'
+import { cancelIssueScan, IssueScanCanceled, scanIssues } from './issues'
 import { tmpDir } from '../../../test/helpers/tmp'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
@@ -179,12 +179,6 @@ describe('scanIssues', () => {
     expect(progress.at(-1)?.phase).toBe('complete')
   })
 
-  it('caches the last report in lastIssueReport()', async () => {
-    const progress: JobProgress[] = []
-    const rows = await scanIssues([FIXTURE], (p) => progress.push(p))
-    expect(lastIssueReport()).toEqual(rows)
-  })
-
   // The issue scan skips media by name, which misses the file that actually costs: a video
   // renamed to turn it off is not media by name and was read whole. Unreadable rather than
   // merely large, so opening it is the difference between a report and a scanFailed row.
@@ -266,22 +260,6 @@ describe('scanIssues', () => {
     await expect(scan).rejects.toBeInstanceOf(IssueScanCanceled)
   })
 
-  it('leaves the previous complete report in place after a cancel', async () => {
-    const complete = await scanIssues([FIXTURE], () => {})
-    expect(lastIssueReport()).toEqual(complete)
-
-    const root = makeManyCharts(60)
-    await expect(
-      scanIssues([root], (p) => {
-        if (p.phase === 'scanning') cancelIssueScan()
-      })
-    ).rejects.toThrow(/cancel/i)
-
-    // Still the fixture's rows: a cancelled scan caches nothing, so what the tab shows next is
-    // the last report that was actually finished.
-    expect(lastIssueReport()).toEqual(complete)
-  })
-
   it('ends a cancelled scan on a canceled event, at the percent it actually reached', async () => {
     const progress: JobProgress[] = []
     const root = makeManyCharts(60)
@@ -334,7 +312,6 @@ describe('scanIssues', () => {
 
     const rows = await scanIssues([FIXTURE], () => {})
     expect(rows.length).toBeGreaterThan(0)
-    expect(lastIssueReport()).toEqual(rows)
   })
 
   it('scans a valid .sng file and extracts issues from it', async () => {

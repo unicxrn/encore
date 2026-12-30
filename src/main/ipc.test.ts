@@ -65,6 +65,41 @@ const COMPOSITION = {
 
 const STORAGE = { chartCount: 3, measuredCharts: 3, totalBytes: 4096, videoBytes: 1024 }
 
+const HEALTH_SUMMARY = {
+  checkedAt: 1_798_000_000_000,
+  checkedKind: 'incremental',
+  chartsChecked: 3,
+  chartsWithFindings: 1,
+  brokenCharts: 1,
+  attentionCharts: 1,
+  bySeverity: {
+    blocking: { charts: 1, findings: 1 },
+    quality: { charts: 0, findings: 0 },
+    portability: { charts: 0, findings: 0 }
+  },
+  fixable: { charts: 0, findings: 0 },
+  running: null
+}
+
+const HEALTH_BREAKDOWN = {
+  byGroup: [{ group: 'missing', severity: 'blocking', charts: 1, findings: 1 }],
+  byCode: [
+    { code: 'noAudio', group: 'missing', severity: 'blocking', charts: 1, findings: 1, fixable: 0 }
+  ]
+}
+
+const UPDATE_STATUS = {
+  lastRunAt: null,
+  lastOutcome: null,
+  lastCompleteAt: null,
+  checkable: 3,
+  checked: 0,
+  outdated: 0,
+  due: 3,
+  running: null,
+  nextAutoAt: null
+}
+
 const deps = (): IpcDeps => ({
   getSettings: vi.fn().mockReturnValue({ downloadFormat: 'sng' }),
   setSettings: vi.fn(),
@@ -273,7 +308,17 @@ const deps = (): IpcDeps => ({
   importKeepBoth: vi.fn().mockReturnValue(true),
   importCancel: vi.fn(),
   importList: vi.fn().mockReturnValue({ sources: [], busy: false }),
-  importClearFinished: vi.fn()
+  importClearFinished: vi.fn(),
+  healthSummary: vi.fn().mockReturnValue(HEALTH_SUMMARY),
+  healthBreakdown: vi.fn().mockReturnValue(HEALTH_BREAKDOWN),
+  healthMarks: vi.fn().mockReturnValue([]),
+  healthRows: vi.fn().mockReturnValue({ rows: [], total: 0, charts: 0 }),
+  checkHealth: vi.fn().mockResolvedValue(HEALTH_SUMMARY),
+  updateLibraryStatus: vi.fn().mockReturnValue(UPDATE_STATUS),
+  checkLibraryUpdates: vi.fn().mockResolvedValue(UPDATE_STATUS),
+  cancelLibraryUpdateCheck: vi.fn(),
+  outdatedCharts: vi.fn().mockReturnValue([]),
+  updateMarks: vi.fn().mockReturnValue([])
 })
 
 describe('registerIpc', () => {
@@ -1548,5 +1593,109 @@ describe('registerIpc', () => {
     expect(await ipc.invoke(IPC.importList)).toEqual({ sources: [], busy: false })
     await ipc.invoke(IPC.importClearFinished)
     expect(d.importClearFinished).toHaveBeenCalledTimes(1)
+  })
+
+  it('routes health:summary, health:breakdown and health:check to deps, with no payload to name', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    expect(await ipc.invoke(IPC.healthSummary)).toEqual(HEALTH_SUMMARY)
+    expect(await ipc.invoke(IPC.healthBreakdown)).toEqual(HEALTH_BREAKDOWN)
+    expect(await ipc.invoke(IPC.healthCheck)).toEqual(HEALTH_SUMMARY)
+    expect(d.checkHealth).toHaveBeenCalledTimes(1)
+  })
+
+  it('routes health:marks with the paths of one page, and caps how many', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.healthMarks, { paths: ['/lib/a', '/lib/b.sng'] })
+    expect(d.healthMarks).toHaveBeenCalledWith(['/lib/a', '/lib/b.sng'])
+    // A page with no charts on it asks for nothing, and that is legal.
+    await ipc.invoke(IPC.healthMarks, { paths: [] })
+    expect(d.healthMarks).toHaveBeenLastCalledWith([])
+    // 250 is the cap: past it one call is an unbounded IN clause.
+    await ipc.invoke(IPC.healthMarks, { paths: new Array(250).fill('/lib/a') })
+    expect(d.healthMarks).toHaveBeenCalledTimes(3)
+    await expect(
+      ipc.invoke(IPC.healthMarks, { paths: new Array(251).fill('/lib/a') })
+    ).rejects.toThrow()
+    await expect(ipc.invoke(IPC.healthMarks, { paths: [''] })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.healthMarks, ['/lib/a'])).rejects.toThrow()
+    await expect(ipc.invoke(IPC.healthMarks, undefined)).rejects.toThrow()
+    expect(d.healthMarks).toHaveBeenCalledTimes(3)
+  })
+
+  it('gives health:rows its defaults, and treats no payload as the first page of everything', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.healthRows, undefined)
+    expect(d.healthRows).toHaveBeenLastCalledWith({ offset: 0, limit: 100 })
+    await ipc.invoke(IPC.healthRows, {
+      severity: 'blocking',
+      group: 'missing',
+      codes: ['noAudio'],
+      fixable: false,
+      path: '/lib/a',
+      offset: 100,
+      limit: 0
+    })
+    expect(d.healthRows).toHaveBeenLastCalledWith({
+      severity: 'blocking',
+      group: 'missing',
+      codes: ['noAudio'],
+      fixable: false,
+      path: '/lib/a',
+      offset: 100,
+      limit: 0
+    })
+  })
+
+  it('refuses a health:rows request that names a severity or a page it cannot have', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await expect(ipc.invoke(IPC.healthRows, { severity: 'fatal' })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.healthRows, { group: 'everything' })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.healthRows, { limit: 501 })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.healthRows, { offset: -1 })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.healthRows, { fixable: 'yes' })).rejects.toThrow()
+    expect(d.healthRows).not.toHaveBeenCalled()
+  })
+
+  it('routes the library-wide update status, list and cancel to deps', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    expect(await ipc.invoke(IPC.updatesLibraryStatus)).toEqual(UPDATE_STATUS)
+    expect(await ipc.invoke(IPC.updatesOutdated)).toEqual([])
+    await ipc.invoke(IPC.updatesLibraryCancel)
+    expect(d.cancelLibraryUpdateCheck).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks only about what is due unless updates:library-check says full', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.updatesLibraryCheck, undefined)
+    expect(d.checkLibraryUpdates).toHaveBeenLastCalledWith({ full: false })
+    await ipc.invoke(IPC.updatesLibraryCheck, { full: true })
+    expect(d.checkLibraryUpdates).toHaveBeenLastCalledWith({ full: true })
+    await expect(ipc.invoke(IPC.updatesLibraryCheck, { full: 'yes' })).rejects.toThrow()
+    expect(d.checkLibraryUpdates).toHaveBeenCalledTimes(2)
+  })
+
+  it('routes updates:marks with the paths of one page, and caps how many', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.updatesMarks, { paths: ['/lib/a.sng'] })
+    expect(d.updateMarks).toHaveBeenCalledWith(['/lib/a.sng'])
+    await expect(
+      ipc.invoke(IPC.updatesMarks, { paths: new Array(251).fill('/lib/a.sng') })
+    ).rejects.toThrow()
+    await expect(ipc.invoke(IPC.updatesMarks, { paths: [7] })).rejects.toThrow()
+    expect(d.updateMarks).toHaveBeenCalledTimes(1)
   })
 })

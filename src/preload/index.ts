@@ -27,7 +27,20 @@ import type { LyricsSearchResult } from '../main/assets/lyrics'
 import type { LyricLinesResult } from '../main/catalog/lyric-lines'
 import type { SidecarName, SidecarStatus } from '../main/sidecars/manager'
 import type { VideoSearchResult } from '../main/sidecars/ytdlp'
-import type { ChartVerdict, UpdateCheckSummary } from '../shared/updates'
+import type {
+  ChartVerdict,
+  OutdatedChart,
+  UpdateCheckSummary,
+  UpdateLibraryStatus,
+  UpdateMark
+} from '../shared/updates'
+import type {
+  HealthBreakdown,
+  HealthMark,
+  HealthRowsPage,
+  HealthRowsRequest,
+  HealthSummary
+} from '../shared/health'
 import type { AppUpdateStatus } from '../shared/app-update'
 import type {
   ChartPlaySummary,
@@ -272,7 +285,7 @@ const api = {
   // A returned candidate may have chartCount 0: the folder is there but holds no charts.
   libraryDetect: (): Promise<LibraryCandidate[]> => ipcRenderer.invoke(IPC.libraryDetect),
   // Issue scanning: scans all configured library folders; progress arrives on
-  // onAssetProgress. issuesLast returns the cached result from the last scan.
+  // onAssetProgress. issuesLast returns the stored report, null until a check has finished.
   issuesScan: (): Promise<ChartIssueRow[]> => ipcRenderer.invoke(IPC.issuesScan),
   // Stops the running scan. Resolves once main has fired the abort, not once the scan has
   // unwound. The scan's own promise is where that lands, and it REJECTS rather than resolving
@@ -418,7 +431,61 @@ const api = {
   importCancel: (): Promise<void> => ipcRenderer.invoke(IPC.importCancel),
   importList: (): Promise<ImportSnapshot> => ipcRenderer.invoke(IPC.importList),
   importClearFinished: (): Promise<void> => ipcRenderer.invoke(IPC.importClearFinished),
-  onImportUpdate: subscribe(IPC.evImportUpdate)
+  onImportUpdate: subscribe(IPC.evImportUpdate),
+  // The library's health as counts: how many charts are broken, repairable or noted, by
+  // severity, with when the library was last checked, against how many charts, and the check
+  // running now. One small object however large the report is, so this is what a badge or a
+  // tile reads. Null `checkedAt` means no check has ever finished.
+  healthSummary: (): Promise<HealthSummary> => ipcRenderer.invoke(IPC.healthSummary),
+  // The same findings counted by group and by code, for a page that lists the library's
+  // problems by kind. Costs more than the summary on a large library, so ask for it where it
+  // is drawn and not at launch.
+  healthBreakdown: (): Promise<HealthBreakdown> => ipcRenderer.invoke(IPC.healthBreakdown),
+  // What each of these charts carries: its counts, the worst severity among them and up to
+  // three findings to name. Call it once per page of rows, never per row; at most 250 paths.
+  // A chart nobody has checked is left out of the answer, which is not the same as a clean
+  // one: a clean chart has a mark whose `worst` is null.
+  healthMarks: (paths: string[]): Promise<HealthMark[]> =>
+    ipcRenderer.invoke(IPC.healthMarks, { paths }),
+  // One page of findings, worst first, each with its grade, the action that repairs it and the
+  // chart's catalog row. Every field of the request narrows; `limit: 0` answers with the two
+  // counts and no rows, which is how a card gets its number. A row's first four fields are what
+  // `issuesFix` takes.
+  healthRows: (req: Partial<HealthRowsRequest> = {}): Promise<HealthRowsPage> =>
+    ipcRenderer.invoke(IPC.healthRows, req),
+  // Read every chart and replace the report, resolving with the new summary. The check
+  // `issuesScan` runs, without its 24,000 rows. Progress arrives on onHealth, and on
+  // onAssetProgress under jobId 'issue-scan' as it always has. Stopped by `issuesScanCancel`,
+  // and then it REJECTS, as `issuesScan` does: treat that as the cancel you asked for.
+  healthCheck: (): Promise<HealthSummary> => ipcRenderer.invoke(IPC.healthCheck),
+  // Where the library-wide check against Chorus stands: when it last ran and how it ended, how
+  // many charts have an answer, how many are outdated, how many are due, and the run in flight.
+  // Costs no request.
+  updatesLibraryStatus: (): Promise<UpdateLibraryStatus> =>
+    ipcRenderer.invoke(IPC.updatesLibraryStatus),
+  // Run the check now. Resolves with the status the run ended on and never rejects: read
+  // `lastOutcome`. Without `full` it asks only about charts that are due, which after a first
+  // run is a handful; with it, about every chart again. A first run of a large library is
+  // minutes to hours of paced requests, so show `running` from onUpdatesLibrary meanwhile.
+  updatesLibraryCheck: (full = false): Promise<UpdateLibraryStatus> =>
+    ipcRenderer.invoke(IPC.updatesLibraryCheck, { full }),
+  // Stops the running check. What it had learned is kept, and the rest is still due.
+  updatesLibraryCancel: (): Promise<void> => ipcRenderer.invoke(IPC.updatesLibraryCancel),
+  // Every chart Chorus no longer serves the notes of, with the uploads on offer for each. An
+  // offer carries the request `downloadAdd` takes and says whether its destination is already
+  // taken, in which case that download is refused until the old copy has been moved or removed.
+  // Nothing here downloads, removes or replaces anything.
+  updatesOutdated: (): Promise<OutdatedChart[]> => ipcRenderer.invoke(IPC.updatesOutdated),
+  // The stored verdict for each of these charts, once per page of rows; at most 250 paths. A
+  // chart that has not been checked against the notes it holds now is left out.
+  updatesMarks: (paths: string[]): Promise<UpdateMark[]> =>
+    ipcRenderer.invoke(IPC.updatesMarks, { paths }),
+  // Fires when the issue check starts, moves or ends, and when the stored report changes. The
+  // payload is `{ check, changed }`: the check running now or null, and whether to read
+  // `healthSummary` again. See shared/health.ts.
+  onHealth: subscribe(IPC.evHealth),
+  // Fires with the whole status whenever the library-wide update check moves.
+  onUpdatesLibrary: subscribe(IPC.evUpdatesLibrary)
 }
 
 export type EncoreApi = typeof api

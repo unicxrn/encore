@@ -99,8 +99,17 @@ export const SCAN_VERSION = 7
  * 11: `addedAt` and the `chart_added` table it is copied from, `genreStripped`, `sizeBytes` and
  *     `videoBytes`, and the `charts_added` index. No SCAN_VERSION bump; SCAN_VERSION's own
  *     comment takes the four columns one at a time.
+ *
+ * 12: `chart_health`, `chart_findings` and `chart_issue_codes`, which keep the issue report
+ *     across a restart,
+ *     `chart_updates`, which keeps what Chorus said about each chart's version, `catalog_meta`,
+ *     and the `charts_reports_ad` trigger that takes a chart's entries in all three with its
+ *     row. No SCAN_VERSION bump: none of it is a column of `charts`, and none of it is anything
+ *     the library scan reads. The issue report is filled by its own check, which runs after a
+ *     scan and has its own version (`ISSUE_CHECK_VERSION` in catalog/health.ts), and the update
+ *     verdicts are answers from a remote service that no reading of a chart could produce.
  */
-export const SCHEMA_VERSION = 11
+export const SCHEMA_VERSION = 12
 
 /**
  * The text columns stored twice: once as the chart says it, once as a reader sees it.
@@ -730,6 +739,119 @@ export function openCatalog(filePath: string, options: CatalogOptions = {}): Cat
 			addedAt INTEGER NOT NULL,
 			PRIMARY KEY (name, artist, charter)
 		) WITHOUT ROWID;
+		-- What the issue check last read off each chart, one row per chart it has read. Kept so
+		-- the report survives a restart: it used to live in a module variable, so the health marks
+		-- and the sidebar's count were blank on every launch until somebody ran the scan again.
+		--
+		-- A chart with nothing wrong has a row here and nothing else, and that is the point of
+		-- the table: it is how "1,192 of 1,204 charts are clean" becomes sayable, and how the
+		-- check after a scan knows which charts it has already read.
+		--
+		-- stamp is the scanner's own content stamp (charts.folderHash: a digest of names, sizes and
+		-- mtimes for a folder, the mtime for a .sng), taken just BEFORE the chart was read. A row
+		-- whose stamp equals the catalog's is a chart the scan did not touch, and is not read
+		-- again. NULL means "read, but not against a stamp anybody can vouch for", which is what a
+		-- repair writes: the next check reads that chart once more. catalog/health.ts argues it.
+		--
+		-- The four counts are stored because the tally, the sidebar's count and a Library page's
+		-- marks are asked for constantly and are each one seek or one short scan here. One writer
+		-- (catalog/health.ts) replaces a chart's row, its codes and its findings inside one
+		-- transaction, so the three cannot disagree.
+		--
+		-- NOT a foreign key to charts: a chart the library scan could not parse has no catalog
+		-- row and is exactly the chart this report most needs to name.
+		CREATE TABLE IF NOT EXISTS chart_health (
+			id INTEGER PRIMARY KEY,
+			path TEXT NOT NULL UNIQUE,
+			stamp TEXT,
+			checkVersion INTEGER NOT NULL,
+			checkedAt INTEGER NOT NULL,
+			blocking INTEGER NOT NULL DEFAULT 0,
+			quality INTEGER NOT NULL DEFAULT 0,
+			portability INTEGER NOT NULL DEFAULT 0,
+			fixable INTEGER NOT NULL DEFAULT 0
+		);
+		-- Every finding on a chart, exactly as the check flattened it, as one value of deflated
+		-- JSON, for the charts that have any. chart is chart_health.id.
+		--
+		-- One value per chart and not one row per finding, because a real library carries about
+		-- 110 findings a chart (24,151 on 219), nearly all of them charting notes that differ only
+		-- in a timestamp. As rows that is about 20 KB a chart, several times the catalog it would
+		-- sit in. Kept this way the whole report, these three tables and their indexes together,
+		-- measured 1.4 KB a chart over 20,000 generated charts with 108 findings each.
+		--
+		-- A table of its own and not a column of chart_health, because nothing counts from it:
+		-- every count is in chart_health and chart_issue_codes, and this is opened only to list
+		-- findings. As a column it sat on the same pages as the counts, so every pass over the
+		-- counts read the findings as well, and they are most of the report's bytes.
+		CREATE TABLE IF NOT EXISTS chart_findings (
+			chart INTEGER PRIMARY KEY,
+			findings BLOB NOT NULL
+		);
+		-- How many findings of each code a chart carries, one row per chart, code and severity:
+		-- about a dozen a chart where the findings themselves are a hundred. Every count a
+		-- Health page draws by group or by code is a GROUP BY over this, and paging through the
+		-- findings walks it to learn which charts to open and how far into each to start.
+		--
+		-- severity is the position in HEALTH_SEVERITIES (shared/health.ts), an integer so the
+		-- primary key reads worst first. severity, grp and fixable are Encore's grading of the
+		-- findings (shared/issue-labels.ts and shared/issue-fixes.ts); a change to those rules
+		-- rebuilds this table from the stored findings and re-reads no chart. See
+		-- regradeIfRulesChanged in catalog/health.ts.
+		--
+		-- chart is chart_health.id. WITHOUT ROWID because it is only ever reached through its
+		-- key or through the index below, which is what replacing or dropping one chart uses.
+		CREATE TABLE IF NOT EXISTS chart_issue_codes (
+			severity INTEGER NOT NULL,
+			code TEXT NOT NULL,
+			chart INTEGER NOT NULL,
+			grp TEXT NOT NULL,
+			findings INTEGER NOT NULL,
+			fixable INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (severity, code, chart)
+		) WITHOUT ROWID;
+		CREATE INDEX IF NOT EXISTS chart_issue_codes_chart ON chart_issue_codes(chart);
+		-- What Chorus said about each chart's version when the library was last checked against
+		-- it. See updates/library-store.ts.
+		--
+		-- chartHash is the local notes the verdict was reached about, and every read joins on it
+		-- as well as on the path: a chart that has since been replaced or edited carries a row
+		-- that describes something no longer on disk, and that row must count for nothing until
+		-- the chart is checked again. alternates is the JSON of the uploads on offer, and is '[]'
+		-- for every verdict but 'alternate'.
+		CREATE TABLE IF NOT EXISTS chart_updates (
+			path TEXT PRIMARY KEY,
+			chartHash TEXT NOT NULL,
+			verdict TEXT NOT NULL,
+			checkedAt INTEGER NOT NULL,
+			alternates TEXT NOT NULL DEFAULT '[]'
+		) WITHOUT ROWID;
+		-- A handful of single values that describe the catalog as a whole: when the issue check
+		-- and the update check last finished, and which grading rules the stored findings were
+		-- graded by. A table of its own because user_version holds one number and these are not
+		-- about the shape of anything.
+		CREATE TABLE IF NOT EXISTS catalog_meta (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		) WITHOUT ROWID;
+		-- A chart's reports go when its row goes, in the statement that removes the row.
+		--
+		-- A trigger and not a call beside each delete, because two callers already delete a row
+		-- (the scan, for a chart that has left the disk and for everything under a folder that is
+		-- not mounted, and chart:remove) and the next one would have to remember. A finding about
+		-- a chart that is not in the library, drawn beside one that is, is the report lying, and
+		-- this makes it something the database cannot be left saying.
+		--
+		-- It does not cover a chart that never had a row. The check prunes those itself: see
+		-- pruneHealth in catalog/health.ts.
+		CREATE TRIGGER IF NOT EXISTS charts_reports_ad AFTER DELETE ON charts BEGIN
+			DELETE FROM chart_issue_codes
+				WHERE chart IN (SELECT id FROM chart_health WHERE path = old.path);
+			DELETE FROM chart_findings
+				WHERE chart IN (SELECT id FROM chart_health WHERE path = old.path);
+			DELETE FROM chart_health WHERE path = old.path;
+			DELETE FROM chart_updates WHERE path = old.path;
+		END;
 		${SEARCH_VIEW_SQL}
 		${FTS_SQL}
 		${FTS_TRIGGERS_SQL}

@@ -338,6 +338,21 @@ function folderHash(dir: string): string {
 }
 
 /**
+ * The content stamp `scanChart` stores as a row's `folderHash`, for a chart of either shape.
+ *
+ * Exported for the issue check (catalog/health-runner.ts), which decides what it may skip by
+ * comparing this against the stamp it took the last time it read the chart. It has to be this
+ * function and not a second one that resembles it: the comparison is between a value the scanner
+ * wrote and a value the check wrote, and two rules that disagreed by a separator would make every
+ * chart look changed, or worse, none.
+ *
+ * Throws when the path cannot be read, exactly as the two branches of `scanChart` do.
+ */
+export function contentStamp(chart: FoundChart): string {
+  return chart.type === 'folder' ? folderHash(chart.path) : String(statSync(chart.path).mtimeMs)
+}
+
+/**
  * A row may be skipped only when the chart's content is unchanged AND it was produced by
  * the current parsing logic. The version half is what lets an improved scanner reach rows
  * whose files never change. Without it the content check matches forever and the old,
@@ -467,6 +482,15 @@ export interface ScanSummary {
   found: number
   /** Charts that threw during parse. Each kept whatever row it already had. */
   failed: number
+  /**
+   * Which charts those were.
+   *
+   * For the issue check that runs after a scan. It trusts a row's stamp to say whether the chart
+   * has changed, and these are the charts whose rows cannot be trusted that way: one that failed
+   * has either no row at all or the row an earlier, successful scan left, whose stamp describes
+   * files that have since changed into something that does not parse.
+   */
+  failedCharts: FoundChart[]
 }
 
 /**
@@ -539,7 +563,7 @@ export async function scanLibrary(
     })()
 
     const limiter = new Bottleneck({ maxConcurrent: SCAN_CONCURRENCY })
-    const failures: { path: string; message: string }[] = []
+    const failures: { chart: FoundChart; message: string }[] = []
     let done = 0
     let percent = 0
     await Promise.all(
@@ -554,7 +578,7 @@ export async function scanLibrary(
           } catch (err) {
             // Per-chart isolation: one unreadable/corrupt chart must not abort the whole scan.
             failures.push({
-              path: chart.path,
+              chart,
               message: err instanceof Error ? err.message : String(err)
             })
           } finally {
@@ -583,7 +607,11 @@ export async function scanLibrary(
     }
 
     report('complete', 100, 'done', failureMessage)
-    return { found: found.length, failed: failures.length }
+    return {
+      found: found.length,
+      failed: failures.length,
+      failedCharts: failures.map((f) => f.chart)
+    }
   } finally {
     // Only ever clear our own entry, on the same reasoning as the issue scan's: a scan started
     // after this one has already replaced the slot, and dropping it would leave the newer scan

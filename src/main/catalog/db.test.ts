@@ -211,6 +211,89 @@ describe('openCatalog', () => {
     expect(db.prepare('SELECT count(*) AS n FROM setlist_entries').get()).toEqual({ n: 1 })
     db.close()
   })
+  it('creates the report tables, and the trigger that ties them to a chart row', () => {
+    const db = openCatalog(tmpDb())
+    const named = (type: string): string[] =>
+      (
+        db.prepare('SELECT name FROM sqlite_master WHERE type = ?').all(type) as { name: string }[]
+      ).map((r) => r.name)
+    expect(named('table')).toEqual(
+      expect.arrayContaining(['chart_health', 'chart_issue_codes', 'chart_updates', 'catalog_meta'])
+    )
+    expect(named('trigger')).toContain('charts_reports_ad')
+    expect(named('index')).toContain('chart_issue_codes_chart')
+    db.close()
+  })
+  it('adds the report tables to a database that predates them, keeping its rows', () => {
+    // Created by the CREATE block that runs on every open, as favourites and setlists are, so
+    // the oldest catalog there is gets them without an ALTER.
+    const file = tmpDb()
+    makeV1Db(file)
+    const db = openCatalog(file)
+    for (const table of ['chart_health', 'chart_issue_codes', 'chart_updates', 'catalog_meta']) {
+      expect(() => db.prepare(`SELECT count(*) FROM ${table}`).get()).not.toThrow()
+    }
+    expect(db.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION)
+    expect(db.prepare('SELECT count(*) AS n FROM charts').get()).toEqual({ n: 1 })
+    db.close()
+  })
+  /**
+   * Schema 11 never shipped: it is what a build of this branch from before the report was kept
+   * wrote. It is the one catalog that reaches 12 with every column of `charts` already in
+   * place, so nothing in `migrate` has an ALTER to do, and the report tables have to arrive
+   * anyway. Rebuilt here by taking them back out of a current catalog.
+   */
+  it('brings a schema 11 catalog to 12, keeping its charts, favourites and dates', () => {
+    const file = tmpDb()
+    const before = openCatalog(file)
+    before
+      .prepare(
+        `INSERT INTO charts (path, chartType, folderHash, modifiedTime, name, addedAt)
+				 VALUES ('/lib/a', 'folder', 'h', 1, 'Everlong', 123)`
+      )
+      .run()
+    before
+      .prepare(`INSERT INTO favourites (name, artist, charter, addedAt) VALUES (?, ?, ?, ?)`)
+      .run('Everlong', '', '', 'now')
+    before.exec(`
+			DROP TRIGGER charts_reports_ad;
+			DROP TABLE chart_health; DROP TABLE chart_issue_codes;
+			DROP TABLE chart_updates; DROP TABLE catalog_meta;
+		`)
+    before.pragma('user_version = 11')
+    before.close()
+
+    const db = openCatalog(file)
+    expect(db.pragma('user_version', { simple: true })).toBe(12)
+    expect(db.prepare('SELECT path, name, addedAt FROM charts').all()).toEqual([
+      { path: '/lib/a', name: 'Everlong', addedAt: 123 }
+    ])
+    expect(db.prepare('SELECT count(*) AS n FROM favourites').get()).toEqual({ n: 1 })
+    expect(db.prepare('SELECT count(*) AS n FROM chart_health').get()).toEqual({ n: 0 })
+    db.close()
+  })
+  it('keeps the report across a close and a re-open', () => {
+    const file = tmpDb()
+    const first = openCatalog(file)
+    first
+      .prepare(
+        `INSERT INTO chart_health (path, stamp, checkVersion, checkedAt) VALUES (?, ?, 1, 5)`
+      )
+      .run('/lib/a', 's')
+    first
+      .prepare(
+        `INSERT INTO chart_issue_codes (severity, code, chart, grp, findings)
+				 VALUES (0, 'noAudio', 1, 'missing', 1)`
+      )
+      .run()
+    first.prepare(`INSERT INTO catalog_meta (key, value) VALUES ('health.checkedAt', '5')`).run()
+    first.close()
+    const db = openCatalog(file)
+    expect(db.prepare('SELECT count(*) AS n FROM chart_health').get()).toEqual({ n: 1 })
+    expect(db.prepare('SELECT count(*) AS n FROM chart_issue_codes').get()).toEqual({ n: 1 })
+    expect(db.prepare('SELECT value FROM catalog_meta').get()).toEqual({ value: '5' })
+    db.close()
+  })
   it('enables WAL mode', () => {
     const db = openCatalog(tmpDb())
     expect(db.pragma('journal_mode', { simple: true })).toBe('wal')
@@ -606,6 +689,47 @@ describe('a catalog left behind by every published schema version', () => {
             charter: EIGHT_TAG_CHARTER_TEXT,
             addedAt: NOW - 5_000
           }
+        ])
+        db.close()
+      })
+
+      /**
+       * The trigger is created by the same block as the tables, so a catalog from any version
+       * has it from its first open. This is the property it exists for, checked on a database
+       * that did not have it a moment ago: a chart's reports go in the statement that removes
+       * its row, and nobody else's do.
+       */
+      it("drops a chart's reports with its row, and only that chart's", () => {
+        const db = open()
+        const health = db.prepare(
+          `INSERT INTO chart_health (path, stamp, checkVersion, checkedAt)
+					 VALUES (?, 's', 1, 1) RETURNING id`
+        )
+        const code = db.prepare(
+          `INSERT INTO chart_issue_codes (severity, code, chart, grp, findings)
+					 VALUES (0, 'noAudio', ?, 'missing', 1)`
+        )
+        const update = db.prepare(
+          `INSERT INTO chart_updates (path, chartHash, verdict, checkedAt)
+					 VALUES (?, 'h', 'current', 1)`
+        )
+        const ids = new Map<string, number>()
+        for (const path of ['/lib/firestarter', '/lib/plain.sng']) {
+          const { id } = health.get(path) as { id: number }
+          ids.set(path, id)
+          code.run(id)
+          update.run(path)
+        }
+
+        db.prepare('DELETE FROM charts WHERE path = ?').run('/lib/firestarter')
+
+        for (const table of ['chart_health', 'chart_updates']) {
+          expect(db.prepare(`SELECT path FROM ${table}`).all()).toEqual([
+            { path: '/lib/plain.sng' }
+          ])
+        }
+        expect(db.prepare('SELECT chart FROM chart_issue_codes').all()).toEqual([
+          { chart: ids.get('/lib/plain.sng') }
         ])
         db.close()
       })

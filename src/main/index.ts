@@ -50,7 +50,7 @@ import {
 } from './catalog/queries'
 import { ScanRunner } from './catalog/scan-runner'
 import { cancelLibraryScan, scanChart, scanLibrary, type ScanSummary } from './catalog/scanner'
-import { cancelIssueScan, scanIssues, lastIssueReport } from './catalog/issues'
+import { HealthRunner } from './catalog/health-runner'
 import { LibraryWatcher } from './catalog/watcher'
 import type { ScoreFolderSource } from '../shared/score-folder'
 import {
@@ -85,6 +85,8 @@ import { registerIpc } from './ipc'
 import { AppUpdateService } from './app-update/service'
 import { detectUpdateTarget } from './app-update/target'
 import { UpdateService } from './updates/service'
+import { LibraryUpdateCheck } from './updates/library'
+import { outdatedCharts, updateMarks } from './updates/library-store'
 import { loadSettings, saveSettings } from './settings'
 import { windowAppearance } from './window-appearance'
 import type { JobProgress } from './shared-types'
@@ -151,6 +153,17 @@ function readPackageTypeMarker(): string | null {
     return null
   }
 }
+
+/** How long after launch the issue report is brought up to date: long enough to miss first paint. */
+const HEALTH_AT_LAUNCH_MS = 5_000
+
+/**
+ * How long after launch the daily Chorus check may first start, and how often a window left
+ * open asks whether a day has passed. A minute, so it never competes with the launch itself or
+ * with the first thing the user does; an hour, because the rule it serves is counted in days.
+ */
+const UPDATE_CHECK_AT_LAUNCH_MS = 60_000
+const UPDATE_CHECK_POLL_MS = 60 * 60 * 1000
 
 function createWindow(): void {
   // Read before the window exists, because three of the four things it decides are constructor
@@ -309,6 +322,8 @@ function wireIpc(): {
   plays: PlayWatcher
   scoreFiles: ScoreFileWatcher
   appUpdates: AppUpdateService
+  health: HealthRunner
+  libraryUpdates: LibraryUpdateCheck
 } {
   const settingsPath = join(app.getPath('userData'), 'settings.json')
   const db = openCatalog(join(app.getPath('userData'), 'catalog.db'))
@@ -318,6 +333,19 @@ function wireIpc(): {
   const send = (channel: string, data: unknown): void => {
     for (const win of BrowserWindow.getAllWindows()) win.webContents.send(channel, data)
   }
+
+  // The issue report and the check that keeps it. Built before the scan runner because a scan
+  // that settles hands its summary here; see `HealthRunner` for what it then reads and skips.
+  // Roots are read when a check starts, as every other reader of the library folders does, and
+  // the full check's progress rides on evAssetProgress under `issue-scan`, where the Issues view
+  // has always looked for it.
+  const health = new HealthRunner({
+    db,
+    roots: () => loadSettings(settingsPath).libraryFolders.map((f) => f.path),
+    platform: process.platform,
+    onEvent: (event) => send(IPC.evHealth, event),
+    onScanProgress: (p: JobProgress) => send(IPC.evAssetProgress, p)
+  })
 
   // Never two scans at once, and never a lost one: a start arriving mid-scan queues a single
   // follow-up, so a download landing mid-scan still shows up without a manual rescan. A cancel
@@ -334,7 +362,12 @@ function wireIpc(): {
           // Skipped on a cancel, which rejects instead of resolving: the sweep decides what to
           // delete from "no row references it", and a scan stopped partway has not finished
           // saying which rows there are.
-          .then((summary) => sweepArtCache(db, artDir, summary))
+          .then((summary) => {
+            sweepArtCache(db, artDir, summary)
+            // Unawaited: the scan is finished and its runner must be free to start the next
+            // one. The check reads only what this scan touched, and never rejects.
+            void health.afterScan(summary)
+          })
       )
     },
     abort: () => cancelLibraryScan(),
@@ -577,6 +610,32 @@ function wireIpc(): {
       autoUpdater.on('error', (err) => onError(err))
     }
   })
+
+  // The library-wide check against Chorus. It starts nothing here: bootstrap decides when an
+  // automatic run may be asked for, and `check` itself refuses one inside a day of the last.
+  const libraryUpdates = new LibraryUpdateCheck({
+    db,
+    onStatus: (status) => send(IPC.evUpdatesLibrary, status)
+  })
+
+  /**
+   * Put the rows a repair, or its undo, ended on into the stored report.
+   *
+   * Never throws. By the time this runs the repair has been made, verified against both of the
+   * chart's identities and reported by the framework as done; a failure to file its findings
+   * must not turn that into a rejection, which would tell the user the repair did not happen.
+   * The chart is read again by the check after the next scan either way.
+   */
+  const recordRepair = (
+    chartPath: string,
+    rows: Parameters<HealthRunner['recordChart']>[1]
+  ): void => {
+    try {
+      health.recordChart(chartPath, rows)
+    } catch (err) {
+      console.error(`Recording the repair of ${chartPath} in the health report failed:`, err)
+    }
+  }
 
   registerIpc(ipcMain, {
     getSettings: () => loadSettings(settingsPath),
@@ -896,19 +955,17 @@ function wireIpc(): {
     assetBatchCancel: () => assetQueue.cancel(),
     // Issue scan: roots are resolved from settings at call time; progress
     // is forwarded over evAssetProgress (same channel as other asset jobs).
-    scanIssues: () =>
-      scanIssues(
-        loadSettings(settingsPath).libraryFolders.map((f) => f.path),
-        (p: JobProgress) => send(IPC.evAssetProgress, p)
-      ),
-    cancelIssueScan: () => cancelIssueScan(),
+    scanIssues: () => health.full(),
+    // Stops whichever check is reading the library: this one, or the one that follows a scan.
+    cancelIssueScan: () => health.cancel(),
     // The one place the real home directory and platform enter the probe; detectChartLibraries
     // takes both as parameters so its tests can cover platforms this machine is not.
     // app.getPath('documents') goes through the Windows known-folder API, so a Documents folder
     // that OneDrive has redirected still resolves to where Clone Hero actually put the songs.
     detectLibraries: () =>
       detectChartLibraries(homedir(), process.platform, existsSync, app.getPath('documents')),
-    lastIssues: () => lastIssueReport(),
+    // From the catalog now, so it answers after a restart. Null until a check has finished.
+    lastIssues: () => health.report(),
     // Update checking. Rows come from the catalog at call time so a rescan since the last sweep
     // is picked up, and an empty `paths` means the whole library, the same "no payload means
     // everything" shape the issue scan uses.
@@ -940,6 +997,7 @@ function wireIpc(): {
           image: encodeSquareAlbumArt,
           onProgress: (p) => report(p.phase, p.percent)
         })
+        recordRepair(row.chartPath, rows)
         report('complete', 100, 'done')
         return rows
       } catch (err) {
@@ -988,6 +1046,7 @@ function wireIpc(): {
           },
           id
         )
+        recordRepair(backup.chartPath, rows)
         report('complete', 'done')
         return { chartPath: backup.chartPath, rows }
       } catch (err) {
@@ -1101,10 +1160,43 @@ function wireIpc(): {
           : await dialog.showOpenDialog(options)
         return result.canceled ? [] : result.filePaths
       }
-    })
+    }),
+    healthSummary: () => health.summary(),
+    healthBreakdown: () => health.breakdown(),
+    healthMarks: (paths) => health.marks(paths),
+    healthRows: (req) => health.rows(req),
+    // The same full check `scanIssues` runs. The rows it resolves with are dropped here, in
+    // main, which is the point of the channel: its caller draws counts.
+    checkHealth: async () => {
+      await health.full()
+      return health.summary()
+    },
+    updateLibraryStatus: () => libraryUpdates.status(),
+    checkLibraryUpdates: ({ full }) => libraryUpdates.check({ auto: false, full }),
+    cancelLibraryUpdateCheck: () => libraryUpdates.cancel(),
+    // Settings are read per call, because every offer says where the download path would put
+    // it and whether that place is taken, and all three inputs to that are settings the user
+    // can change: the default library folder, the folder-name pattern and the format. The rule
+    // itself is `offerFor`, written beside the store so it can be tested without Electron.
+    outdatedCharts: () => {
+      const settings = loadSettings(settingsPath)
+      const dest = settings.libraryFolders.find((f) => f.isDefault) ?? settings.libraryFolders[0]
+      return outdatedCharts(
+        db,
+        dest === undefined
+          ? null
+          : {
+              destDir: dest.path,
+              format: settings.downloadFormat,
+              folderName: settings.chartFolderName
+            },
+        existsSync
+      )
+    },
+    updateMarks: (paths) => updateMarks(db, paths)
   })
 
-  return { db, watcher, plays, scoreFiles, appUpdates }
+  return { db, watcher, plays, scoreFiles, appUpdates, health, libraryUpdates }
 }
 
 function bootstrap(): void {
@@ -1135,7 +1227,7 @@ function bootstrap(): void {
     // failures for the covers on its first paint, and nothing retries them.
     registerArtProtocol(artCacheDir())
 
-    const { db, watcher, plays, scoreFiles, appUpdates } = wireIpc()
+    const { db, watcher, plays, scoreFiles, appUpdates, health, libraryUpdates } = wireIpc()
     // Start the library watcher with the current folder paths.
     const initialFolders = loadSettings(
       join(app.getPath('userData'), 'settings.json')
@@ -1159,6 +1251,13 @@ function bootstrap(): void {
     })
     // Close on clean exit so WAL checkpoints back into the main db file.
     app.on('will-quit', () => {
+      clearTimeout(healthAtLaunch)
+      clearTimeout(firstUpdateCheck)
+      clearInterval(updateCheckTimer)
+      // Both stop reading and asking at once. What each had stored stays stored, which is what
+      // makes stopping them here safe: the next launch picks up the charts they did not reach.
+      health.cancel()
+      libraryUpdates.cancel()
       db.close()
       void watcher.stop()
       void plays.stop()
@@ -1178,6 +1277,30 @@ function bootstrap(): void {
     void appUpdates.check().catch((err: unknown) => {
       console.error('Update check failed:', err)
     })
+
+    // Bring the issue report up to date with the catalog, once the window has had its first
+    // few seconds to itself. On an ordinary launch this is one pass over the catalog that finds
+    // nothing due, 2.5 ms measured over 5,000 charts.
+    // The launch it exists for is the first one after upgrading to a build that keeps a
+    // report: the catalog is full, nothing has been read for issues, and without this the
+    // health marks would stay blank until something happened to start a scan. That one launch
+    // reads the whole library in the background, at about the cost of the scan that indexed it.
+    const healthAtLaunch = setTimeout(() => void health.incremental(), HEALTH_AT_LAUNCH_MS)
+
+    // The library-wide check against Chorus, by itself, at most once a day. `check` enforces
+    // the day; the hourly timer is only there for a window left open past it.
+    //
+    // Packaged builds only. A build run from source, the smoke walk and the measurement
+    // harnesses all open a real catalog and would otherwise each send a third party a few
+    // hundred requests nobody asked for. The channel that runs it on request works everywhere.
+    const askChorus = (): void => {
+      if (!app.isPackaged) return
+      void libraryUpdates.check({ auto: true }).catch((err: unknown) => {
+        console.error('Library update check failed:', err)
+      })
+    }
+    const firstUpdateCheck = setTimeout(askChorus, UPDATE_CHECK_AT_LAUNCH_MS)
+    const updateCheckTimer = setInterval(askChorus, UPDATE_CHECK_POLL_MS)
 
     app.on('activate', function () {
       // On macOS it's common to re-create a window in the app when the
