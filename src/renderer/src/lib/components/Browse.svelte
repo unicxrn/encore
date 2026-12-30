@@ -532,12 +532,14 @@
         : sent.exact
           ? 'is exactly'
           : 'contains'
+      // Worked out once, so what the chip draws and what it is called cannot come apart.
+      const value = sent.exclude ? `not ${sent.value}` : sent.value
       out.push({
         key: `text:${editor.field}`,
         name: editor.label,
-        reads: `${editor.label}: ${sent.exclude ? `not ${sent.value}` : sent.value}`,
+        reads: `${editor.label}: ${value}`,
         label: editor.label,
-        value: sent.exclude ? `not ${sent.value}` : sent.value,
+        value,
         says: `${editor.label} ${verb} "${sent.value}"`,
         editor,
         clear: (query) => {
@@ -628,6 +630,30 @@
     editing = null
   }
 
+  /** The filter row, and the Filter button in it, for handing the keyboard back. */
+  let filtersEl = $state<HTMLDivElement | null>(null)
+  let filterButtonEl = $state<HTMLButtonElement | null>(null)
+
+  /**
+   * Shut the open menu or editor from inside it, and give the keyboard back to what opened it.
+   *
+   * Opening one moves focus into it (see `floating`), so shutting it destroys the element that
+   * has focus, and focus then falls back to the document: a keyboard user who pressed Escape,
+   * or Apply, would be at the top of the window with the filter row to find again. The control
+   * that opened it is where they were. A chip that the edit just took away is not there to go
+   * back to, so the Filter button stands in for it.
+   *
+   * Not used for a press somewhere else on the page. That press has already said where the
+   * user is going, and pulling focus back here would be taking it off them.
+   */
+  function shut(): void {
+    const opener = filtersEl?.querySelector<HTMLElement>(
+      '.anchor.open .fchip-body, .anchor.open > .ghost'
+    )
+    closeFloating()
+    void tick().then(() => (opener?.isConnected ? opener : filterButtonEl)?.focus())
+  }
+
   /** The Filter button: shuts whatever it has open, and otherwise opens the menu. */
   function toggleMenu(): void {
     const wasOpen = menuOpen || editing?.anchor === FILTER_ANCHOR
@@ -684,7 +710,7 @@
         query.numbers[editor.range.max] = high
       })
     }
-    editing = null
+    shut()
   }
 
   function clearEditor(editor: Editor): void {
@@ -1116,7 +1142,7 @@
          One row holds everything that shapes the answer, and it wraps: the view is 535px wide at
          its narrowest (a 1121px window with the chart panel open) and 1708px at its widest.
          Measured rather than guessed, by scripts/measure-explore-header.mjs. -->
-    <div class="filters">
+    <div class="filters" bind:this={filtersEl}>
       <!-- Segments rather than a select, with the chosen one lit in its own colour: which
            instrument is being asked for is the first thing this view is read for, and a closed
            select shows it as grey text among five other grey controls. -->
@@ -1188,7 +1214,7 @@
           id="filter-{editor.id}"
           use:floating
           onkeydown={(e) => {
-            if (e.key === 'Escape') editing = null
+            if (e.key === 'Escape') shut()
           }}
         >
           {#if editor.kind === 'text'}
@@ -1325,6 +1351,7 @@
       <span class="anchor" class:open={menuOpen || editing?.anchor === FILTER_ANCHOR}>
         <button
           class="ghost"
+          bind:this={filterButtonEl}
           aria-expanded={menuOpen}
           aria-controls="filter-menu"
           onclick={toggleMenu}
@@ -1341,7 +1368,7 @@
             aria-label="Add a filter"
             use:floating
             onkeydown={(e) => {
-              if (e.key === 'Escape') menuOpen = false
+              if (e.key === 'Escape') shut()
             }}
           >
             {#each QUICK as editor (editor.id)}

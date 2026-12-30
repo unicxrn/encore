@@ -2081,6 +2081,37 @@ describe('Explore filter chips', () => {
     expect(open()).toBe(false)
   })
 
+  it('puts the keyboard in what it opens, and hands it back to what opened it', async () => {
+    // Opening an editor moves focus into it, so shutting one destroys the focused element and
+    // focus falls to the document: Escape or Apply would leave a keyboard user at the top of the
+    // window with the filter row to find again.
+    await show()
+    const button = screen.getByRole('button', { name: 'Filter' })
+    await openFilterMenu()
+    expect(document.activeElement).toBe(menuEntry('Genre'))
+    await fireEvent.keyDown(menuEntry('Genre'), { key: 'Escape' })
+    await waitFor(() => expect(document.activeElement).toBe(button))
+
+    await addFilter('Genre')
+    expect(document.activeElement).toBe(screen.getByLabelText('Genre contains'))
+    await type('Genre contains', 'Rock')
+    await apply()
+    // The editor hung off the Filter button, so that is where the keyboard goes back to.
+    await waitFor(() => expect(document.activeElement).toBe(button))
+
+    // Opened from its chip, it goes back to the chip, which is still there after an edit.
+    await fireEvent.click(await screen.findByRole('button', { name: 'Genre: Rock' }))
+    await type('Genre contains', 'Metal')
+    await apply()
+    await waitFor(() => expect(document.activeElement).toBe(filterChip('Genre: Metal')))
+
+    // And to the Filter button when the edit took the chip away.
+    await fireEvent.click(filterChip('Genre: Metal'))
+    await fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    await waitFor(() => expect(chips()).toEqual([]))
+    await waitFor(() => expect(document.activeElement).toBe(button))
+  })
+
   it('sends the advanced field a filter names, and reads the value back on its chip', async () => {
     await show()
     await addFilter('Genre')
@@ -2118,6 +2149,10 @@ describe('Explore filter chips', () => {
     await waitFor(() => expect(lastAdvanced().numbers.minLength).toBe('3'))
     expect(lastAdvanced().numbers.maxLength).toBe('6')
     expect(chips()).toEqual(['Length: 3 to 6 min'])
+    // The words on the chip are the same claim as its name: the field, then what it is held to.
+    expect(filterChip('Length: 3 to 6 min').textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Length3 to 6 min'
+    )
   })
 
   it('reads a range bounded at one end as that end, and assumes nothing about the other', async () => {
@@ -2239,6 +2274,9 @@ describe('Explore filter chips', () => {
     browseSearch.applyAdvanced()
 
     const chip = await screen.findByRole('button', { name: 'Genre: not Rock' })
+    // What is drawn, and not only what is read out: the name on the control and the words in it
+    // have to be the same claim.
+    expect(chip.querySelector('.fchip-value')?.textContent).toBe('not Rock')
     expect(chip.closest('.fchip')?.getAttribute('title')).toBe('Genre does not contain "Rock"')
   })
 
