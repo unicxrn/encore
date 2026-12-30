@@ -30,6 +30,9 @@ export const SettingsSchema = z.object({
   // The program the Launch button starts. Empty means nothing has been chosen; there is no probe
   // behind it, so empty is not "look for it" the way scoreFolder's empty is.
   gamePath: z.string().default(SETTINGS_DEFAULTS.gamePath),
+  // YARG's program, beside Clone Hero's. The default is what lets a settings.json from before
+  // the field existed load at all, and it loads as "not chosen".
+  yargPath: z.string().default(SETTINGS_DEFAULTS.yargPath),
   // The three appearance fields fall back instead of failing, which no other field here does.
   // `loadSettings` treats a file that does not parse as unreadable: it renames it aside and
   // starts from defaults, library folders included. A theme name this build has never heard of

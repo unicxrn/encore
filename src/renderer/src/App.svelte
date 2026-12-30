@@ -61,6 +61,13 @@
   import { matchShortcut, type ShortcutView } from './lib/shortcuts'
   import { surprise } from './lib/stores/surprise'
   import { playCharts } from './lib/preview/queue-entry'
+  import {
+    ALL_GAMES,
+    canLaunchGames,
+    chosenGames,
+    launchGame as startGame
+  } from './lib/stores/games'
+  import type { GameId } from '../../shared/game-launch'
   import { themeOf } from './lib/appearance'
   import type { Theme } from '../../shared/settings-defaults'
   import CommandPalette from './lib/components/CommandPalette.svelte'
@@ -119,6 +126,19 @@
   // The chart the metadata editor opens on when Library sends it one. Null is the editor's own
   // finder, which is what the sidebar row opens; it is cleared on the way there for that reason.
   let metadataChart = $state<ChartRecord | null>(null)
+  /**
+   * The Library selection Asset Studio was opened on, and null when it is on the whole library.
+   *
+   * Raw, because it can be every chart in the library and nothing here reads into a record.
+   * It belongs to one visit: the effect below drops it on any way out of the view, so the
+   * sidebar's Asset Studio row always opens the whole library. A chart page opened over the
+   * view leaves `view` alone, so coming back from one returns to the same selection. An effect
+   * and not a line in `goTo`, because several routes set `view` directly.
+   */
+  let assetScope = $state.raw<ChartRecord[] | null>(null)
+  $effect(() => {
+    if (view !== 'assets') assetScope = null
+  })
   let palette = $state<CommandPalette | null>(null)
 
   // The sidebar's labels, not the view ids. A bug report that says "Health view" can be matched
@@ -177,7 +197,7 @@
    * `window.encore` is read directly because the platform is a value on the bridge rather than a
    * channel, and it cannot change while the process runs.
    */
-  const canLaunchGame = typeof window === 'undefined' || window.encore?.platform !== 'darwin'
+  const canLaunchGame = canLaunchGames()
 
   /**
    * Start Clone Hero, or go and ask where it is.
@@ -187,17 +207,11 @@
    * they can say. A path that IS set is main's to check and to run, and its refusal is what the
    * note below shows.
    */
-  const launchGame = async (): Promise<void> => {
+  const launchGame = async (game: GameId = 'cloneHero'): Promise<void> => {
     topbarError = null
-    if ($settings.gamePath === '') {
-      goTo('settings')
-      return
-    }
-    try {
-      await encore().gameLaunch()
-    } catch (err) {
-      topbarError = errorHeadline(err)
-    }
+    const outcome = await startGame(game)
+    if (outcome.kind === 'unset') goTo('settings')
+    else if (outcome.kind === 'refused') topbarError = outcome.message
   }
 
   /**
@@ -637,14 +651,16 @@
           searchLibrary={(text, limit) => encore().catalogQuery({ search: text, limit })}
           conditions={{
             canLaunchGame,
-            gameChosen: $settings.gamePath !== '',
+            gameChosen: $chosenGames.some((game) => game.id === 'cloneHero'),
+            yargChosen: $chosenGames.some((game) => game.id === 'yarg'),
             hasLibraryFolder: $settings.libraryFolders.length > 0,
             scanning: $scanProgress?.status === 'running',
             theme: themeOf($settings),
             onExplore: view === 'browse' && detailChart === null
           }}
           actions={{
-            launchGame: () => void launchGame(),
+            launchGame: () => void launchGame('cloneHero'),
+            launchYarg: () => void launchGame('yarg'),
             surpriseMe: surpriseFromPalette,
             scanLibrary: scanFromPalette,
             importCharts: openImport,
@@ -663,14 +679,25 @@
            window controls. Both are `no-drag`, or a press would begin a window move instead. -->
         <div class="actions">
           {#if canLaunchGame}
-            <button
-              class="action"
-              onclick={() => void launchGame()}
-              ondblclick={(e) => e.stopPropagation()}
-            >
-              <Icon name="play" size={13} />
-              <span>Launch Clone Hero</span>
-            </button>
+            <!-- One button per game that has a program chosen. With none chosen it is Clone
+               Hero's, which goes to Settings: a title bar with no way to start a game at all
+               would hide that Encore can. -->
+            <!-- With two, each says only the game. Both spelled out are 280px of labels, and
+               at the 960px minimum that pushed the window controls 78px past the edge
+               (scripts/measure-top-bar.mjs with YARG=1). The play glyph still says what a
+               press does, and the name a screen reader gets is the whole sentence. -->
+            {#each $chosenGames.length > 0 ? $chosenGames : [ALL_GAMES[0]] as game (game.id)}
+              <button
+                class="action"
+                aria-label={game.launchLabel}
+                title={$chosenGames.length > 1 ? game.launchLabel : undefined}
+                onclick={() => void launchGame(game.id)}
+                ondblclick={(e) => e.stopPropagation()}
+              >
+                <Icon name="play" size={13} />
+                <span>{$chosenGames.length > 1 ? game.name : game.launchLabel}</span>
+              </button>
+            {/each}
           {/if}
           <button
             class="action"
@@ -779,6 +806,10 @@
                 onSelectChart={selectChart}
                 onImport={openImport}
                 onPlayAll={playRecords}
+                onOpenAssets={(charts) => {
+                  assetScope = charts
+                  view = 'assets'
+                }}
                 onEditMetadata={(chart) => {
                   metadataChart = chart
                   view = 'metadata'
@@ -790,7 +821,7 @@
                  whole purpose, and the chart page is one navigation away from there. -->
               <Setlists onSelectChart={selectChart} onPlayAll={playRecords} />
             {:else if view === 'assets'}
-              <Assets />
+              <Assets scopeCharts={assetScope} onClearScope={() => (assetScope = null)} />
             {:else if view === 'stats'}
               <Stats onNavigate={goTo} />
             {:else if view === 'tools'}
