@@ -67,25 +67,25 @@ describe('railWanted', () => {
     expect(railWanted(view, false)).toBe(false)
   })
 
-  it.each(['home', 'browse', 'library', 'setlists', 'assets', 'tools', 'duplicates'])(
+  it.each(['home', 'browse', 'library', 'setlists', 'tools', 'duplicates'])(
     'says yes on %s once a chart is selected',
     (view) => {
       expect(railWanted(view, true)).toBe(true)
     }
   )
 
-  // Settings, Insights and Metadata, by their view ids. Whatever is selected: the selection is
-  // kept, and the panel is back when the user returns to a view that draws it.
-  it.each(['settings', 'stats', 'metadata'])(
+  // Settings, Insights, Metadata and Asset Studio, by their view ids. Whatever is selected: the
+  // selection is kept, and the panel is back when the user returns to a view that draws it.
+  it.each(['settings', 'stats', 'metadata', 'assets'])(
     'says no on %s whatever is selected, because that view never draws the panel',
     (view) => {
       expect(railWanted(view, true)).toBe(false)
     }
   )
 
-  // Three and only three. A fourth view added to the set would take the panel off a list, and
-  // the loop above would go on passing because it only asks about the three it names.
-  it('names exactly three views, so a fourth cannot join them quietly', () => {
-    expect([...PANELLESS_VIEWS].sort()).toEqual(['metadata', 'settings', 'stats'])
+  // Four and only four. A fifth view added to the set would take the panel off a list, and
+  // the loop above would go on passing because it only asks about the four it names.
+  it('names exactly four views, so a fifth cannot join them quietly', () => {
+    expect([...PANELLESS_VIEWS].sort()).toEqual(['assets', 'metadata', 'settings', 'stats'])
   })
 })

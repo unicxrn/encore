@@ -44,7 +44,9 @@
  *                   cannot be reached at present and says so and stops; the leg itself explains
  *                   why, and nothing in this file can put it right.
  *     MODE=scan     a scan running, which is what Home shows for the whole of a first scan
- *     MODE=welcome  the first-run folder picker, with a candidate found
+ *     MODE=welcome  the first-run folder picker, with a candidate found. FOUND=1 to 4 says how
+ *                   many: Clone Hero's own folder, then up to three from YARG's settings, which
+ *                   is the most main ever sends. THEME= and SHOT=file.png draw it for looking at
  *     MODE=nothing  the same picker with nothing detected, so it asks for a folder by hand
  *     MODE=tour     the welcome tour, over the picker, on every one of its five screens
  *
@@ -75,12 +77,27 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 
 const [width, height] = (process.env.SIZE || '1280x800').split('x').map(Number)
 const mode = process.env.MODE || 'full'
+// How many folders the picker's probe found, for MODE=welcome. One is what it has always been.
+const found = Math.min(4, Math.max(1, Number(process.env.FOUND) || 1))
+const theme = ['violet', 'midnight', 'light'].includes(process.env.THEME)
+  ? process.env.THEME
+  : 'violet'
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'encore-measure-'))
 const preloadPath = path.join(scratch, 'preload.cjs')
 
 fs.writeFileSync(
   preloadPath,
   `const MODE = ${JSON.stringify(mode)}
+const FOUND = ${JSON.stringify(found)}
+// What main sends at most: Clone Hero's default folder, then three from YARG's settings. The
+// YARG paths are the lengths real ones are, a second drive and a launcher's own folder, and the
+// last is capped so the list shows a count that is a floor.
+const CANDIDATES = [
+  { path: '/home/player/.clonehero/Songs', source: 'cloneHero', chartCount: 207, countCapped: false },
+  { path: '/mnt/storage/music/YARG Songs/Customs and full album packs', source: 'yarg', chartCount: 1000, countCapped: true },
+  { path: '/home/player/.local/share/YARC/Setlists/community', source: 'yarg', chartCount: 64, countCapped: false },
+  { path: '/mnt/storage/music/Rhythm game charts/Not sorted yet', source: 'yarg', chartCount: 0, countCapped: false }
+]
 const settings = {
   // 'nofolder' is the state that renders Welcome instead of Home; every other mode has one.
   libraryFolders: MODE === 'nofolder' || MODE === 'welcome' || MODE === 'nothing' || MODE === 'tour'
@@ -93,7 +110,8 @@ const settings = {
   previewVolume: 50,
   // The tour is a layer over whatever is underneath, so it is the one thing this flag decides.
   tourSeen: MODE !== 'tour',
-  lastSeenVersion: '9.9.9'
+  lastSeenVersion: '9.9.9',
+  theme: ${JSON.stringify(theme)}
 }
 
 // Enough of a ChartRecord for a row to draw, in the three states DiffPips tells apart: rated,
@@ -136,8 +154,7 @@ const answers = {
   catalogScanCancel: () => undefined,
   catalogFacets: () => ({ artists: [], genres: [], charters: [], years: [] }),
   // The picker's probe. 'nothing' is the branch that found no Clone Hero folder at all.
-  libraryDetect: () =>
-    MODE === 'nothing' ? [] : [{ path: '/home/player/.clonehero/Songs', chartCount: 207, countCapped: false }],
+  libraryDetect: () => (MODE === 'nothing' ? [] : CANDIDATES.slice(0, FOUND)),
   pickFolder: () => null,
   playSummaries: () => [],
   playLifetime: () => ({ available: false, reason: 'noFile', entries: [] }),
@@ -370,9 +387,13 @@ const LANDING = `(() => {
 /**
  * The first-run card, and the tour over it.
  *
- * `overflows` is the one that matters on a short window: the picker is centred in the view, so a
- * card taller than the box it is centred in is a card with its button below the fold and no
- * scrollbar to reach it.
+ * `overflowsBy` is how much taller the card is than the box it sits in. The picker scrolls, so
+ * a card taller than a short window is allowed, and what is asked instead is whether both ends
+ * of it can be reached: `topCut` is how far the card's top is above the top of the scroller with
+ * the scroller at rest, which is what a card centred by its container does to its top half, and
+ * `reach` is how far the last button is past the bottom after scrolling all the way down.
+ * `outside` is anything in the card drawn past its edges, which a long path is the likeliest to
+ * do.
  */
 const FIRSTRUN = `(() => {
   const round = (n) => Math.round(n)
@@ -392,7 +413,37 @@ const FIRSTRUN = `(() => {
     height: round(b.getBoundingClientRect().height),
     clipped: b.scrollWidth > b.clientWidth + 1
   }))
+  const scroller = document.querySelector('.welcome')
+  let topCut = null
+  let reach = null
+  const outside = []
+  if (card && scroller) {
+    scroller.scrollTop = 0
+    const pane = scroller.getBoundingClientRect()
+    topCut = round(pane.top - card.getBoundingClientRect().top)
+    const edges = card.getBoundingClientRect()
+    for (const el of card.querySelectorAll('*')) {
+      const r = el.getBoundingClientRect()
+      if (r.width === 0 && r.height === 0) continue
+      if (r.right > edges.right + 0.5 || r.left < edges.left - 0.5) {
+        outside.push((el.className || el.tagName).toString().split(' ')[0] + ' by ' + round(Math.max(r.right - edges.right, edges.left - r.left)) + 'px')
+      }
+    }
+    scroller.scrollTop = scroller.scrollHeight
+    const last = [...card.querySelectorAll('button')].pop()
+    reach = last ? round(last.getBoundingClientRect().bottom - pane.bottom) : null
+    scroller.scrollTop = 0
+  }
   return {
+    found: card ? card.querySelectorAll('.found').length : 0,
+    counts: card ? [...card.querySelectorAll('.count')].map((c) => ({
+      says: [...c.children].map((part) => part.textContent.trim()).join(' '),
+      lines: round(c.getBoundingClientRect().height / parseFloat(getComputedStyle(c).lineHeight))
+    })) : [],
+    topCut,
+    reach,
+    outside,
+    theme: document.documentElement.dataset.theme,
     viewWidth: round(box.width),
     viewHeight: round(box.height),
     card: shape(card),
@@ -456,18 +507,49 @@ app.whenReady().then(async () => {
       return
     }
     const shape = await evalIn(win, FIRSTRUN)
-    console.log(`window ${width}x${height}  view ${shape.viewWidth}x${shape.viewHeight}  ${mode}`)
+    const faults = []
+    console.log(
+      `window ${width}x${height}  view ${shape.viewWidth}x${shape.viewHeight}  ${mode}  ${shape.found} found  ${shape.theme}`
+    )
     console.log(
       `  card          ${shape.card.width}x${shape.card.height}, top ${shape.card.top}, bottom ${shape.card.bottom}`
     )
     console.log(
-      `  fits          ${shape.overflowsBy <= 0 ? 'yes' : `NO, ${shape.overflowsBy}px past the box`}`
+      `  fits          ${shape.overflowsBy <= 0 ? 'yes' : `no, ${shape.overflowsBy}px taller than the box, and it scrolls`}`
     )
+    console.log(
+      `  reachable     top ${shape.topCut > 0 ? `CUT by ${shape.topCut}px` : 'yes'}, last button ${shape.reach > 0 ? `${shape.reach}px PAST THE END` : 'yes'}`
+    )
+    if (shape.topCut > 0) faults.push(`the top ${shape.topCut}px of the card cannot be scrolled to`)
+    if (shape.reach > 0) faults.push(`the last button ends ${shape.reach}px below the scroller`)
     console.log(
       `  buttons       ${shape.buttons.map((b) => `${b.label} ${b.width}x${b.height}${b.clipped ? ' CLIPPED' : ''}`).join(', ')}`
     )
+    for (const b of shape.buttons) if (b.clipped) faults.push(`button "${b.label}" is clipped`)
+    console.log('  folders')
+    for (const c of shape.counts) {
+      console.log(`    ${c.lines} line${c.lines === 1 ? ' ' : 's'}  ${c.says}`)
+      if (c.lines > 1) faults.push(`"${c.says}" took ${c.lines} lines`)
+    }
+    for (const o of shape.outside) faults.push(`drawn outside the card: ${o}`)
     console.log(`  sideways      document ${shape.docSidewaysBy}px`)
-    app.exit(0)
+    if (shape.docSidewaysBy > 0)
+      faults.push(`the document scrolls sideways by ${shape.docSidewaysBy}px`)
+    if (process.env.SHOT) {
+      // The settings record above names a version that is not this build's, so the what's new
+      // panel is over the picker. It does not move the card, which is why the numbers above
+      // are taken with it up, and it would be the whole of the picture.
+      await evalIn(
+        win,
+        `[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Done')?.click(), 1`
+      )
+      await sleep(600)
+      fs.writeFileSync(process.env.SHOT, (await win.webContents.capturePage()).toPNG())
+      console.log(`  drawn to      ${process.env.SHOT}`)
+    }
+    for (const f of faults) console.log(`  FAULT         ${f}`)
+    console.log(faults.length === 0 ? '  faults        none' : `  faults        ${faults.length}`)
+    app.exit(faults.length === 0 ? 0 : 1)
     return
   }
 

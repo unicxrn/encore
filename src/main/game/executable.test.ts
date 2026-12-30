@@ -38,16 +38,21 @@ describe('gameLaunchSupported', () => {
   // different mechanism, and the owner has no Mac to check either on.
   it('says no to macOS rather than guessing at a bundle', () => {
     expect(gameLaunchSupported('darwin')).toBe(false)
-    const report = inspectGameExecutable('/Applications/Clone Hero.app', 'darwin', () => {
-      throw new Error('nothing should be stat-ed on an unsupported platform')
-    })
+    const report = inspectGameExecutable(
+      'cloneHero',
+      '/Applications/Clone Hero.app',
+      'darwin',
+      () => {
+        throw new Error('nothing should be stat-ed on an unsupported platform')
+      }
+    )
     expect(report.supported).toBe(false)
     expect(report.usable).toBe(false)
     expect(describeGameExecutable(report)).toContain('does not launch Clone Hero on macOS')
   })
 
   it('says no to a platform it has never heard of, by name', () => {
-    const report = inspectGameExecutable('/opt/clonehero', 'freebsd', () => facts())
+    const report = inspectGameExecutable('cloneHero', '/opt/clonehero', 'freebsd', () => facts())
     expect(report.usable).toBe(false)
     expect(describeGameExecutable(report)).toBe(
       'Encore does not know how to launch Clone Hero on freebsd.'
@@ -57,7 +62,7 @@ describe('gameLaunchSupported', () => {
 
 describe('inspectGameExecutable: Linux', () => {
   it('accepts a file with an execute bit, which is what an AppImage is once it can run', () => {
-    const report = inspectGameExecutable('/home/u/Clone Hero.AppImage', 'linux', () =>
+    const report = inspectGameExecutable('cloneHero', '/home/u/Clone Hero.AppImage', 'linux', () =>
       facts({ mode: 0o755 })
     )
     expect(report).toMatchObject({ kind: 'file', executable: true, usable: true })
@@ -72,7 +77,7 @@ describe('inspectGameExecutable: Linux', () => {
    * into a button that never works and never says why.
    */
   it('refuses a file nothing can start, and says what to do about it', () => {
-    const report = inspectGameExecutable('/home/u/CloneHero.AppImage', 'linux', () =>
+    const report = inspectGameExecutable('cloneHero', '/home/u/CloneHero.AppImage', 'linux', () =>
       facts({ mode: 0o644 })
     )
     expect(report).toMatchObject({ kind: 'file', executable: false, usable: false })
@@ -80,7 +85,7 @@ describe('inspectGameExecutable: Linux', () => {
   })
 
   it('refuses the folder the program lives in, rather than the program', () => {
-    const report = inspectGameExecutable('/opt/clonehero', 'linux', () =>
+    const report = inspectGameExecutable('cloneHero', '/opt/clonehero', 'linux', () =>
       facts({ isFile: () => false, isDirectory: () => true, mode: 0o755 })
     )
     expect(report).toMatchObject({ kind: 'directory', usable: false })
@@ -90,13 +95,13 @@ describe('inspectGameExecutable: Linux', () => {
   })
 
   it('refuses a path with nothing at it', () => {
-    const report = inspectGameExecutable('/opt/gone', 'linux', missing)
+    const report = inspectGameExecutable('cloneHero', '/opt/gone', 'linux', missing)
     expect(report).toMatchObject({ kind: 'missing', usable: false })
     expect(describeGameExecutable(report)).toBe('There is nothing at /opt/gone.')
   })
 
   it('treats an unanswered setting as unanswered rather than as a missing file', () => {
-    const report = inspectGameExecutable('', 'linux', () => {
+    const report = inspectGameExecutable('cloneHero', '', 'linux', () => {
       throw new Error('an empty setting names no path to stat')
     })
     expect(report.usable).toBe(false)
@@ -106,8 +111,11 @@ describe('inspectGameExecutable: Linux', () => {
 
 describe('inspectGameExecutable: Windows', () => {
   it('accepts a .exe whatever its mode bits say, because NTFS has none', () => {
-    const report = inspectGameExecutable('C:\\Games\\Clone Hero\\Clone Hero.exe', 'win32', () =>
-      facts({ mode: 0o644 })
+    const report = inspectGameExecutable(
+      'cloneHero',
+      'C:\\Games\\Clone Hero\\Clone Hero.exe',
+      'win32',
+      () => facts({ mode: 0o644 })
     )
     expect(report.usable).toBe(true)
     expect(report.executable).toBe(false)
@@ -118,19 +126,73 @@ describe('inspectGameExecutable: Windows', () => {
   // `shell: true` either, and `shell: true` is what game/launch.ts exists to never do.
   it('refuses a .bat and a .cmd', () => {
     for (const path of ['C:\\Games\\play.bat', 'C:\\Games\\play.cmd']) {
-      const report = inspectGameExecutable(path, 'win32', () => facts())
+      const report = inspectGameExecutable('cloneHero', path, 'win32', () => facts())
       expect(report.usable).toBe(false)
       expect(describeGameExecutable(report)).toContain('is not a .exe')
     }
   })
 
   it('refuses the install folder, and names the thing to pick instead', () => {
-    const report = inspectGameExecutable('C:\\Games\\Clone Hero', 'win32', () =>
+    const report = inspectGameExecutable('cloneHero', 'C:\\Games\\Clone Hero', 'win32', () =>
       facts({ isFile: () => false, isDirectory: () => true })
     )
     expect(describeGameExecutable(report)).toBe(
       'C:\\Games\\Clone Hero is a folder. Choose the .exe inside it.'
     )
+  })
+})
+
+/**
+ * The same rules, asked about YARG.
+ *
+ * Nothing in the judgement depends on the game, and these exist to pin the one thing that does:
+ * the sentence names the game that was asked about. A report about YARG that said Clone Hero
+ * would send somebody to fix the wrong row.
+ */
+describe('inspectGameExecutable: YARG', () => {
+  const YARG = '/home/u/YARC/YARG Installs/0d2f/installation/YARG'
+
+  it('carries the game into the report, and into every sentence drawn from it', () => {
+    const usable = inspectGameExecutable('yarg', YARG, 'linux', () => facts({ mode: 0o755 }))
+    expect(usable).toMatchObject({ game: 'yarg', kind: 'file', usable: true })
+    expect(describeGameExecutable(usable)).toBe(`Encore starts YARG with ${YARG}.`)
+
+    const unset = inspectGameExecutable('yarg', '', 'linux', missing)
+    expect(describeGameExecutable(unset)).toContain('No YARG chosen yet')
+
+    const mac = inspectGameExecutable('yarg', '/Applications/YARG.app', 'darwin', missing)
+    expect(describeGameExecutable(mac)).toContain('does not launch YARG on macOS')
+
+    const script = inspectGameExecutable('yarg', 'C:\\Games\\yarg.cmd', 'win32', () => facts())
+    expect(describeGameExecutable(script)).toBe(
+      'C:\\Games\\yarg.cmd is not a .exe. Choose the program Windows starts YARG with.'
+    )
+  })
+
+  it('never says Clone Hero about a YARG path, in any state', () => {
+    const states: [string, NodeJS.Platform, () => PathFacts | null][] = [
+      ['', 'linux', missing],
+      [YARG, 'linux', missing],
+      [YARG, 'linux', () => facts({ isFile: () => false, isDirectory: () => true })],
+      [YARG, 'linux', () => facts({ mode: 0o644 })],
+      [YARG, 'linux', () => facts({ mode: 0o755 })],
+      ['C:\\YARG\\YARG.exe', 'win32', () => facts()],
+      ['C:\\YARG\\YARG.txt', 'win32', () => facts()],
+      ['C:\\YARG', 'win32', () => facts({ isFile: () => false, isDirectory: () => true })],
+      [YARG, 'darwin', missing],
+      [YARG, 'freebsd', missing]
+    ]
+    for (const [path, platform, stat] of states) {
+      const sentence = describeGameExecutable(inspectGameExecutable('yarg', path, platform, stat))
+      expect(sentence, sentence).not.toContain('Clone Hero')
+    }
+  })
+
+  // The other direction, so the first test cannot pass by every sentence having lost its name.
+  it('still says Clone Hero about a Clone Hero path', () => {
+    const report = inspectGameExecutable('cloneHero', '', 'linux', missing)
+    expect(report.game).toBe('cloneHero')
+    expect(describeGameExecutable(report)).toContain('No Clone Hero chosen yet')
   })
 })
 
@@ -148,9 +210,9 @@ describe('inspectGameExecutable: against a real directory', () => {
     const path = join(dir, 'Clone Hero.AppImage')
     writeFileSync(path, 'not really an AppImage')
     chmodSync(path, 0o644)
-    expect(inspectGameExecutable(path, 'linux').usable).toBe(false)
+    expect(inspectGameExecutable('cloneHero', path, 'linux').usable).toBe(false)
     chmodSync(path, 0o755)
-    expect(inspectGameExecutable(path, 'linux')).toMatchObject({
+    expect(inspectGameExecutable('cloneHero', path, 'linux')).toMatchObject({
       kind: 'file',
       executable: true,
       usable: true
@@ -161,7 +223,7 @@ describe('inspectGameExecutable: against a real directory', () => {
     const dir = tmpDir('game-exec-dir')
     const path = join(dir, 'Clone Hero')
     mkdirSync(path)
-    expect(inspectGameExecutable(path, 'linux').kind).toBe('directory')
+    expect(inspectGameExecutable('cloneHero', path, 'linux').kind).toBe('directory')
   })
 })
 

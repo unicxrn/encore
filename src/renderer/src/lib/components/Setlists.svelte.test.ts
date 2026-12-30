@@ -122,6 +122,44 @@ describe('Setlists: the open setlist', () => {
   })
 })
 
+describe('Setlists: playing one', () => {
+  it('hands over the charts the library holds, in the setlist order, and none it does not', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller', 'YYZ'])])
+    const everlong = record('/lib/Everlong', 200_000)
+    const yyz = record('/lib/YYZ', 260_000)
+    stubBridge({ setlistsCharts: vi.fn().mockResolvedValue([everlong, null, yyz]) })
+    const onPlayAll = vi.fn()
+    render(Setlists, { onPlayAll })
+
+    const play = await screen.findByRole('button', { name: 'Play all' })
+    // Two of three: the button says so before it is pressed, where a queue that came up short
+    // would otherwise be the first the user heard of it.
+    expect(play.getAttribute('title')).toContain('2 of 3')
+    await fireEvent.click(play)
+
+    expect(onPlayAll).toHaveBeenCalledTimes(1)
+    expect(onPlayAll.mock.calls[0][0]).toEqual([everlong, yyz])
+  })
+
+  it('draws no Play all for a setlist with nothing the library holds', async () => {
+    setlists.set([list('a', 'Friday night', ['Painkiller'])])
+    stubBridge({ setlistsCharts: vi.fn().mockResolvedValue([null]) })
+    render(Setlists, { onPlayAll: vi.fn() })
+    await waitFor(() => expect(screen.getAllByText('Not in your library')).toHaveLength(1))
+
+    expect(screen.queryByRole('button', { name: 'Play all' })).toBeNull()
+  })
+
+  it('draws no Play all when nothing was given to play with', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong'])])
+    stubBridge({ setlistsCharts: vi.fn().mockResolvedValue([record('/lib/Everlong', 200_000)]) })
+    render(Setlists)
+    await waitFor(() => expect(document.querySelectorAll('.s-row')).toHaveLength(1))
+
+    expect(screen.queryByRole('button', { name: 'Play all' })).toBeNull()
+  })
+})
+
 describe('Setlists: a chart the library does not hold', () => {
   it('still draws the entry, and says which one is missing', async () => {
     setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller'])])

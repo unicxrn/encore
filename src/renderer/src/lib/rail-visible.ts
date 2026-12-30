@@ -1,13 +1,23 @@
 /**
  * The views that never draw the chart panel, whatever is selected.
  *
- * Settings, Insights and Metadata. None of the three lists charts to pick from, and each wants
- * the width: Settings is a form, Insights is a page of figures, and Metadata is an editor with a
- * table of its own. A panel beside them would be 374px spent on a chart the screen is not
- * about. The ids are the view ids (`stats` is Insights), spelled here as strings because this
+ * Settings, Insights, Metadata and Asset Studio. None of the first three lists charts to pick
+ * from, and each wants the width: Settings is a form, Insights is a page of figures, and Metadata
+ * is an editor with a table of its own. A panel beside them would be 374px spent on a chart the
+ * screen is not about.
+ *
+ * Asset Studio does list charts, and has an inspector of its own for the one that is open. The
+ * panel beside both left its list 191px at a 1121px window, with the batch button hanging 51px
+ * out of the pane (scripts/measure-assets.mjs, LEG=panel), and showed a second chart beside the
+ * one being worked on. The ids are the view ids (`stats` is Insights), spelled here as strings because this
  * file is read by a test project that cannot compile the component the id type lives in.
  */
-export const PANELLESS_VIEWS: ReadonlySet<string> = new Set(['settings', 'stats', 'metadata'])
+export const PANELLESS_VIEWS: ReadonlySet<string> = new Set([
+  'settings',
+  'stats',
+  'metadata',
+  'assets'
+])
 
 /**
  * Whether the chart panel belongs in the document at all: a chart is selected, and the view is

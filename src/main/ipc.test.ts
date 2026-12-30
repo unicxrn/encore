@@ -142,6 +142,7 @@ const deps = (): IpcDeps => ({
   pickFolder: vi.fn().mockResolvedValue('/picked'),
   pickExecutable: vi.fn().mockResolvedValue('/opt/clonehero/Clone Hero'),
   gameExecutableReport: vi.fn().mockReturnValue({
+    game: 'cloneHero',
     path: '/opt/clonehero/Clone Hero',
     platform: 'linux',
     supported: true,
@@ -1438,30 +1439,68 @@ describe('registerIpc', () => {
     const ipc = fakeIpc()
     const d = deps()
     registerIpc(ipc as never, d)
+    // A payload that names no game is about Clone Hero, which is what it meant before YARG.
     await ipc.invoke(IPC.gameExecutable, { path: '/opt/clonehero/Clone Hero' })
-    expect(d.gameExecutableReport).toHaveBeenCalledWith({ path: '/opt/clonehero/Clone Hero' })
+    expect(d.gameExecutableReport).toHaveBeenCalledWith({
+      path: '/opt/clonehero/Clone Hero',
+      game: 'cloneHero'
+    })
     // No payload, and an empty path, are the same question: what do you make of what is stored.
     // The Settings row asks it on mount, before anyone has picked anything.
     await ipc.invoke(IPC.gameExecutable, undefined)
-    expect(d.gameExecutableReport).toHaveBeenLastCalledWith({ path: '' })
+    expect(d.gameExecutableReport).toHaveBeenLastCalledWith({ path: '', game: 'cloneHero' })
     // Not a string is not a path. Parsed rather than trusted, like every other payload here.
     await expect(ipc.invoke(IPC.gameExecutable, { path: 42 })).rejects.toThrow()
   })
 
-  /**
-   * The launch takes no payload, and that is the security property rather than a convenience.
-   *
-   * A channel that accepted a path would be a channel for running any program on the machine
-   * from the renderer. This one runs the stored setting, which main read from its own file and
-   * checked itself, so there is nothing here a compromised renderer could name.
-   */
-  it('runs the stored game and refuses to carry a path from the renderer', async () => {
+  it('routes game:executable for YARG, and refuses a game it has never heard of', async () => {
     const ipc = fakeIpc()
     const d = deps()
     registerIpc(ipc as never, d)
-    await ipc.invoke(IPC.gameLaunch, '/bin/sh')
-    expect(d.launchGame).toHaveBeenCalledTimes(1)
-    expect(d.launchGame).toHaveBeenCalledWith()
+    await ipc.invoke(IPC.gameExecutable, { path: '/opt/yarg/YARG', game: 'yarg' })
+    expect(d.gameExecutableReport).toHaveBeenCalledWith({ path: '/opt/yarg/YARG', game: 'yarg' })
+    // The game picks a field out of the settings record in main, so it is one of the two names
+    // or it is nothing: a third would index the record with a key nobody chose.
+    await expect(ipc.invoke(IPC.gameExecutable, { path: '', game: 'gamePath' })).rejects.toThrow()
+    expect(d.gameExecutableReport).toHaveBeenCalledTimes(1)
+  })
+
+  /**
+   * The launch takes a game and no path, and that is the security property rather than a
+   * convenience.
+   *
+   * A channel that accepted a path would be a channel for running any program on the machine
+   * from the renderer. This one runs a stored setting, which main read from its own file and
+   * checked itself, so the most a compromised renderer can name is which of two programs the
+   * user already chose.
+   */
+  it('starts the game it is asked for, and Clone Hero when it is asked for nothing', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.gameLaunch, { game: 'yarg' })
+    expect(d.launchGame).toHaveBeenLastCalledWith('yarg')
+    await ipc.invoke(IPC.gameLaunch, { game: 'cloneHero' })
+    expect(d.launchGame).toHaveBeenLastCalledWith('cloneHero')
+    // What the title bar sent before there were two games, and what it still sends until it is
+    // taught the second.
+    await ipc.invoke(IPC.gameLaunch)
+    expect(d.launchGame).toHaveBeenLastCalledWith('cloneHero')
+    expect(d.launchGame).toHaveBeenCalledTimes(3)
+  })
+
+  /**
+   * Mutation: `z.object` in place of `z.strictObject` strips the path and starts YARG, which
+   * fails the second expectation; dropping the parse altogether fails all three.
+   */
+  it('refuses to carry a path from the renderer, in any of the shapes one could arrive in', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await expect(ipc.invoke(IPC.gameLaunch, '/bin/sh')).rejects.toThrow()
+    await expect(ipc.invoke(IPC.gameLaunch, { game: 'yarg', path: '/bin/sh' })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.gameLaunch, { game: '/bin/sh' })).rejects.toThrow()
+    expect(d.launchGame).not.toHaveBeenCalled()
   })
 
   it('lets a refused launch reach the renderer as a rejection', async () => {

@@ -47,6 +47,8 @@
  *                    outside the home directory, so it is drawn at its full length) or none
  *     UPDATE=        idle, checking, current, available, downloading, ready, error, snap or deb
  *     GAME=          set, unset, long or broken (a stored path with nothing at it any more)
+ *     YARG=          the same four for the YARG row. Unset unless said, which is where every
+ *                    user starts and what every picture before 0.5 was of
  *     SCORES=        found, missing, empty or unknown
  *     ARMED=         clear or remove: press that control once first, so the row is measured
  *                    carrying its warning and its second label
@@ -112,6 +114,7 @@ const single = {
   paths: pick(process.env.PATHS, ['ordinary', 'long', 'none']),
   update: pick(process.env.UPDATE, UPDATES),
   game: pick(process.env.GAME, ['set', 'unset', 'long', 'broken']),
+  yarg: pick(process.env.YARG, ['unset', 'set', 'long', 'broken']),
   scores: pick(process.env.SCORES, ['found', 'missing', 'empty', 'unknown']),
   armed: pick(process.env.ARMED, ['', 'clear', 'remove'])
 }
@@ -154,6 +157,19 @@ const GAMES = {
     usable: true
   },
   broken: { path: HOME + '/Games/CloneHero/clonehero', kind: 'missing', executable: false, usable: false }
+}
+// The YARG row in the same four states. The long one is where the YARC Launcher really puts
+// the program: under the folder the user chose for it, in a folder named by an identifier.
+const YARGS = {
+  unset: { path: '', kind: 'missing', executable: false, usable: false },
+  set: { path: HOME + '/Games/YARG/YARG', kind: 'file', executable: true, usable: true },
+  long: {
+    path: '/mnt/storage/games/YARC/YARG Installs/7f3c2a90-5b1e-4d6f-9a08-c4e1d2b3a596/installation/YARG',
+    kind: 'file',
+    executable: true,
+    usable: true
+  },
+  broken: { path: HOME + '/Games/YARG/YARG', kind: 'missing', executable: false, usable: false }
 }
 const SCORE_DIR = HOME + '/.config/unity3d/srylain Inc_/Clone Hero'
 const LOOKED_FOR = ['scoredata.bin', 'scoresext.bin', 'scoredata_backup.bin', 'scoresext_backup.bin']
@@ -209,6 +225,7 @@ const settings = {
   lastSeenVersion: ${JSON.stringify(VERSION)},
   scoreFolder: '',
   gamePath: one(GAMES, 'game', 'set').path,
+  yargPath: one(YARGS, 'yarg', 'unset').path,
   theme: ask.get('theme') ?? 'violet',
   interfaceSize: 'default',
   exploreLayout: 'list'
@@ -217,7 +234,13 @@ const answers = {
   settingsGet: () => settings,
   settingsSet: () => undefined,
   scoreFolderReport: () => ({ lookedFor: LOOKED_FOR, quarantined: [], ...scores }),
-  gameExecutable: () => ({ platform: 'linux', supported: true, ...one(GAMES, 'game', 'set') }),
+  // Each row asks about its own game, and the second argument is which.
+  gameExecutable: (_path, game = 'cloneHero') => ({
+    game,
+    platform: 'linux',
+    supported: true,
+    ...(game === 'yarg' ? one(YARGS, 'yarg', 'unset') : one(GAMES, 'game', 'set'))
+  }),
   // Installed, with the longest version string either tool prints.
   sidecarStatus: (name) => ({
     installed: true,
@@ -444,6 +467,7 @@ async function measure(win, spec) {
       paths: spec.paths,
       update: spec.update,
       game: spec.game,
+      yarg: spec.yarg,
       scores: spec.scores
     }
   })
@@ -527,6 +551,7 @@ function specName(spec) {
     `paths ${spec.paths}`,
     `update ${spec.update}`,
     spec.game === 'set' ? '' : `game ${spec.game}`,
+    spec.yarg === 'unset' ? '' : `yarg ${spec.yarg}`,
     spec.scores === 'found' ? '' : `scores ${spec.scores}`,
     spec.armed ? `armed ${spec.armed}` : ''
   ]
@@ -631,6 +656,7 @@ app.whenReady().then(async () => {
       paths: 'long',
       update: 'available',
       game: 'set',
+      yarg: 'unset',
       scores: 'found',
       armed: ''
     }
@@ -647,6 +673,10 @@ app.whenReady().then(async () => {
       specs.push({ ...at, paths: 'ordinary' }, { ...at, paths: 'none' })
       specs.push({ ...at, armed: 'remove' }, { ...at, armed: 'clear' })
       specs.push({ ...at, game: 'unset' }, { ...at, game: 'long' }, { ...at, game: 'broken' })
+      // The YARG row in its own three, then both rows at their worst together: two long paths,
+      // and two stored paths that have both stopped working, each with its line under it.
+      specs.push({ ...at, yarg: 'set' }, { ...at, yarg: 'long' }, { ...at, yarg: 'broken' })
+      specs.push({ ...at, game: 'long', yarg: 'long' }, { ...at, game: 'broken', yarg: 'broken' })
       specs.push(
         { ...at, scores: 'missing' },
         { ...at, scores: 'empty' },
@@ -661,6 +691,8 @@ app.whenReady().then(async () => {
     // Interface size is the window's zoom. The same smallest window at Large and at Compact,
     // which is 1056 and 864 real pixels across, and the default window at both.
     specs.push({ ...base, width: 1056, height: 660, zoom: 1.1 })
+    specs.push({ ...base, width: 1056, height: 660, zoom: 1.1, game: 'long', yarg: 'long' })
+    specs.push({ ...base, width: 864, height: 540, zoom: 0.9, game: 'long', yarg: 'long' })
     specs.push({ ...base, width: 1056, height: 660, zoom: 1.1, armed: 'remove' })
     specs.push({ ...base, width: 864, height: 540, zoom: 0.9 })
     specs.push({ ...base, width: 1280, height: 800, zoom: 1.1 })

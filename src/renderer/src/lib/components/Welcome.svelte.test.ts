@@ -8,7 +8,9 @@ import Welcome from './Welcome.svelte'
 import welcomeSource from './Welcome.svelte?raw'
 
 const SONGS = '/home/u/.clonehero/Songs'
-const CANDIDATE = { path: SONGS, chartCount: 207, countCapped: false }
+const CANDIDATE = { path: SONGS, source: 'cloneHero', chartCount: 207, countCapped: false }
+const YARG_SONGS = '/mnt/music/YARG Songs'
+const YARG_CANDIDATE = { path: YARG_SONGS, source: 'yarg', chartCount: 3120, countCapped: true }
 
 type Api = Record<string, ReturnType<typeof vi.fn>>
 
@@ -154,5 +156,97 @@ describe('Welcome', () => {
     expect(await screen.findByText(/no charts in it yet/i)).toBeTruthy()
     expect(screen.getByRole('button', { name: /use this folder/i })).toBeTruthy()
     expect(screen.queryByText(/five seconds/i)).toBeNull()
+  })
+
+  it("says the folder is Clone Hero's own, which is how Encore came to know of it", async () => {
+    stubEncore()
+    render(Welcome, { onNavigate: () => {} })
+
+    expect(await screen.findByText("Clone Hero's songs folder")).toBeTruthy()
+    expect(screen.queryByText(/YARG/)).toBeNull()
+  })
+})
+
+/**
+ * Folders from YARG's settings, offered beside Clone Hero's or instead of it.
+ *
+ * jsdom computes no layout, so nothing here says the list fits the card or the window:
+ * scripts/measure-home.mjs draws it with four folders in the smallest window and measures. What
+ * is pinned is which folder each button adds and what each is said to be.
+ */
+describe('Welcome: folders YARG lists', () => {
+  it('offers a YARG folder when it is the only thing found, and says where it came from', async () => {
+    const api = stubEncore({ libraryDetect: vi.fn().mockResolvedValue([YARG_CANDIDATE]) })
+    render(Welcome, { onNavigate: () => {} })
+
+    expect(await screen.findByText(YARG_SONGS)).toBeTruthy()
+    expect(screen.getByText("From YARG's settings")).toBeTruthy()
+    expect(screen.getByText('3120+ charts')).toBeTruthy()
+    // Never called Clone Hero's, which it is not.
+    expect(screen.queryByText("Clone Hero's songs folder")).toBeNull()
+
+    await fireEvent.click(screen.getByRole('button', { name: /use this folder/i }))
+    await waitFor(() => expect(api.catalogScan).toHaveBeenCalled())
+    expect(api.settingsSet).toHaveBeenCalledWith(
+      expect.objectContaining({ libraryFolders: [{ path: YARG_SONGS, isDefault: true }] })
+    )
+  })
+
+  it('lists every folder found, each named by its path and each adding only itself', async () => {
+    const api = stubEncore({
+      libraryDetect: vi.fn().mockResolvedValue([CANDIDATE, YARG_CANDIDATE])
+    })
+    render(Welcome, { onNavigate: () => {} })
+
+    expect(await screen.findByText(SONGS)).toBeTruthy()
+    expect(screen.getByText(YARG_SONGS)).toBeTruthy()
+    expect(screen.getByText("Clone Hero's songs folder")).toBeTruthy()
+    expect(screen.getByText("From YARG's settings")).toBeTruthy()
+    // Two buttons with the same three words would be two controls with one name.
+    expect(screen.getByRole('button', { name: `Use ${SONGS}` })).toBeTruthy()
+    // The cost of a scan is said once, for whichever folder is chosen.
+    expect(screen.getAllByText(/one-time scan/i)).toHaveLength(1)
+
+    await fireEvent.click(screen.getByRole('button', { name: `Use ${YARG_SONGS}` }))
+    await waitFor(() => expect(api.catalogScan).toHaveBeenCalled())
+    // The one that was pressed, and not the first in the list.
+    expect(api.settingsSet).toHaveBeenCalledTimes(1)
+    expect(api.settingsSet).toHaveBeenCalledWith(
+      expect.objectContaining({ libraryFolders: [{ path: YARG_SONGS, isDefault: true }] })
+    )
+  })
+
+  it('says the scan costs something when only a later folder has charts in it', async () => {
+    stubEncore({
+      libraryDetect: vi.fn().mockResolvedValue([{ ...CANDIDATE, chartCount: 0 }, YARG_CANDIDATE])
+    })
+    render(Welcome, { onNavigate: () => {} })
+
+    expect(await screen.findByText(/five seconds/i)).toBeTruthy()
+  })
+
+  /**
+   * An answer from main that is not a list of candidates. The view reads `.path` off each entry
+   * while drawing, so a bad entry is left out and the good ones are still offered.
+   */
+  it('leaves out an entry that is not a candidate and offers the rest', async () => {
+    stubEncore({
+      libraryDetect: vi.fn().mockResolvedValue([null, 'songs', { chartCount: 3 }, YARG_CANDIDATE])
+    })
+    render(Welcome, { onNavigate: () => {} })
+
+    expect(await screen.findByText(YARG_SONGS)).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: /use /i })).toHaveLength(1)
+  })
+
+  it('treats a candidate that names no source as Clone Hero, which was the only kind', async () => {
+    stubEncore({
+      libraryDetect: vi
+        .fn()
+        .mockResolvedValue([{ path: SONGS, chartCount: 207, countCapped: false }])
+    })
+    render(Welcome, { onNavigate: () => {} })
+
+    expect(await screen.findByText("Clone Hero's songs folder")).toBeTruthy()
   })
 })

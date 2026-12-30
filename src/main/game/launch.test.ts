@@ -3,7 +3,15 @@ import { chmodSync, existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { tmpDir } from '../../../test/helpers/tmp'
-import { launchGame, type SpawnGameFn, type SpawnGameOptions } from './launch'
+import type { GameId, GamePaths } from '../../shared/game-launch'
+import type { PathFacts, StatFn } from './executable'
+import {
+  launchConfiguredGame,
+  launchGame,
+  type LaunchConfiguredDeps,
+  type SpawnGameFn,
+  type SpawnGameOptions
+} from './launch'
 
 /**
  * What would have been run, without running a game.
@@ -162,6 +170,207 @@ describe('launchGame', () => {
     await expect(launchGame('/opt/gone', { spawn: fn })).rejects.toThrow()
 
     expect(calls[0].child.unreffed).toBe(true)
+  })
+})
+
+/**
+ * The launch as the Launch button reaches it: a game named, a path looked up, a check, a spawn.
+ *
+ * Both games go through `launchConfiguredGame`, so every test here is written once and run for
+ * each. What differs between the two runs is which settings field the path came from and which
+ * name the refusal uses, and those are exactly the two things a copy of this function for YARG
+ * would have been free to get wrong.
+ *
+ * Nothing here starts a game. The spawn is the recorded fake above and the filesystem is a
+ * described one, so a refusal is asserted as "nothing was spawned" rather than inferred from a
+ * rejection alone.
+ */
+const CLONE_HERO = '/opt/clonehero/Clone Hero'
+const YARG = '/home/u/YARC/YARG Installs/0d2f/installation/YARG'
+const BOTH: GamePaths = { gamePath: CLONE_HERO, yargPath: YARG }
+
+const CASES: { game: GameId; name: string; path: string; other: string }[] = [
+  { game: 'cloneHero', name: 'Clone Hero', path: CLONE_HERO, other: YARG },
+  { game: 'yarg', name: 'YARG', path: YARG, other: CLONE_HERO }
+]
+
+const runnable: PathFacts = { isFile: () => true, isDirectory: () => false, mode: 0o755 }
+const folder: PathFacts = { isFile: () => false, isDirectory: () => true, mode: 0o755 }
+/** A filesystem where every path asked about is a program that can run. */
+const allRunnable: StatFn = () => runnable
+/** One where nothing is anywhere, which is what an uninstalled game looks like. */
+const nothingThere: StatFn = () => null
+
+type Launcher = (
+  game: GameId,
+  paths: GamePaths,
+  platform: NodeJS.Platform,
+  deps: LaunchConfiguredDeps
+) => Promise<void>
+
+/**
+ * A refusal, asserted whole: it rejects with the sentence, and nothing was spawned.
+ *
+ * The second half is the one that matters and the one a rejection alone does not prove. A
+ * launcher that spawned first and inspected afterwards would still reject with the right words,
+ * with the game already running. Factored out so the mutation tests below can run it against a
+ * launcher that skips the check and prove it fires.
+ */
+async function assertRefuses(
+  launch: Launcher,
+  game: GameId,
+  paths: GamePaths,
+  platform: NodeJS.Platform,
+  stat: StatFn,
+  sentence: string | RegExp
+): Promise<void> {
+  const { fn, calls } = fakeSpawn('spawn')
+  await expect(launch(game, paths, platform, { spawn: fn, stat })).rejects.toThrow(sentence)
+  expect(calls).toHaveLength(0)
+}
+
+/** MUTATION: the launcher with the inspection taken out, which starts whatever is stored. */
+const launchWithoutInspecting: Launcher = (game, paths, _platform, deps) =>
+  launchGame(game === 'yarg' ? paths.yargPath : paths.gamePath, deps)
+
+/**
+ * MUTATION: the launcher that checks, and has already started the game by the time it does.
+ *
+ * The check is the real one, run against a second fake so that only the premature spawn lands
+ * in the caller's record. That second fake answers like any other: one that never reported
+ * would leave this hanging instead of failing if the check under it ever stopped refusing.
+ */
+const launchThenInspect: Launcher = async (game, paths, platform, deps) => {
+  await launchWithoutInspecting(game, paths, platform, deps)
+  await launchConfiguredGame(game, paths, platform, { ...deps, spawn: fakeSpawn('spawn').fn })
+}
+
+describe.each(CASES)('launchConfiguredGame: $name', ({ game, name, path, other }) => {
+  it('starts the program stored for this game, and not the other one', async () => {
+    const { fn, calls } = fakeSpawn('spawn')
+    await launchConfiguredGame(game, BOTH, 'linux', { spawn: fn, stat: allRunnable })
+
+    expect(calls).toHaveLength(1)
+    assertOneUnsplitArgument(calls[0], path)
+    expect(calls[0].command).not.toBe(other)
+    // The same three properties every launch has, reached through the one launchGame.
+    expect(calls[0].options.detached).toBe(true)
+    expect(calls[0].options.stdio).toBe('ignore')
+    expect(calls[0].child.unreffed).toBe(true)
+  })
+
+  it('inspects the path it is about to run, and no other', async () => {
+    const asked: string[] = []
+    const stat: StatFn = (p) => {
+      asked.push(p)
+      return runnable
+    }
+    const { fn } = fakeSpawn('spawn')
+    await launchConfiguredGame(game, BOTH, 'linux', { spawn: fn, stat })
+
+    expect(asked).toEqual([path])
+  })
+
+  it('refuses when no path has been chosen, and says which game has none', async () => {
+    const unset: GamePaths = { ...BOTH, [game === 'yarg' ? 'yargPath' : 'gamePath']: '' }
+    await assertRefuses(
+      launchConfiguredGame,
+      game,
+      unset,
+      'linux',
+      allRunnable,
+      `No ${name} chosen yet.`
+    )
+  })
+
+  it('refuses a path with nothing at it any more', async () => {
+    await assertRefuses(
+      launchConfiguredGame,
+      game,
+      BOTH,
+      'linux',
+      nothingThere,
+      `There is nothing at ${path}.`
+    )
+  })
+
+  it('refuses a folder, and a file nothing can start', async () => {
+    await assertRefuses(launchConfiguredGame, game, BOTH, 'linux', () => folder, 'is a folder')
+    await assertRefuses(
+      launchConfiguredGame,
+      game,
+      BOTH,
+      'linux',
+      () => ({ ...runnable, mode: 0o644 }),
+      'chmod +x'
+    )
+  })
+
+  // The file is there and would run. macOS is refused before anything is looked at, because a
+  // Mac app is a bundle and starting one is a different mechanism (main/game/executable.ts).
+  it('refuses on macOS however good the path is', async () => {
+    await assertRefuses(
+      launchConfiguredGame,
+      game,
+      BOTH,
+      'darwin',
+      allRunnable,
+      `Encore does not launch ${name} on macOS.`
+    )
+  })
+
+  it('accepts a .exe on Windows and refuses a script there', async () => {
+    const exe = 'C:\\Games\\' + name + '\\game.exe'
+    const { fn, calls } = fakeSpawn('spawn')
+    const paths = (p: string): GamePaths => ({
+      ...BOTH,
+      [game === 'yarg' ? 'yargPath' : 'gamePath']: p
+    })
+    await launchConfiguredGame(game, paths(exe), 'win32', { spawn: fn, stat: allRunnable })
+    expect(calls[0].command).toBe(exe)
+
+    await assertRefuses(
+      launchConfiguredGame,
+      game,
+      paths('C:\\Games\\play.bat'),
+      'win32',
+      allRunnable,
+      'is not a .exe'
+    )
+  })
+
+  it('passes a spawn the operating system refused on as a rejection', async () => {
+    const { fn } = fakeSpawn(Object.assign(new Error('spawn EACCES'), { code: 'EACCES' }))
+    await expect(
+      launchConfiguredGame(game, BOTH, 'linux', { spawn: fn, stat: allRunnable })
+    ).rejects.toThrow('EACCES')
+  })
+
+  /**
+   * MUTATION: each refusal above, run against a launcher that does not inspect.
+   *
+   * `assertRefuses` has to throw for every one of them, or it is passing on a launch that could
+   * never have been refused. Three states, because they are refused by three different lines:
+   * the empty path, the stat, and the platform guard.
+   */
+  it('MUTATION: every refusal catches a launcher that skips the inspection', async () => {
+    const unset: GamePaths = { ...BOTH, [game === 'yarg' ? 'yargPath' : 'gamePath']: '' }
+    await expect(
+      assertRefuses(launchWithoutInspecting, game, unset, 'linux', allRunnable, /./)
+    ).rejects.toThrow()
+    await expect(
+      assertRefuses(launchWithoutInspecting, game, BOTH, 'linux', nothingThere, /./)
+    ).rejects.toThrow()
+    await expect(
+      assertRefuses(launchWithoutInspecting, game, BOTH, 'darwin', allRunnable, /./)
+    ).rejects.toThrow()
+  })
+
+  /** MUTATION: the right sentence is not enough if the game was started before it was said. */
+  it('MUTATION: a refusal catches a launcher that spawns first and checks afterwards', async () => {
+    await expect(
+      assertRefuses(launchThenInspect, game, BOTH, 'darwin', allRunnable, /macOS/)
+    ).rejects.toThrow()
   })
 })
 

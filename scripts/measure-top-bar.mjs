@@ -74,7 +74,9 @@ const settings = {
   tourSeen: true,
   lastSeenVersion: '9.9.9',
   scoreFolder: '',
-  gamePath: '/home/someone/Games/Clone Hero/Clone Hero'
+  gamePath: '/home/someone/Games/Clone Hero/Clone Hero',
+  // YARG=1 sets a second game, which is a second labelled button in the row this measures.
+  yargPath: process.env.YARG ? '/home/someone/Games/YARG/YARG' : ''
 }
 const answers = {
   settingsGet: () => settings,
@@ -191,7 +193,8 @@ const SHAPE = `(() => {
   }
 })()`
 
-const LAUNCH = `[...document.querySelectorAll('.topbar .actions button')].find(b => b.textContent.trim() === 'Launch Clone Hero')`
+// By its name and not its text: with two games chosen the button reads only "Clone Hero".
+const LAUNCH = `document.querySelector('.topbar .actions button[aria-label="Launch Clone Hero"]')`
 
 function report(label, shape) {
   const verdict = (ok, bad) => (ok ? 'ok' : bad)

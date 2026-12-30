@@ -32,6 +32,7 @@
   } from '../stores/preview-controller'
   import type { ChartTarget } from './Home.svelte'
   import type { PreviewSource } from '../preview/player'
+  import { LANE_CROP_STYLE, instrumentType } from '../preview/lane-skin'
   import Highway from './Highway.svelte'
   import Icon from './Icon.svelte'
 
@@ -532,14 +533,15 @@
   /**
    * The rail claims the preview viewport only while it is actually previewing.
    *
-   * It cannot hold it permanently. `registerViewport` closes whatever preview is open, and
-   * `viewportMounted` is what the player bar reads to decide whether to cede its transport, so
-   * a rail that registered on mount would take the bar's play button away for the whole session
-   * and would close the chart page's preview the moment the rail re-rendered. Claiming on the
-   * first Play and letting go on close keeps both of those exactly as they were.
+   * It cannot hold it permanently. `registerViewport` closes whatever preview is open, so a
+   * rail that registered on mount would close the chart page's preview the moment the rail
+   * re-rendered, and would stop a queue playing in the player bar every time a chart was
+   * selected. Claiming on the first Play and letting go on close means selecting a chart costs
+   * nothing that was playing; only pressing Play here does.
    *
-   * `viewportOwner` is how the rail finds out it has been superseded: the chart page's pane
-   * registers over this one without the mounted flag ever going false.
+   * `viewportOwner` is how the rail finds out it has been superseded. The chart page's pane
+   * registers over this one without the mounted flag ever going false, and a queue entry
+   * starting in the player bar takes the preview the same way, leaving no surface as the owner.
    *
    * The limit step two left open is closed by `releaseIfHidden` below.
    */
@@ -568,9 +570,8 @@
    * A window dragged under the shell's breakpoint gives the viewport back.
    *
    * Below it the panel is `display: none`, so without this a resize made while the panel is
-   * previewing leaves a chart playing with nothing on screen that can stop it: the element is
-   * hidden but alive, `viewportMounted` is still true, and the player bar is therefore still
-   * ceding its transport to a column the user can no longer see.
+   * previewing leaves a chart playing in a column the user can no longer see: the element is
+   * hidden but alive, and the panel still holds the viewport it was drawn in.
    *
    * This is the one way the panel is hidden without being destroyed. Every other way goes
    * through the teardown below.
@@ -595,7 +596,7 @@
     window.addEventListener('resize', releaseIfHidden)
     // The teardown, and the reason nothing is left playing behind a panel that has gone. The
     // panel is drawn on demand, so App destroys it whenever it stops being wanted: the close
-    // control clears the selection, and Settings, Insights and Metadata never draw it. Each of
+    // control clears the selection, and four views (`PANELLESS_VIEWS`) never draw it. Each of
     // those is this function running. A hiding case added later is covered without knowing
     // this exists, because the only way App has to hide the panel is to stop rendering it.
     return () => {
@@ -689,12 +690,14 @@
     if (openError !== null) return `ERROR: ${openError}`
     if (live && $playerError !== null) return `ERROR: ${$playerError}`
     if (opening) return 'OPENING…'
+    // Another surface, which is only ever the chart page. A queue playing in the player bar
+    // leaves no surface as the owner, and the bar under this column is saying so itself.
     if (!owns && $viewportOwner !== null) return 'PREVIEW IS ON THE CHART PAGE'
-    if (live) return $playerState.toUpperCase()
-    // Nothing to report. The line used to read READY, which is a word the Play button beside it
-    // already says, and it cost the column a row of its height on every chart to say it. Empty
-    // rather than removed: the element is the live region, so it has to outlive its own text for
-    // the next state to be announced into it.
+    // Nothing to report, playing or not. The line used to echo the player's state while a
+    // preview was live, PLAYING or PAUSED, which is what the button beside it is already drawn
+    // as, and before that it read READY with nothing playing at all. Each cost the column a row
+    // of its height to repeat a glyph. Empty rather than removed: the element is the live
+    // region, so it has to outlive its own text for the next state to be announced into it.
     return ''
   })
 </script>
@@ -746,15 +749,27 @@
          preview renders notes and plays audio, and has no scoring engine behind it, so a
          figure in that corner would be a number nobody computed. -->
   <section class="preview" aria-label="Preview">
-    <div class="hw">
-      <!-- The controller appends `<chart-preview-player>` here; Svelte never renders into it. -->
-      <div class="viewport" bind:this={viewportEl}></div>
+    <!-- `fixed-dark`: the highway is a screen showing a game, and it is dark in every theme.
+         The class gives everything in the frame Violet's tokens, so the badge over the lane
+         keeps its light ink on its dark plate in the Light theme, where the panel's own text
+         is near-black. -->
+    <div class="hw fixed-dark">
+      <!-- The controller appends `<chart-preview-player>` here; Svelte never renders into it.
+
+             Taller than the frame, on purpose, and hung so most of it is above the frame's top
+             edge: the frame clips it, and what is left is the lane filling the width instead of
+             standing in the middle of a black box. `LANE_CROP_STYLE` is that box, and the still
+             lane below is laid out in the same one, which is what keeps the two the same
+             picture. -->
+      <div class="viewport" style={LANE_CROP_STYLE} bind:this={viewportEl}></div>
       <!-- The still lane, and the answer to what this box shows with nothing playing. It is
              drawn AFTER the viewport, which is to say over it: the player element that lands in
              there is opaque, and a picture underneath an opaque player is a picture nobody
              sees. -->
-      <div class="rest" class:gone={live}>
-        <Highway state={opening ? 'opening' : 'rest'} />
+      <div class="rest" class:gone={live} style={LANE_CROP_STYLE}>
+        <!-- The lane of the track the selects name, so a drum chart waits as four lanes and
+             arrives as four lanes. -->
+        <Highway state={opening ? 'opening' : 'rest'} type={instrumentType(instrument)} />
       </div>
       <span class="hwt mono" aria-hidden="true">{trackLabel}</span>
     </div>
@@ -1168,24 +1183,35 @@
     flex-direction: column;
     gap: 6px;
   }
-  /* The frame the badge is positioned against. The player is appended into `.viewport` inside
-     it, so nothing Svelte owns is ever a child of the element the controller writes into. */
+  /* The frame the badge is positioned against, and what crops the lane. The player is appended
+     into `.viewport` inside it, so nothing Svelte owns is ever a child of the element the
+     controller writes into.
+
+     16/9 and not the design's 16/10. The two are 21px apart in a 374px column and this panel
+     has no 21px to spare; it is also the aspect the chart page's pane uses, so one highway is
+     drawn at two sizes rather than at two shapes. `scripts/measure-rail-panel.mjs` prints what
+     the column costs with this number in it.
+
+     `content-box`, so the 16:9 is the picture's and the border sits outside it: the crop is
+     worked out for a 16:9 frame, and the two boxes below are sized against this one's inside. */
   .hw {
     position: relative;
+    box-sizing: content-box;
+    aspect-ratio: 16 / 9;
     border-radius: var(--radius);
     border: 1px solid var(--border-2);
     background: var(--ground-0);
     overflow: hidden;
     box-shadow: var(--elev-2);
   }
-  /* 16/9 and not the design's 16/10. The two are 21px apart in a 374px column and this panel
-     has no 21px to spare; it is also the aspect the chart page's pane uses, so one highway is
-     drawn at two sizes rather than at two shapes. `scripts/measure-rail-panel.mjs` prints what
-     the column costs with this number in it. */
-  .viewport {
+  /* The box the lane is projected in, which is not the frame: its height and how far it hangs
+     below the frame are `LANE_CROP_STYLE`, set inline on both of the elements that share it,
+     because they are numbers `highway.ts` works out and a stylesheet cannot import one. */
+  .viewport,
+  .rest {
+    position: absolute;
+    left: 0;
     width: 100%;
-    aspect-ratio: 16 / 9;
-    display: block;
   }
   .viewport :global(chart-preview-player) {
     width: 100%;
@@ -1197,8 +1223,6 @@
      the real highway arrives. Inert to the pointer throughout, so the player element's own
      clicks and shortcuts land on it and not on a picture lying over it. */
   .rest {
-    position: absolute;
-    inset: 0;
     pointer-events: none;
     transition:
       opacity var(--t-med) var(--ease),
@@ -1219,7 +1243,7 @@
     letter-spacing: var(--ls-caps);
     text-transform: uppercase;
     color: var(--text-2);
-    background: rgba(7, 6, 16, 0.75);
+    background: color-mix(in srgb, var(--ground-0) 75%, transparent);
     border: 1px solid var(--border-1);
     border-radius: var(--radius-sm);
     padding: 1px 7px;
@@ -1309,7 +1333,7 @@
     width: 10px;
     height: 10px;
     border-radius: 50%;
-    background: #fff;
+    background: var(--on-accent);
     box-shadow: var(--elev-1);
   }
   .time {
@@ -1431,7 +1455,7 @@
   .act.primary {
     border-color: transparent;
     background: var(--accent-grad);
-    color: #fff;
+    color: var(--on-accent);
     box-shadow: var(--elev-2);
   }
   .act.primary:hover {
