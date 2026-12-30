@@ -49,6 +49,9 @@ release.
   music, disk use, genres, decades, lengths and difficulty. A genre, charter or decade opens the
   Library filtered to it.
 - Asset Studio can open on just the charts ticked in the Library.
+- Paste a list of songs into a setlist, one per line. Each line is looked up in your library and
+  shown beside the chart it matched before anything is added, and you can change or untick a
+  match. Lines your library has nothing for are left out and offer Find on Chorus.
 - A setlist entry for a chart you do not have offers Find on Chorus.
 - Encore can start YARG as well as Clone Hero. Choose it in Settings, Game. With both chosen the
   title bar has a button for each. Play statistics are still Clone Hero's alone.
