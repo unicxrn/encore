@@ -1,4 +1,4 @@
-import { derived, writable, type Readable, type Writable } from 'svelte/store'
+import { derived, get, writable, type Readable, type Writable } from 'svelte/store'
 import {
   setlistEntryKey,
   setlistsHolding,
@@ -50,7 +50,7 @@ export function setlistsWith(list: Setlist[], chart: ChartNames): Set<string> {
  * correctly. Measured in a real engine with this channel answering undefined: the window is
  * frozen before the first click, and nothing on screen says so.
  *
- * All seven calls below go through this. Each already rejects with main's own sentence when main
+ * Every call below goes through this. Each already rejects with main's own sentence when main
  * refuses, and an answer that is not a list is the same kind of failure.
  */
 function accept(list: unknown): Setlist[] {
@@ -139,4 +139,59 @@ export async function moveSetlistEntry(
       })
     )
   )
+}
+
+export interface BatchAdd {
+  /** How many entries the setlist gained, counted off main's own answers. */
+  added: number
+  /** Main's sentence if a write was refused. The writes before it stand. */
+  error: string | null
+}
+
+/**
+ * Put several charts on a setlist, in the order given.
+ *
+ * One `setlists:set-entry` per chart, awaited in turn, because that is the channel there is and
+ * because main puts a new entry at the end: the order of the calls is the order on the list. It
+ * is not one transaction, so a write refused part of the way leaves the ones before it in. That
+ * is reported and not hidden: the answer carries how many went in and main's sentence, and it
+ * does not throw, because "nothing happened" is the one thing a caller must not conclude.
+ *
+ * The store is set once, from the last answer, and not once per write. Every answer is the whole
+ * list, and a view drawing a setlist as it grew by one row five hundred times would do five
+ * hundred renders of a table for one press. It is set even when a write fails, so what is on
+ * screen is what main has.
+ *
+ * `added` is the difference in the setlist's length, not the number of calls: main ignores a
+ * chart the setlist already holds, and a count of calls would report that as an addition.
+ */
+export async function addSetlistEntries(
+  id: string,
+  charts: ChartNames[],
+  options: { onProgress?: (done: number, total: number) => void; stopped?: () => boolean } = {}
+): Promise<BatchAdd> {
+  const sizeOf = (lists: Setlist[]): number =>
+    lists.find((list) => list.id === id)?.entries.length ?? 0
+  const before = sizeOf(get(setlists))
+  let last: Setlist[] | null = null
+  let error: string | null = null
+  try {
+    for (const [index, chart] of charts.entries()) {
+      if (options.stopped?.()) break
+      last = accept(
+        await encore().setlistsSetEntry({
+          id,
+          name: chart.name ?? null,
+          artist: chart.artist ?? null,
+          charter: chart.charter ?? null,
+          member: true
+        })
+      )
+      options.onProgress?.(index + 1, charts.length)
+    }
+  } catch (err) {
+    error = err instanceof Error ? err.message : String(err)
+  }
+  if (last !== null) setlists.set(last)
+  return { added: last === null ? 0 : Math.max(0, sizeOf(last) - before), error }
 }
