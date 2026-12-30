@@ -26,7 +26,10 @@ import { readChartMetadata, writeChartMetadata } from './metadata/edit'
 import { detectChartLibraries } from './catalog/detect-library'
 import { openCatalog, type CatalogDb } from './catalog/db'
 import { findDuplicates } from './catalog/duplicates'
+import { libraryComposition } from './catalog/composition'
+import { libraryStorage } from './catalog/storage'
 import { withCopySizes } from './catalog/chart-size'
+import { removableCopies } from './catalog/removable-copies'
 import { removeChart } from './catalog/remove-chart'
 import { listFavourites, setFavourite } from './catalog/favourites'
 import { rekeyChartLists } from './catalog/rekey'
@@ -48,7 +51,7 @@ import {
 } from './catalog/queries'
 import { ScanRunner } from './catalog/scan-runner'
 import { cancelLibraryScan, scanChart, scanLibrary, type ScanSummary } from './catalog/scanner'
-import { cancelIssueScan, scanIssues, lastIssueReport } from './catalog/issues'
+import { HealthRunner } from './catalog/health-runner'
 import { LibraryWatcher } from './catalog/watcher'
 import type { ScoreFolderSource } from '../shared/score-folder'
 import {
@@ -72,9 +75,9 @@ import { sweepTmpDir } from './downloads/sweep'
 import { ART_CACHE_VERSION, encodeAlbumArt, encodeSquareAlbumArt } from './art-encode'
 import { registerArtProtocol, registerArtScheme } from './art-protocol'
 import { convertToWebm } from './ffmpeg/convert'
-import { describeGameExecutable } from '../shared/game-launch'
+import { GAME_PATH_KEY } from '../shared/game-launch'
 import { inspectGameExecutable } from './game/executable'
-import { launchGame as startGame } from './game/launch'
+import { launchConfiguredGame } from './game/launch'
 import { locateFfmpeg, type FfmpegLocation } from './ffmpeg/locate'
 import { backupStoreBytes, clearBackups, listBackups } from './issues/backup-store'
 import { cancelFix, fixableCodes, runFix, type VideoConverter } from './issues/fix'
@@ -83,7 +86,10 @@ import { registerIpc } from './ipc'
 import { AppUpdateService } from './app-update/service'
 import { detectUpdateTarget } from './app-update/target'
 import { UpdateService } from './updates/service'
+import { LibraryUpdateCheck } from './updates/library'
+import { outdatedCharts, updateMarks } from './updates/library-store'
 import { loadSettings, saveSettings } from './settings'
+import { windowAppearance } from './window-appearance'
 import type { JobProgress } from './shared-types'
 import { downloadArt, searchAlbumArt } from './assets/art'
 import { writeBackground } from './assets/background'
@@ -96,6 +102,8 @@ import {
   downloadVideoForChart,
   searchVideos
 } from './sidecars/ytdlp'
+import { IMPORT_FILE_EXTENSIONS } from '../shared/import'
+import { chartImportHandlers } from './import/handlers'
 
 /**
  * Why a located ffmpeg cannot be used, in words the Issues tab can show, or null when it can.
@@ -147,26 +155,47 @@ function readPackageTypeMarker(): string | null {
   }
 }
 
+/** How long after launch the issue report is brought up to date: long enough to miss first paint. */
+const HEALTH_AT_LAUNCH_MS = 5_000
+
+/**
+ * How long after launch the daily Chorus check may first start, and how often a window left
+ * open asks whether a day has passed. A minute, so it never competes with the launch itself or
+ * with the first thing the user does; an hour, because the rule it serves is counted in days.
+ */
+const UPDATE_CHECK_AT_LAUNCH_MS = 60_000
+const UPDATE_CHECK_POLL_MS = 60 * 60 * 1000
+
 function createWindow(): void {
-  // Create the browser window.
+  // Read before the window exists, because three of the four things it decides are constructor
+  // arguments. loadSettings answers with the defaults when there is no file, so a first run gets
+  // the window Encore has always opened.
+  const appearance = windowAppearance(loadSettings(join(app.getPath('userData'), 'settings.json')))
   const mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 800,
-    minWidth: 960,
-    minHeight: 600,
+    width: Math.max(1280, appearance.minWidth),
+    height: Math.max(800, appearance.minHeight),
+    minWidth: appearance.minWidth,
+    minHeight: appearance.minHeight,
     show: false,
     frame: false,
-    // The one copy of --ground-1 that lives outside tokens.css, and it has to be a literal: this
-    // is what Chromium paints before the renderer's first frame, so it is decided in main before
-    // any stylesheet exists. Kept equal to --ground-1 so the window does not flash a second
-    // near-black on the way up. If the ground scale moves, this moves with it.
-    backgroundColor: '#0a0914',
+    // The theme's window ground, which is --ground-1, and it has to come from main: this is what
+    // Chromium paints before the renderer's first frame, before any stylesheet exists. Kept equal
+    // to the token through WINDOW_GROUND so the window does not flash another colour on the way
+    // up, a dark one under Light least of all.
+    backgroundColor: appearance.backgroundColor,
     autoHideMenuBar: true,
     ...(process.platform === 'linux' ? { icon } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      sandbox: false
+      sandbox: false,
+      zoomFactor: appearance.zoomFactor
     }
+  })
+
+  // Chromium remembers a zoom level per origin, so a Ctrl+plus from an earlier session would
+  // otherwise outlive the setting that is supposed to own the size.
+  mainWindow.webContents.on('did-finish-load', () => {
+    mainWindow.webContents.setZoomFactor(appearance.zoomFactor)
   })
 
   mainWindow.on('ready-to-show', () => {
@@ -294,6 +323,8 @@ function wireIpc(): {
   plays: PlayWatcher
   scoreFiles: ScoreFileWatcher
   appUpdates: AppUpdateService
+  health: HealthRunner
+  libraryUpdates: LibraryUpdateCheck
 } {
   const settingsPath = join(app.getPath('userData'), 'settings.json')
   const db = openCatalog(join(app.getPath('userData'), 'catalog.db'))
@@ -303,6 +334,19 @@ function wireIpc(): {
   const send = (channel: string, data: unknown): void => {
     for (const win of BrowserWindow.getAllWindows()) win.webContents.send(channel, data)
   }
+
+  // The issue report and the check that keeps it. Built before the scan runner because a scan
+  // that settles hands its summary here; see `HealthRunner` for what it then reads and skips.
+  // Roots are read when a check starts, as every other reader of the library folders does, and
+  // the full check's progress rides on evAssetProgress under `issue-scan`, where the Issues view
+  // has always looked for it.
+  const health = new HealthRunner({
+    db,
+    roots: () => loadSettings(settingsPath).libraryFolders.map((f) => f.path),
+    platform: process.platform,
+    onEvent: (event) => send(IPC.evHealth, event),
+    onScanProgress: (p: JobProgress) => send(IPC.evAssetProgress, p)
+  })
 
   // Never two scans at once, and never a lost one: a start arriving mid-scan queues a single
   // follow-up, so a download landing mid-scan still shows up without a manual rescan. A cancel
@@ -319,7 +363,12 @@ function wireIpc(): {
           // Skipped on a cancel, which rejects instead of resolving: the sweep decides what to
           // delete from "no row references it", and a scan stopped partway has not finished
           // saying which rows there are.
-          .then((summary) => sweepArtCache(db, artDir, summary))
+          .then((summary) => {
+            sweepArtCache(db, artDir, summary)
+            // Unawaited: the scan is finished and its runner must be free to start the next
+            // one. The check reads only what this scan touched, and never rejects.
+            void health.afterScan(summary)
+          })
       )
     },
     abort: () => cancelLibraryScan(),
@@ -563,11 +612,47 @@ function wireIpc(): {
     }
   })
 
+  // The library-wide check against Chorus. It starts nothing here: bootstrap decides when an
+  // automatic run may be asked for, and `check` itself refuses one inside a day of the last.
+  const libraryUpdates = new LibraryUpdateCheck({
+    db,
+    onStatus: (status) => send(IPC.evUpdatesLibrary, status)
+  })
+
+  /**
+   * Put the rows a repair, or its undo, ended on into the stored report.
+   *
+   * Never throws. By the time this runs the repair has been made, verified against both of the
+   * chart's identities and reported by the framework as done; a failure to file its findings
+   * must not turn that into a rejection, which would tell the user the repair did not happen.
+   * The chart is read again by the check after the next scan either way.
+   */
+  const recordRepair = (
+    chartPath: string,
+    rows: Parameters<HealthRunner['recordChart']>[1]
+  ): void => {
+    try {
+      health.recordChart(chartPath, rows)
+    } catch (err) {
+      console.error(`Recording the repair of ${chartPath} in the health report failed:`, err)
+    }
+  }
+
   registerIpc(ipcMain, {
     getSettings: () => loadSettings(settingsPath),
     setSettings: (s) => {
       const prev = loadSettings(settingsPath)
       saveSettings(settingsPath, s)
+      // The window owns two things the renderer cannot change for itself: its zoom, which is the
+      // interface size, and the colour Chromium paints behind a frame that is not ready.
+      if (s.interfaceSize !== prev.interfaceSize || s.theme !== prev.theme) {
+        const appearance = windowAppearance(s)
+        for (const win of BrowserWindow.getAllWindows()) {
+          win.setMinimumSize(appearance.minWidth, appearance.minHeight)
+          win.setBackgroundColor(appearance.backgroundColor)
+          win.webContents.setZoomFactor(appearance.zoomFactor)
+        }
+      }
       // Restart the watcher if the library folders changed.
       const prevPaths = prev.libraryFolders.map((f) => f.path).sort()
       const nextPaths = s.libraryFolders.map((f) => f.path).sort()
@@ -627,9 +712,16 @@ function wireIpc(): {
       const list = listSetlists(db).find((l) => l.id === req.id)
       return list === undefined ? [] : chartsByMeta(db, list.entries)
     },
-    // Sizes are added on top of the query rather than inside it, and only for the tier that
-    // offers a removal: the report itself never touches the filesystem. See chart-size.ts.
-    duplicateCharts: () => withCopySizes(findDuplicates(db)),
+    // Rows that are no real copy are taken out and sizes added on top of the query rather than inside it: the report
+    // itself never touches the filesystem. See removable-copies.ts and chart-size.ts.
+    duplicateCharts: () => {
+      const { libraryFolders } = loadSettings(settingsPath)
+      return withCopySizes(
+        removableCopies(findDuplicates(db), (path) => isUnderLibrary(path, libraryFolders))
+      )
+    },
+    libraryComposition: (req) => libraryComposition(db, req.top),
+    libraryStorage: () => libraryStorage(db),
     // The library containment check is the same one the writers make, for a call that writes
     // nothing: the path arrives from the renderer, and `shell.showItemInFolder` hands it
     // straight to the desktop. `showItemInFolder` selects the chart inside its parent folder,
@@ -648,10 +740,19 @@ function wireIpc(): {
     // renderer as a rejection: it throws on a filesystem with no trash, on a file it cannot
     // move, and on Linux when the desktop portal it needs is not there. All three leave the
     // chart on disk, which is why the row is not touched until this resolves.
-    removeChart: (path) =>
-      removeChart(db, path, loadSettings(settingsPath).libraryFolders, {
+    removeChart: async (path) => {
+      const removal = await removeChart(db, path, loadSettings(settingsPath).libraryFolders, {
         trash: (target) => shell.trashItem(target)
-      }),
+      })
+      // The chart is in the Trash by now. A failure here leaves a stale row on one page until
+      // the next check, and must not be reported as a removal that did not happen.
+      try {
+        health.forgetChart(path)
+      } catch (err) {
+        console.error(`Dropping the health report of ${path} failed:`, err)
+      }
+      return removal
+    },
     startScan: () => runScan(),
     cancelScan: () => scanner.cancel(),
     // Targeted re-index after an asset write. The alternative, waiting for the watcher's
@@ -779,22 +880,17 @@ function wireIpc(): {
     // The one place `process.platform` reaches the game rules, in the same arrangement
     // detectChartLibraries and the score-file locator use: the module takes the platform as a
     // parameter so its tests can cover the ones this machine is not. An empty path means "the
-    // stored one", which is what the Settings row asks on mount.
-    gameExecutableReport: ({ path }) =>
+    // stored one" for the game asked about, which is what each Settings row asks on mount.
+    gameExecutableReport: ({ path, game }) =>
       inspectGameExecutable(
-        path.trim() === '' ? loadSettings(settingsPath).gamePath : path,
+        game,
+        path.trim() === '' ? loadSettings(settingsPath)[GAME_PATH_KEY[game]] : path,
         process.platform
       ),
-    // Settings are re-read per call, and the path is re-inspected, for the reason revealChart
-    // re-reads its folders: a program that was checked when it was chosen can have been
-    // uninstalled since, and reporting the refusal is the whole difference between a button that
-    // explains itself and one that does nothing.
-    launchGame: async () => {
-      const configured = loadSettings(settingsPath).gamePath
-      const report = inspectGameExecutable(configured, process.platform)
-      if (!report.usable) throw new Error(describeGameExecutable(report))
-      await startGame(configured)
-    },
+    // Settings are re-read per call, for the reason revealChart re-reads its folders: the path
+    // that matters is the one stored now. The inspection, the refusal and the spawn are all in
+    // launchConfiguredGame, which is the same code for both games and has the tests.
+    launchGame: (game) => launchConfiguredGame(game, loadSettings(settingsPath), process.platform),
     windowControl: (action, sender) => {
       const win =
         BrowserWindow.fromWebContents(sender as Electron.WebContents) ??
@@ -869,19 +965,17 @@ function wireIpc(): {
     assetBatchCancel: () => assetQueue.cancel(),
     // Issue scan: roots are resolved from settings at call time; progress
     // is forwarded over evAssetProgress (same channel as other asset jobs).
-    scanIssues: () =>
-      scanIssues(
-        loadSettings(settingsPath).libraryFolders.map((f) => f.path),
-        (p: JobProgress) => send(IPC.evAssetProgress, p)
-      ),
-    cancelIssueScan: () => cancelIssueScan(),
+    scanIssues: () => health.full(),
+    // Stops whichever check is reading the library: this one, or the one that follows a scan.
+    cancelIssueScan: () => health.cancel(),
     // The one place the real home directory and platform enter the probe; detectChartLibraries
     // takes both as parameters so its tests can cover platforms this machine is not.
     // app.getPath('documents') goes through the Windows known-folder API, so a Documents folder
     // that OneDrive has redirected still resolves to where Clone Hero actually put the songs.
     detectLibraries: () =>
       detectChartLibraries(homedir(), process.platform, existsSync, app.getPath('documents')),
-    lastIssues: () => lastIssueReport(),
+    // From the catalog now, so it answers after a restart. Null until a check has finished.
+    lastIssues: () => health.report(),
     // Update checking. Rows come from the catalog at call time so a rescan since the last sweep
     // is picked up, and an empty `paths` means the whole library, the same "no payload means
     // everything" shape the issue scan uses.
@@ -913,6 +1007,7 @@ function wireIpc(): {
           image: encodeSquareAlbumArt,
           onProgress: (p) => report(p.phase, p.percent)
         })
+        recordRepair(row.chartPath, rows)
         report('complete', 100, 'done')
         return rows
       } catch (err) {
@@ -961,6 +1056,7 @@ function wireIpc(): {
           },
           id
         )
+        recordRepair(backup.chartPath, rows)
         report('complete', 'done')
         return { chartPath: backup.chartPath, rows }
       } catch (err) {
@@ -1031,10 +1127,86 @@ function wireIpc(): {
       // No library guard: user chose this path explicitly via the system dialog.
       writeFileSync(result.filePath, content, 'utf8')
       return result.filePath
-    }
+    },
+    // Chart import. Everything it needs from here arrives in this one call, and the importer it
+    // builds is the only one: see import/handlers.ts.
+    //
+    // It takes the catalog and the same art cache options a scan does because it indexes each
+    // chart it lands with `scanChart`, the function a library scan runs per chart, so an imported
+    // chart is in the catalog without a walk of the library. The watcher still sees the new
+    // folders and rescans two seconds later, exactly as it does after a download; every chart is
+    // already current by then, and that rescan's terminal event is what the views redraw on.
+    ...chartImportHandlers({
+      db,
+      // Read per batch, like every writer's library folders.
+      settings: () => loadSettings(settingsPath),
+      art: { dir: artDir, encode: encodeAlbumArt },
+      onUpdate: (snapshot) => send(IPC.evImportUpdate, snapshot),
+      // The names downloads in flight will land on. A download decides its destination when it
+      // starts and renames over it when it finishes, so an import that took the same name in
+      // between would be replaced without a word.
+      reservedNames: () => {
+        const extension = loadSettings(settingsPath).downloadFormat === 'sng' ? '.sng' : ''
+        return manager
+          .list()
+          .filter((item) => item.status === 'queued' || item.status === 'running')
+          .map((item) => `${item.folderName}${extension}`)
+      },
+      // Two dialogs, because only macOS has one that offers files and folders together. Both
+      // allow several at once, and both attach to the calling window as pickFolder's does.
+      showPicker: async (kind, sender) => {
+        const win =
+          BrowserWindow.fromWebContents(sender as Electron.WebContents) ??
+          BrowserWindow.getFocusedWindow()
+        const options: Electron.OpenDialogOptions =
+          kind === 'folder'
+            ? { properties: ['openDirectory', 'multiSelections'] }
+            : {
+                properties: ['openFile', 'multiSelections'],
+                filters: [{ name: 'Charts', extensions: [...IMPORT_FILE_EXTENSIONS] }]
+              }
+        const result = win
+          ? await dialog.showOpenDialog(win, options)
+          : await dialog.showOpenDialog(options)
+        return result.canceled ? [] : result.filePaths
+      }
+    }),
+    healthSummary: () => health.summary(),
+    healthBreakdown: () => health.breakdown(),
+    healthMarks: (paths) => health.marks(paths),
+    healthRows: (req) => health.rows(req),
+    // The same full check `scanIssues` runs. The rows it resolves with are dropped here, in
+    // main, which is the point of the channel: its caller draws counts.
+    checkHealth: async () => {
+      await health.full()
+      return health.summary()
+    },
+    updateLibraryStatus: () => libraryUpdates.status(),
+    checkLibraryUpdates: ({ full }) => libraryUpdates.check({ auto: false, full }),
+    cancelLibraryUpdateCheck: () => libraryUpdates.cancel(),
+    // Settings are read per call, because every offer says where the download path would put
+    // it and whether that place is taken, and all three inputs to that are settings the user
+    // can change: the default library folder, the folder-name pattern and the format. The rule
+    // itself is `offerFor`, written beside the store so it can be tested without Electron.
+    outdatedCharts: () => {
+      const settings = loadSettings(settingsPath)
+      const dest = settings.libraryFolders.find((f) => f.isDefault) ?? settings.libraryFolders[0]
+      return outdatedCharts(
+        db,
+        dest === undefined
+          ? null
+          : {
+              destDir: dest.path,
+              format: settings.downloadFormat,
+              folderName: settings.chartFolderName
+            },
+        existsSync
+      )
+    },
+    updateMarks: (paths) => updateMarks(db, paths)
   })
 
-  return { db, watcher, plays, scoreFiles, appUpdates }
+  return { db, watcher, plays, scoreFiles, appUpdates, health, libraryUpdates }
 }
 
 function bootstrap(): void {
@@ -1065,7 +1237,7 @@ function bootstrap(): void {
     // failures for the covers on its first paint, and nothing retries them.
     registerArtProtocol(artCacheDir())
 
-    const { db, watcher, plays, scoreFiles, appUpdates } = wireIpc()
+    const { db, watcher, plays, scoreFiles, appUpdates, health, libraryUpdates } = wireIpc()
     // Start the library watcher with the current folder paths.
     const initialFolders = loadSettings(
       join(app.getPath('userData'), 'settings.json')
@@ -1089,6 +1261,13 @@ function bootstrap(): void {
     })
     // Close on clean exit so WAL checkpoints back into the main db file.
     app.on('will-quit', () => {
+      clearTimeout(healthAtLaunch)
+      clearTimeout(firstUpdateCheck)
+      clearInterval(updateCheckTimer)
+      // Both stop reading and asking at once. What each had stored stays stored, which is what
+      // makes stopping them here safe: the next launch picks up the charts they did not reach.
+      health.cancel()
+      libraryUpdates.cancel()
       db.close()
       void watcher.stop()
       void plays.stop()
@@ -1108,6 +1287,30 @@ function bootstrap(): void {
     void appUpdates.check().catch((err: unknown) => {
       console.error('Update check failed:', err)
     })
+
+    // Bring the issue report up to date with the catalog, once the window has had its first
+    // few seconds to itself. On an ordinary launch this is one pass over the catalog that finds
+    // nothing due, 2.5 ms measured over 5,000 charts.
+    // The launch it exists for is the first one after upgrading to a build that keeps a
+    // report: the catalog is full, nothing has been read for issues, and without this the
+    // health marks would stay blank until something happened to start a scan. That one launch
+    // reads the whole library in the background, at about the cost of the scan that indexed it.
+    const healthAtLaunch = setTimeout(() => void health.incremental(), HEALTH_AT_LAUNCH_MS)
+
+    // The library-wide check against Chorus, by itself, at most once a day. `check` enforces
+    // the day; the hourly timer is only there for a window left open past it.
+    //
+    // Packaged builds only. A build run from source, the smoke walk and the measurement
+    // harnesses all open a real catalog and would otherwise each send a third party a few
+    // hundred requests nobody asked for. The channel that runs it on request works everywhere.
+    const askChorus = (): void => {
+      if (!app.isPackaged) return
+      void libraryUpdates.check({ auto: true }).catch((err: unknown) => {
+        console.error('Library update check failed:', err)
+      })
+    }
+    const firstUpdateCheck = setTimeout(askChorus, UPDATE_CHECK_AT_LAUNCH_MS)
+    const updateCheckTimer = setInterval(askChorus, UPDATE_CHECK_POLL_MS)
 
     app.on('activate', function () {
       // On macOS it's common to re-create a window in the app when the

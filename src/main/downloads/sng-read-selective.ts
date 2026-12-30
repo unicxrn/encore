@@ -36,6 +36,16 @@ export interface SelectiveSngRead {
   entries: SngEntry[]
   /** Bytes actually read from the archive, header included. The reason this module exists. */
   bytesRead: number
+  /**
+   * Every file the archive's header lists, with the length it declares for each.
+   *
+   * The header's own table, without the generated song.ini `entries` leads with, and with the
+   * lengths `entries` cannot carry: an unparsed file's `data` is empty by design, so its size is
+   * not recoverable from there. The scanner sums the video entries out of this to say how much
+   * of a chart is video (catalog/chart-size.ts), which costs nothing because the header has
+   * already been read.
+   */
+  layout: { fileName: string; byteLength: number }[]
 }
 
 /**
@@ -203,7 +213,8 @@ export async function readSngEntriesForScan(sngPath: string): Promise<SelectiveS
     // two .ini files where the archive has one.
     const entries = new Map<string, SngEntry>()
     entries.set(SONG_INI, { fileName: SONG_INI, data: generateSongIniText(plan.metadata) })
-    for (const entry of archiveEntries(plan)) {
+    const archived = archiveEntries(plan)
+    for (const entry of archived) {
       let data: Uint8Array = new Uint8Array(0)
       if (isParsedByScanChart(entry.fileName)) {
         data = await readEntry(handle, entry, plan.xorMask)
@@ -211,7 +222,11 @@ export async function readSngEntriesForScan(sngPath: string): Promise<SelectiveS
       }
       entries.set(entry.fileName, { fileName: entry.fileName, data })
     }
-    return { entries: [...entries.values()], bytesRead }
+    return {
+      entries: [...entries.values()],
+      bytesRead,
+      layout: archived.map(({ fileName, byteLength }) => ({ fileName, byteLength }))
+    }
   } finally {
     await handle.close()
   }

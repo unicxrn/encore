@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 /**
- * The source was scrubbed of em dashes, en dashes and curly quotes once, and CLAUDE.md asks for
+ * The source was scrubbed of em dashes, en dashes and curly quotes once, and the house style asks for
  * them to stay out of comments, strings and docs alike. Nothing checked it, and across the 0.4.0
  * branch twenty five of them came back in comments, one per author who did not know the rule.
  * A grep in a test is the cheapest thing that notices.

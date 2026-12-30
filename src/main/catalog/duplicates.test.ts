@@ -256,8 +256,7 @@ describe('duplicate detection', () => {
         name: 'YYZ',
         charter: 'Ann',
         versionCount: 2,
-        unknownCount: 0,
-        identicalCopies: 0
+        unknownCount: 0
       })
       // One charter is not two charters, so there is no alternate charts entry.
       expect(report.alternates).toEqual([])
@@ -342,7 +341,7 @@ describe('duplicate detection', () => {
       expect(report.identical).toHaveLength(1)
       expect(report.identical[0].copies).toHaveLength(2)
       expect(report.versions).toHaveLength(1)
-      expect(report.versions[0]).toMatchObject({ versionCount: 2, identicalCopies: 2 })
+      expect(report.versions[0]).toMatchObject({ versionCount: 2 })
       expect(report.versions[0].copies).toHaveLength(3)
     })
 
@@ -462,6 +461,54 @@ describe('duplicate detection', () => {
       )
 
       expect(findDuplicates(db).alternates).toEqual([])
+    })
+  })
+
+  describe('what a copy says about itself', () => {
+    const pair = (fields: Partial<ChartRecord>): void => {
+      for (const path of ['/lib/a', '/lib/b']) {
+        upsertChart(db, chart(path, { name: 'YYZ', artist: 'Rush', ...fields }))
+      }
+    }
+
+    it('adds up the notes the scan counted, over every instrument and difficulty', () => {
+      pair({
+        charter: 'Ann',
+        cloneHeroChecksum: md5('a'),
+        noteCounts: [
+          { instrument: 'guitar', difficulty: 'expert', count: 1200 },
+          { instrument: 'bass', difficulty: 'expert', count: 300 }
+        ]
+      })
+      expect(findDuplicates(db).identical[0].copies.map((c) => c.noteTotal)).toEqual([1500, 1500])
+    })
+
+    it('says the notes are not known rather than none, for a chart with no counts', () => {
+      pair({ charter: 'Ann', cloneHeroChecksum: md5('a') })
+      expect(findDuplicates(db).identical[0].copies[0].noteTotal).toBeNull()
+    })
+
+    it('does not call two charts by nobody in particular two versions by one person', () => {
+      // "Unknown Charter" is what the scanner stores when song.ini names none.
+      upsertChart(
+        db,
+        chart('/lib/a', {
+          name: 'YYZ',
+          artist: 'Rush',
+          charter: 'Unknown Charter',
+          cloneHeroChecksum: md5('a')
+        })
+      )
+      upsertChart(
+        db,
+        chart('/lib/b', {
+          name: 'YYZ',
+          artist: 'Rush',
+          charter: 'Unknown Charter',
+          cloneHeroChecksum: md5('b')
+        })
+      )
+      expect(findDuplicates(db).versions).toEqual([])
     })
   })
 

@@ -1,16 +1,23 @@
 import Bottleneck from 'bottleneck'
 import { createHash } from 'node:crypto'
 import { Dirent, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { join, sep } from 'node:path'
+import { join } from 'node:path'
 import { drumTypes, scanChartFolder, type DrumType } from 'scan-chart'
 import { ENCORE_TMP_DIR } from '../../shared/constants'
 import { ChartRecordSchema, type JobProgress } from '../../shared/schemas'
 import { isParsedByScanChart, readSngEntriesForScan } from '../downloads/sng-read-selective'
 import { writeAlbumArt } from './art-cache'
 import { cloneHeroChecksum } from './chart-checksum'
+import { measureFolder, measureSng } from './chart-size'
 import { SCAN_VERSION, type CatalogDb } from './db'
 import { ALBUM_ART_RE, VIDEO_RE } from './media-re'
-import { deleteChartByPath, getChartFreshness, upsertChart, type ChartFreshness } from './queries'
+import {
+  deleteChartByPath,
+  getChartFreshness,
+  upsertChart,
+  type ChartFreshness,
+  type ChartSizes
+} from './queries'
 
 /**
  * Where cached covers go, and how to encode them.
@@ -331,6 +338,21 @@ function folderHash(dir: string): string {
 }
 
 /**
+ * The content stamp `scanChart` stores as a row's `folderHash`, for a chart of either shape.
+ *
+ * Exported for the issue check (catalog/health-runner.ts), which decides what it may skip by
+ * comparing this against the stamp it took the last time it read the chart. It has to be this
+ * function and not a second one that resembles it: the comparison is between a value the scanner
+ * wrote and a value the check wrote, and two rules that disagreed by a separator would make every
+ * chart look changed, or worse, none.
+ *
+ * Throws when the path cannot be read, exactly as the two branches of `scanChart` do.
+ */
+export function contentStamp(chart: FoundChart): string {
+  return chart.type === 'folder' ? folderHash(chart.path) : String(statSync(chart.path).mtimeMs)
+}
+
+/**
  * A row may be skipped only when the chart's content is unchanged AND it was produced by
  * the current parsing logic. The version half is what lets an improved scanner reach rows
  * whose files never change. Without it the content check matches forever and the old,
@@ -345,8 +367,19 @@ function isUpToDate(existing: ChartFreshness | null, hash: string): boolean {
   return existing?.folderHash === hash && existing.scanVersion === SCAN_VERSION
 }
 
-function isUnder(path: string, root: string): boolean {
-  return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep)
+/**
+ * A chart folder's size for the row about to be written, or null when it cannot be taken.
+ *
+ * Null, not a throw: the chart has just been read and parsed, and a size that could not be
+ * measured must not cost it its row. catalog/storage.ts tries a null again when the figure is
+ * next asked for.
+ */
+function folderSizes(dir: string): ChartSizes | null {
+  try {
+    return measureFolder(dir)
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -391,7 +424,11 @@ export async function scanChart(
         folderHash: hash,
         modifiedTime: Date.now(),
         scanVersion: SCAN_VERSION
-      })
+      }),
+      // One more listing of a folder this function has already listed three times. It is the
+      // walk the storage figure would otherwise make later, moved to the one moment the catalog
+      // knows the chart changed.
+      { sizes: folderSizes(chart.path) }
     )
     return
   }
@@ -405,7 +442,7 @@ export async function scanChart(
   // from the list entirely. That is a correction, not a regression: a .sng holding audio used to
   // scan as `noAudio` and `playable: false`. Neither reaches the catalog: scannedFields stores
   // neither, and mediaFlags reads names, which is what it now gets more of.
-  const { entries } = await readSngEntriesForScan(chart.path)
+  const { entries, layout } = await readSngEntriesForScan(chart.path)
   const scanned = scanChartFolder(entries, { includeMd5: false, includeBTrack: false })
   upsertChart(
     db,
@@ -422,7 +459,9 @@ export async function scanChart(
       folderHash: String(s.mtimeMs),
       modifiedTime: Date.now(),
       scanVersion: SCAN_VERSION
-    })
+    }),
+    // Free: the stat above and the header the selective read has already parsed.
+    { sizes: measureSng(s.size, layout) }
   )
 }
 
@@ -439,6 +478,15 @@ export interface ScanSummary {
   found: number
   /** Charts that threw during parse. Each kept whatever row it already had. */
   failed: number
+  /**
+   * Which charts those were.
+   *
+   * For the issue check that runs after a scan. It trusts a row's stamp to say whether the chart
+   * has changed, and these are the charts whose rows cannot be trusted that way: one that failed
+   * has either no row at all or the row an earlier, successful scan left, whose stamp describes
+   * files that have since changed into something that does not parse.
+   */
+  failedCharts: FoundChart[]
 }
 
 /**
@@ -495,7 +543,9 @@ export async function scanLibrary(
     const found = roots.flatMap((root) => findChartPaths(root))
     const foundPaths = new Set(found.map((f) => f.path))
 
-    // Remove vanished charts (only those under the scanned roots).
+    // Remove every chart this walk did not meet: one that vanished, and one under a folder that
+    // was taken out of Settings, which this used to leave listed for good. With no roots at all
+    // there was no walk, and nothing it can say about any row.
     //
     // Not guarded by the abort signal, because no abort can have arrived yet: everything from the
     // top of this function to the `await` below runs in the turn scanLibrary was called in, and
@@ -505,13 +555,12 @@ export async function scanLibrary(
     const known = db.prepare(`SELECT path FROM charts`).all() as { path: string }[]
     db.transaction(() => {
       for (const { path } of known) {
-        if (roots.some((r) => isUnder(path, r)) && !foundPaths.has(path))
-          deleteChartByPath(db, path)
+        if (roots.length > 0 && !foundPaths.has(path)) deleteChartByPath(db, path)
       }
     })()
 
     const limiter = new Bottleneck({ maxConcurrent: SCAN_CONCURRENCY })
-    const failures: { path: string; message: string }[] = []
+    const failures: { chart: FoundChart; message: string }[] = []
     let done = 0
     let percent = 0
     await Promise.all(
@@ -526,7 +575,7 @@ export async function scanLibrary(
           } catch (err) {
             // Per-chart isolation: one unreadable/corrupt chart must not abort the whole scan.
             failures.push({
-              path: chart.path,
+              chart,
               message: err instanceof Error ? err.message : String(err)
             })
           } finally {
@@ -555,7 +604,11 @@ export async function scanLibrary(
     }
 
     report('complete', 100, 'done', failureMessage)
-    return { found: found.length, failed: failures.length }
+    return {
+      found: found.length,
+      failed: failures.length,
+      failedCharts: failures.map((f) => f.chart)
+    }
   } finally {
     // Only ever clear our own entry, on the same reasoning as the issue scan's: a scan started
     // after this one has already replaced the slot, and dropping it would leave the newer scan

@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { assetsHeld, assetsOnlyHere, DUPLICATE_TIERS, type DuplicateCopy } from './duplicates'
+import {
+  assetsHeld,
+  assetsOnlyHere,
+  DUPLICATE_TIERS,
+  sparePlan,
+  type DuplicateCopy,
+  type IdenticalGroup
+} from './duplicates'
 
 const copy = (path: string, fields: Partial<DuplicateCopy> = {}): DuplicateCopy => ({
   path,
@@ -10,6 +17,7 @@ const copy = (path: string, fields: Partial<DuplicateCopy> = {}): DuplicateCopy 
   album: null,
   songLength: null,
   modifiedTime: 1,
+  noteTotal: null,
   cloneHeroChecksum: 'a'.repeat(32),
   hasAlbumArt: false,
   hasVideo: false,
@@ -68,16 +76,47 @@ describe('what a removal would lose', () => {
   })
 })
 
+describe('the copies that can go at once', () => {
+  const group = (...copies: DuplicateCopy[]): IdenticalGroup => ({
+    checksum: 'a'.repeat(32),
+    copies
+  })
+  const planned = (...groups: IdenticalGroup[]): [string, string[]][] =>
+    sparePlan(groups).map((set) => [set.keep.path, set.remove.map((c) => c.path)])
+
+  it('keeps the copy that holds everything, wherever it is in the list', () => {
+    const rich = copy('/lib/rich', { hasVideo: true, hasAlbumArt: true })
+    const plain = copy('/lib/plain', { hasAlbumArt: true })
+    expect(planned(group(plain, rich))).toEqual([['/lib/rich', ['/lib/plain']]])
+    expect(planned(group(rich, plain))).toEqual([['/lib/rich', ['/lib/plain']]])
+  })
+
+  it('leaves out a set where each copy has something the other lacks', () => {
+    const video = copy('/lib/video', { hasVideo: true })
+    const lyrics = copy('/lib/lyrics', { hasLyrics: true })
+    expect(planned(group(video, lyrics))).toEqual([])
+    // Three copies, and still no one of them that holds both.
+    expect(planned(group(video, lyrics, copy('/lib/c')))).toEqual([])
+  })
+
+  it('never plans to remove every copy, or anything from a set of one', () => {
+    expect(planned(group(copy('/lib/a'), copy('/lib/b'), copy('/lib/c')))).toEqual([
+      ['/lib/a', ['/lib/b', '/lib/c']]
+    ])
+    expect(planned(group(copy('/lib/a')))).toEqual([])
+  })
+})
+
 describe('tier wording', () => {
   it('keeps tier 3 free of any suggestion that something should be removed', () => {
     const alternates = DUPLICATE_TIERS.find((t) => t.id === 'alternates')
-    expect(alternates?.blurb).toContain('Nothing is wrong here')
+    expect(alternates?.blurb).toContain('both fine to keep')
     expect(alternates?.blurb.toLowerCase()).not.toContain('remove')
     expect(alternates?.blurb.toLowerCase()).not.toContain('delete')
   })
 
-  it('has tier 1 say that the copies can still differ, and that nothing is chosen', () => {
+  it('has tier 1 say that the copies can still differ', () => {
     const identical = DUPLICATE_TIERS.find((t) => t.id === 'identical')
-    expect(identical?.blurb).toContain('nothing is chosen for you')
+    expect(identical?.blurb).toContain('whichever copy has the files you want')
   })
 })

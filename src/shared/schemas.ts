@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { SETTINGS_DEFAULTS } from './settings-defaults'
+import { EXPLORE_LAYOUTS, INTERFACE_SIZES, SETTINGS_DEFAULTS, THEMES } from './settings-defaults'
 
 export const LibraryFolderSchema = z.object({
   path: z.string(),
@@ -29,7 +29,24 @@ export const SettingsSchema = z.object({
   scoreFolder: z.string().default(SETTINGS_DEFAULTS.scoreFolder),
   // The program the Launch button starts. Empty means nothing has been chosen; there is no probe
   // behind it, so empty is not "look for it" the way scoreFolder's empty is.
-  gamePath: z.string().default(SETTINGS_DEFAULTS.gamePath)
+  gamePath: z.string().default(SETTINGS_DEFAULTS.gamePath),
+  // YARG's program, beside Clone Hero's. The default is what lets a settings.json from before
+  // the field existed load at all, and it loads as "not chosen".
+  yargPath: z.string().default(SETTINGS_DEFAULTS.yargPath),
+  // The three appearance fields fall back instead of failing, which no other field here does.
+  // `loadSettings` treats a file that does not parse as unreadable: it renames it aside and
+  // starts from defaults, library folders included. A theme name this build has never heard of
+  // (a settings.json written by a later Encore and opened by this one) must not cost somebody
+  // the folders their catalog is scoped to, so an unknown value reads as the default.
+  theme: z.enum(THEMES).default(SETTINGS_DEFAULTS.theme).catch(SETTINGS_DEFAULTS.theme),
+  interfaceSize: z
+    .enum(INTERFACE_SIZES)
+    .default(SETTINGS_DEFAULTS.interfaceSize)
+    .catch(SETTINGS_DEFAULTS.interfaceSize),
+  exploreLayout: z
+    .enum(EXPLORE_LAYOUTS)
+    .default(SETTINGS_DEFAULTS.exploreLayout)
+    .catch(SETTINGS_DEFAULTS.exploreLayout)
 })
 export type Settings = z.infer<typeof SettingsSchema>
 export { defaultSettings } from './settings-defaults'
@@ -127,6 +144,19 @@ export const ChartRecordSchema = z.object({
    * Null for a chart with no readable chart file, which simply never matches a play.
    */
   cloneHeroChecksum: z.string().nullable().default(null),
+  /**
+   * When this chart came into the library, in milliseconds since the epoch.
+   *
+   * The catalog's to decide and never the scanner's: whatever a record carries here on the way
+   * IN is ignored, and `upsertChart` writes the value main/catalog/added.ts works out. That
+   * module says what "added" means and what it does about a rescan, a move and a re-download.
+   *
+   * Null only on a row an older build wrote while it was the one running, which is repaired the
+   * next time this build opens the catalog. Until then the row sorts last by this field and is
+   * outside every "added in the last N days" window, because a date nobody worked out is not a
+   * recent one.
+   */
+  addedAt: z.number().int().nullable().default(null),
   folderHash: z.string(),
   modifiedTime: z.number(),
   // Parsing-logic version that produced this row (see SCAN_VERSION in main/catalog/db.ts).
@@ -150,7 +180,7 @@ export type JobProgress = z.infer<typeof JobProgressSchema>
  *
  * A closed set, not a column name: `queries.ts` maps each of these to a SQL expression from its
  * own table, so nothing the user types ever reaches an ORDER BY clause. `title` is the record's
- * `name` column under the word the UI uses for it.
+ * `name` column under the word the UI uses for it, and `added` is its `addedAt`.
  */
 export const CatalogSortFieldSchema = z.enum([
   'title',
@@ -158,7 +188,8 @@ export const CatalogSortFieldSchema = z.enum([
   'album',
   'charter',
   'year',
-  'length'
+  'length',
+  'added'
 ])
 export type CatalogSortField = z.infer<typeof CatalogSortFieldSchema>
 
@@ -174,6 +205,12 @@ export const CatalogFilterSchema = z.object({
   // is, which is how Asset Studio asks for "charts that still need work".
   missing: z.array(z.enum(['video', 'background', 'albumArt', 'lyrics'])).optional(),
   missingMode: z.enum(['all', 'any']).optional(),
+  /**
+   * When true, keep only charts with at least one of the six details the metadata editor fills in
+   * (`EDITABLE_INI_KEYS`) left blank. How Health counts and lists the charts it offers to open
+   * there, so the offer and the editor cannot disagree about which fields those are.
+   */
+  missingDetails: z.boolean().optional(),
   /**
    * When true, keep only charts nothing has a record of the user playing.
    *
@@ -242,6 +279,20 @@ export const CatalogFilterSchema = z.object({
    */
   lengthMinMs: z.number().int().min(0).optional(),
   lengthMaxMs: z.number().int().min(0).optional(),
+  /**
+   * Keep only charts added in the last this-many days.
+   *
+   * A day is 24 hours and the window ends at the moment the query runs, so 7 is "the last 168
+   * hours" and not "since Monday". That is the reading a count labelled "added this week" can
+   * honour at any hour of any day without a calendar or a time zone in the catalog.
+   *
+   * Applied in SQL for the reason every constraint here is: the list is paged. A chart whose
+   * added date was never worked out (see `ChartRecord.addedAt`) is outside every window.
+   *
+   * Capped at ten years, which is longer than Encore has existed and short enough that the
+   * arithmetic cannot leave the range a date fits in.
+   */
+  addedWithinDays: z.number().int().min(1).max(3650).optional(),
   /**
    * Which column orders the page, and which way.
    *

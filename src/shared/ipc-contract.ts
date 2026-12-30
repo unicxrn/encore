@@ -20,6 +20,17 @@ export const IPC = {
   // including what each copy holds around the notes, which is what a user needs before removing
   // one of two charts the checksum calls identical.
   catalogDuplicates: 'catalog:duplicates',
+  // What the library is made of: how many charts and charters, how much music, and the counts
+  // by genre, charter, decade, length and intensity. One statement over the catalog, so like the
+  // duplicate report there is nothing to start and nothing to cancel. Takes how many genres and
+  // charters to name before the rest are summed; shared/library-stats.ts is the exact shape.
+  catalogComposition: 'catalog:composition',
+  // How much disk the library takes and how much of that is video. Summed from sizes stored on
+  // the rows, never from a walk of the library, with one exception: a row that has never been
+  // measured is measured before this answers, which is what the first ask after upgrading from
+  // a build without the columns pays for. It resolves with the complete figure, so a caller
+  // draws a waiting state for that one ask instead of a number that grows.
+  catalogStorage: 'catalog:storage',
   // The charts the user hearted, and the one write that changes that. Keyed by what the chart is
   // rather than by a path (see shared/favourites.ts), which is what lets one favourite cover a
   // chart on Chorus and the same chart once it has been downloaded. Both answer with the whole
@@ -78,7 +89,7 @@ export const IPC = {
   chartWriteMetadata: 'chart:write-metadata',
   windowControl: 'window:control',
   dialogPickFolder: 'dialog:pick-folder',
-  // Picking the program Clone Hero is started by. A separate dialog from dialog:pick-folder
+  // Picking the program a game is started by. A separate dialog from dialog:pick-folder
   // because it opens on a file rather than a directory, and because the filter it offers depends
   // on the platform, which is main's to decide and not the renderer's to name.
   dialogPickExecutable: 'dialog:pick-executable',
@@ -86,14 +97,15 @@ export const IPC = {
   // platform could start. The check Settings makes BEFORE storing a path, on the same terms as
   // play:score-folder: a stored path that cannot run would fail silently for as long as the user
   // left it there. An empty path in the request means "report on whatever is stored", which is
-  // how the setting's own row describes itself without a second channel. Reads metadata, never
-  // contents, and writes nothing.
+  // how the setting's own row describes itself without a second channel. The request names the
+  // game, Clone Hero or YARG, and an absent one is Clone Hero. Reads metadata, never contents,
+  // and writes nothing.
   gameExecutable: 'game:executable',
-  // Start Clone Hero. Takes no payload: the path is the stored setting, not something the
-  // renderer names, so there is nothing here to trust or to validate. It is re-checked in main
-  // before anything is spawned, because a program can be uninstalled after it was chosen.
-  // Resolves once the operating system has accepted the process, and rejects with a sentence the
-  // UI can show when it has not.
+  // Start Clone Hero or YARG. The payload names which and carries no path: the path is the
+  // stored setting for that game, not something the renderer names, and a payload holding
+  // anything else is refused. It is re-checked in main before anything is spawned, because a
+  // program can be uninstalled after it was chosen. Resolves once the operating system has
+  // accepted the process, and rejects with a sentence the UI can show when it has not.
   gameLaunch: 'game:launch',
   sidecarStatus: 'sidecar:status',
   sidecarInstall: 'sidecar:install',
@@ -182,5 +194,66 @@ export const IPC = {
   // reads above it is drawing, and a payload would be a fourth shape of the same data to keep in
   // step. Fires only for a play that was NEW, never for the re-reads of an unchanged file that
   // make up almost every filesystem event the play watcher sees.
-  evPlayRecorded: 'ev:play-recorded'
+  evPlayRecorded: 'ev:play-recorded',
+  // Chart import: something dropped on the window or picked from a dialog, landed in the default
+  // library folder. One importer in main runs one batch at a time; everything about it reaches
+  // the renderer as a whole snapshot on ev:import-update, the way the download queue does.
+  //
+  // `importAdd` is the drop. It is only ever invoked by the preload, with paths the preload read
+  // off dropped File objects itself (webUtils.getPathForFile), so the renderer has no way to name
+  // a path that was not dragged onto the window. Main checks every one again regardless.
+  // `importPick` opens a system dialog in main and queues the answer there, so a picked path
+  // never crosses to the renderer at all; it takes which dialog, files or a folder, because no
+  // platform but macOS has one that offers both. `importKeepBoth` names a finished source by the
+  // id main gave it, for the same reason: it re-imports a path main already holds.
+  importAdd: 'import:add',
+  importPick: 'import:pick',
+  importKeepBoth: 'import:keep-both',
+  importCancel: 'import:cancel',
+  importList: 'import:list',
+  importClearFinished: 'import:clear-finished',
+  // The import snapshot after every change: each source, where it has got to, and what became of
+  // each chart in it. Throttled in main while a pack is going through; a change of status is
+  // sent at once.
+  evImportUpdate: 'ev:import-update',
+  // The library's health, answered from the report main keeps in the catalog. These four are
+  // the cheap reads: the report itself can be 24,000 rows, and `issues:last` is still the one
+  // call that copies all of it. `healthSummary` is the counts by severity a badge or a tile
+  // draws, with when the library was last checked and against how many charts.
+  // `healthBreakdown` is the same findings counted by group and by code, for the page that
+  // lists them. `healthMarks` is what each chart on one page of rows carries, asked once per
+  // page. `healthRows` is the findings a page at a time, narrowed by severity, group, code,
+  // repairability or chart, with the total and the chart count for the whole narrowing.
+  // shared/health.ts has every shape.
+  healthSummary: 'health:summary',
+  healthBreakdown: 'health:breakdown',
+  healthMarks: 'health:marks',
+  healthRows: 'health:rows',
+  // The full check, for a screen that wants the counts and not the rows: it reads every chart,
+  // replaces the report, and resolves with the new summary. The same check as `issues:scan`,
+  // which resolves with every finding. Both are stopped by `issues:scan-cancel`, which also
+  // stops the check main runs by itself after a library scan, and both reject when stopped.
+  healthCheck: 'health:check',
+  // The library-wide check against Chorus, which is a different thing from `updates:check`
+  // above: that one asks about the charts it is given and holds the answers for the session,
+  // this one covers the library, runs by itself at most once a day, and stores what it learns.
+  // `updatesLibraryStatus` is the read: when it last ran, how much of the library has an answer,
+  // how many charts are outdated, and the run in flight. `updatesLibraryCheck` starts a run the
+  // user asked for and resolves with the status it ended on; it does not reject, since a run
+  // that was stopped or rate-limited is a state to draw. `updatesOutdated` lists the outdated
+  // charts with what is on offer for each and what queueing it would do, and `updatesMarks`
+  // answers for one page of rows. shared/updates.ts has every shape.
+  updatesLibraryStatus: 'updates:library-status',
+  updatesLibraryCheck: 'updates:library-check',
+  updatesLibraryCancel: 'updates:library-cancel',
+  updatesOutdated: 'updates:outdated',
+  updatesMarks: 'updates:marks',
+  // Every change to the issue check or to the stored report: a check starting, its progress at
+  // most once per percent, its end, and a repair or a removal changing what is stored. Carries
+  // the check running now (or null) and whether the report itself changed, which is the signal
+  // to read `healthSummary` again.
+  evHealth: 'ev:health',
+  // The library-wide update check's status, whenever it moves. The payload is the same object
+  // `updatesLibraryStatus` answers with, so a store that holds one needs no second read.
+  evUpdatesLibrary: 'ev:updates-library'
 } as const

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
   import type { ChartRecord } from '../../../../shared/schemas'
   import { artUrl } from '../../../../shared/art'
@@ -27,20 +27,52 @@
 
   const PAGE = 100
 
+  let {
+    scopeCharts = null,
+    onClearScope
+  }: {
+    /**
+     * The charts to work on, when the view was opened on a Library selection. Null is the whole
+     * library, which is what the sidebar opens. An empty list is a selection of nothing and
+     * never the whole library: reading it as "no scope" would turn "Complete missing" on an
+     * empty selection into a batch over a hundred charts nobody picked.
+     *
+     * Records and not paths. The catalog has no query by path. The one call that takes paths is
+     * `rescanCharts`, which re-reads every chart it is given from disk, a hundred to a call,
+     * and Library has just read these rows out of the same catalog this view would have asked.
+     * A new selection is a new array: the view starts over when the array it is handed changes.
+     */
+    scopeCharts?: ChartRecord[] | null
+    /** Told when the reader goes back to the whole library, so the owner can drop its list. */
+    onClearScope?: () => void
+  } = $props()
+
+  /**
+   * The selection's rows, or null on the whole library. Patched as assets land, so the banner's
+   * count of finished charts moves with the list.
+   *
+   * Kept apart from `charts`, which is the page on screen: the filters narrow the page and must
+   * not narrow what the selection is. In a selection `charts` is only ever filled from here.
+   */
+  let scopeRows = $state.raw<ChartRecord[] | null>(null)
+  /** Charts in the selection that the catalog turned out to have no row for. Counted, not listed. */
+  let scopeGone = $state(0)
+
   let charts = $state<ChartRecord[]>([])
   let total = $state(0)
   /**
-   * Charts in the catalog with this view's scope, chips and search box all ignored.
+   * Charts in the catalog with this view's two-way switch, chips and search box all ignored.
    *
-   * Without it the default scope ("charts missing at least one asset") answers an empty library
+   * Without it the default list ("charts missing at least one asset") answers an empty library
    * with "every chart in your library already has all four assets", a claim about charts that
    * do not exist. One count on mount is what tells the two apart.
    */
   let libraryTotal = $state(0)
   let query = $state('')
-  // Default scope is the work queue, not the whole library. A list of "charts that still
-  // need something" is what makes this view read differently from Installed.
-  let scope = $state<'needs' | 'all'>('needs')
+  // The list opens on the work queue, not on every chart. A list of "charts that still need
+  // something" is what makes this view read differently from Library. Named `show` because
+  // "scope" in this file is the Library selection the view may have been opened on.
+  let show = $state<'needs' | 'all'>('needs')
   let missing = $state<MissingKind[]>([])
   let selected = $state<ChartRecord | null>(null)
   let openPicker = $state<PickerMode | null>(null)
@@ -49,9 +81,9 @@
   let timer: ReturnType<typeof setTimeout> | null = null
 
   /**
-   * Explicit chips narrow to charts missing every kind picked (AND). With no chips, the
-   * "Needs assets" scope asks for charts missing at least one of the four (OR), and the
-   * "All charts" scope drops the constraint entirely.
+   * Explicit chips narrow to charts missing every kind picked (AND). With no chips, "Needs
+   * assets" asks for charts missing at least one of the four (OR), and "All charts" drops the
+   * constraint entirely. `inPage` below is the same three rules for a Library selection.
    */
   function buildFilter(offset: number): {
     search: string
@@ -64,7 +96,7 @@
     // with DataCloneError.
     const base = { search: query, offset, limit: PAGE }
     if (missing.length) return { ...base, missing: [...missing] }
-    if (scope === 'needs') return { ...base, missing: [...ALL_KINDS], missingMode: 'any' as const }
+    if (show === 'needs') return { ...base, missing: [...ALL_KINDS], missingMode: 'any' as const }
     return base
   }
 
@@ -75,19 +107,135 @@
    */
   let loadError = $state<string | null>(null)
 
+  /**
+   * Which load is the newest. A catalog answer that is no longer the newest is dropped.
+   *
+   * What this is for is a selection arriving while a query over the whole library is still out:
+   * that answer would land afterwards and put charts nobody selected into the list "Complete
+   * missing" reads. It also settles two searches answering out of order.
+   */
+  let loadSeq = 0
+
   async function load(append = false): Promise<void> {
+    const seq = ++loadSeq
+    // A selection never asks the catalog for its list. This branch is what keeps every action
+    // in the view inside the selection, because they all read `charts`.
+    if (scopeRows !== null) {
+      loadScope(scopeRows, append)
+      return
+    }
     const filter = buildFilter(append ? charts.length : 0)
     try {
       const [rows, count] = await Promise.all([
         encore().catalogQuery(filter),
         encore().catalogCount(filter)
       ])
+      if (seq !== loadSeq) return
       charts = append ? [...charts, ...rows] : rows
       total = count
       loadError = null
     } catch (err) {
+      if (seq !== loadSeq) return
       loadError = err instanceof Error ? err.message : String(err)
     }
+  }
+
+  /** Lower case, accents off, split where the catalog's search index splits a name. */
+  const words = (text: string | null): string[] =>
+    stripRichText(text)
+      .normalize('NFD')
+      .replace(/\p{M}/gu, '')
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter(Boolean)
+
+  /**
+   * Whether a chart of the selection belongs in the list, by the rules `buildFilter` sends the
+   * catalog: the chips, the two-way switch, then the search box.
+   *
+   * The search is the catalog's near enough and not exactly. Both ask that every word typed
+   * starts a word of the name, artist, album or charter; the catalog's index decides what a
+   * word is, and this decides it with one regular expression.
+   */
+  function inPage(chart: ChartRecord, terms: string[]): boolean {
+    if (missing.length) {
+      if (ASSET_KINDS.some((a) => missing.includes(a.kind) && a.has(chart))) return false
+    } else if (show === 'needs' && missingCount(chart) === 0) {
+      return false
+    }
+    if (terms.length === 0) return true
+    const held = [chart.name, chart.artist, chart.album, chart.charter].flatMap(words)
+    return terms.every((term) => held.some((word) => word.startsWith(term)))
+  }
+
+  /**
+   * The list for a selection: the selection's own rows, filtered here, a page at a time.
+   *
+   * `total` is the rows drawn plus the matches not drawn yet, so "Load more" is offered exactly
+   * while there is more. That counts a chart finished since it was drawn, which is what `total`
+   * does on the whole library too (see `refreshRows`).
+   */
+  function loadScope(rows: ChartRecord[], append: boolean): void {
+    const terms = words(query)
+    const matched = rows.filter((c) => inPage(c, terms))
+    if (append) {
+      const drawn = new Set(charts.map((c) => c.path))
+      const rest = matched.filter((c) => !drawn.has(c.path))
+      charts = [...charts, ...rest.slice(0, PAGE)]
+      total = charts.length + Math.max(0, rest.length - PAGE)
+    } else {
+      charts = matched.slice(0, PAGE)
+      total = matched.length
+    }
+    loadError = null
+  }
+
+  /**
+   * Start over on what was handed in: a selection, or null for the whole library.
+   *
+   * A chart open in the detail pane is closed if the new selection does not hold it. Its
+   * Complete button and its three pickers write to whatever is open, so leaving it open would be
+   * a way to change a chart outside the selection from inside it.
+   */
+  function adoptScope(handed: ChartRecord[] | null): void {
+    if (handed === null) {
+      scopeRows = null
+    } else {
+      // By path: a chart handed over twice is still one chart to count.
+      scopeRows = [...new Map(handed.map((c) => [c.path, c])).values()]
+    }
+    scopeGone = 0
+    const open = selected
+    if (open && scopeRows !== null && !scopeRows.some((c) => c.path === open.path)) {
+      selected = null
+      openPicker = null
+      bgState = null
+      bgError = null
+    }
+    void load()
+  }
+
+  // What was last adopted, so the owner dropping its list after `clearScope` already did the
+  // work is not a second query. Undefined until the first run, which is the load on mount.
+  let adopted: ChartRecord[] | null | undefined
+
+  $effect(() => {
+    const handed = scopeCharts ?? null
+    untrack(() => {
+      if (handed === adopted) return
+      adopted = handed
+      adoptScope(handed)
+    })
+  })
+
+  /**
+   * Back to the whole library. Done here as well as reported, so the control works for an owner
+   * that passes a selection and no callback.
+   */
+  function clearScope(): void {
+    adopted = null
+    adoptScope(null)
+    onClearScope?.()
   }
 
   async function loadLibraryTotal(): Promise<void> {
@@ -111,14 +259,14 @@
 
   function toggleMissing(kind: MissingKind): void {
     missing = missing.includes(kind) ? missing.filter((k) => k !== kind) : [...missing, kind]
-    // A kind chip is by definition a "needs assets" question, so asking one implies the scope.
-    if (missing.length) scope = 'needs'
+    // A kind chip is by definition a "needs assets" question, so asking one implies that list.
+    if (missing.length) show = 'needs'
     void load()
   }
 
-  function setScope(next: 'needs' | 'all'): void {
-    if (scope === next) return
-    scope = next
+  function setShow(next: 'needs' | 'all'): void {
+    if (show === next) return
+    show = next
     // "All charts" means no asset constraint at all; leaving chips on would contradict it.
     if (next === 'all') missing = []
     void load()
@@ -126,6 +274,11 @@
 
   const missingCount = (chart: ChartRecord): number =>
     ASSET_KINDS.filter((a) => !a.has(chart)).length
+
+  // The banner's three figures. A chart with nothing missing is not in the default list, so
+  // the banner is the only place that says it was selected at all.
+  const scopeSize = $derived(scopeRows?.length ?? 0)
+  const scopeDone = $derived(scopeRows?.filter((c) => missingCount(c) === 0).length ?? 0)
 
   // The art protocol answers 404 when a row's md5 has no cached file (cache cleared, or a
   // sweep raced the catalog row) and 400 when the md5 is malformed; both arrive here as a
@@ -145,6 +298,7 @@
     selected = chart
     openPicker = null
     bgState = null
+    bgError = null
   }
 
   function togglePicker(mode: PickerMode): void {
@@ -154,11 +308,15 @@
   // ── background generation ──────────────────────────────────────────────────
   let bgBusy = $state(false)
   let bgState = $state<string | null>(null)
+  // Apart from `bgState` because it is drawn differently: a status is a quiet mono line and a
+  // failure carries the rule down its edge that every refusal in this view carries.
+  let bgError = $state<string | null>(null)
 
   async function generateBg(): Promise<void> {
     const chart = selected
     if (!chart || bgBusy) return
     bgBusy = true
+    bgError = null
     bgState = 'GENERATING…'
     try {
       const files = await encore().chartReadFiles({ path: chart.path, chartType: chart.chartType })
@@ -179,7 +337,8 @@
       await refreshRows([chart.path])
     } catch (err) {
       if (selected?.path === chart.path) {
-        bgState = `ERROR: ${err instanceof Error ? err.message : String(err)}`
+        bgState = null
+        bgError = err instanceof Error ? err.message : String(err)
       }
     } finally {
       bgBusy = false
@@ -215,7 +374,11 @@
       await encore().assetBatchCancel()
       return
     }
-    await startBatch(charts.slice(0, BATCH_CAP).map((c) => c.path))
+    const paths = charts.slice(0, BATCH_CAP).map((c) => c.path)
+    // The button is disabled on an empty list, and this is the same answer for a press that
+    // arrives anyway: main refuses an empty batch, which would be drawn as a failure to start.
+    if (paths.length === 0) return
+    await startBatch(paths)
   }
 
   // Refresh once the batch reaches a terminal state. A cancelled batch is refreshed too: it
@@ -242,9 +405,39 @@
   // optimistically, is a lie the moment a write lands something the scanner would not count.
   let refreshError = $state<string | null>(null)
 
+  // Replaces rows already held and never adds one, so an answer naming a chart the view did not
+  // ask about changes nothing.
   function applyRow(row: ChartRecord): void {
     charts = charts.map((c) => (c.path === row.path ? row : c))
+    if (scopeRows !== null) scopeRows = scopeRows.map((c) => (c.path === row.path ? row : c))
     if (selected?.path === row.path) selected = row
+  }
+
+  /**
+   * In a selection, a chart asked about that came back with no row is one the catalog no longer
+   * holds: main answers a re-index with a row for every path it has one for. It leaves the list
+   * and is counted in the banner, which is the only way a reader learns a chart they ticked was
+   * removed or moved since. Nothing can be written to it, so nothing is offered for it.
+   *
+   * On the whole library such a row is left alone until the next query, as it always was.
+   */
+  function dropGone(asked: string[], rows: ChartRecord[]): void {
+    if (scopeRows === null) return
+    const back = new Set(rows.map((r) => r.path))
+    const gone = new Set(asked.filter((p) => !back.has(p)))
+    const kept = scopeRows.filter((c) => !gone.has(c.path))
+    if (kept.length === scopeRows.length) return
+    scopeGone += scopeRows.length - kept.length
+    scopeRows = kept
+    const listed = charts.filter((c) => !gone.has(c.path))
+    total = Math.max(0, total - (charts.length - listed.length))
+    charts = listed
+    if (selected && gone.has(selected.path)) {
+      selected = null
+      openPicker = null
+      bgState = null
+      bgError = null
+    }
   }
 
   /**
@@ -261,12 +454,14 @@
     // a refresh failure.
     if (paths.length === 0) return
     try {
-      for (const row of await encore().rescanCharts(paths)) applyRow(row)
+      const rows = await encore().rescanCharts(paths)
+      for (const row of rows) applyRow(row)
+      dropGone(paths, rows)
     } catch (err) {
       // Not phrased as a write failure: the write already succeeded, and only the catalog
       // refresh behind it did not.
       const message = err instanceof Error ? err.message : String(err)
-      refreshError = `COULD NOT REFRESH THIS CHART. SCAN THE LIBRARY AGAIN (${message})`
+      refreshError = `Could not refresh this chart. Scan the library again (${message}).`
     }
   }
 
@@ -286,8 +481,9 @@
     await refreshRows(paths)
     await load()
     if (!current) return
-    let updated = charts.find((r) => r.path === current.path) ?? null
-    if (!updated) {
+    let updated = (scopeRows ?? charts).find((r) => r.path === current.path) ?? null
+    // A selection holds every row it could be, so there is nothing to go to the catalog for.
+    if (!updated && scopeRows === null) {
       // The catalog stores what the chart says, so this one searches on the raw name. Handing
       // it the stripped name would find nothing for exactly the charts this task is about.
       const rows = await encore().catalogQuery({
@@ -301,7 +497,7 @@
   }
 
   onMount(() => {
-    void load()
+    // The list itself is loaded by the effect that adopts `scopeCharts`, on its first run.
     void loadLibraryTotal()
     encore()
       .sidecarStatus('ytdlp')
@@ -322,65 +518,94 @@
 
 <div class="assets">
   <div class="left">
-    <p class="intro">
-      Asset Studio adds the extras Clone Hero can use to charts you already have: video backgrounds,
-      album art, generated backgrounds and synced lyrics.
-    </p>
-    <div class="bar">
-      <input placeholder="Filter charts…" oninput={(e) => onSearch(e.currentTarget.value)} />
-      <span class="count">
-        {total.toLocaleString()}
-        {scope === 'needs' ? 'NEED ASSETS' : 'CHARTS'}
-      </span>
-    </div>
-    <!-- Scope first: this view opens on the work queue, and showing everything is opt-in. -->
-    <div class="scope" role="group" aria-label="Which charts to show">
-      <!-- Which of the two is active was carried by the `.on` class alone, so it
-           existed only for people who can see the accent. `aria-pressed` matches
-           the missing-asset chips below rather than reaching for radio
-           semantics: to a screen reader these are two toggle buttons in a named
-           group, which is what they are. -->
-      <button
-        class="seg"
-        class:on={scope === 'needs'}
-        aria-pressed={scope === 'needs'}
-        onclick={() => setScope('needs')}
-      >
-        Needs assets
-      </button>
-      <button
-        class="seg"
-        class:on={scope === 'all'}
-        aria-pressed={scope === 'all'}
-        onclick={() => setScope('all')}
-      >
-        All charts
-      </button>
-    </div>
-    <div class="chips">
-      <span class="chips-label mono">MISSING</span>
-      {#each ASSET_KINDS as chip (chip.kind)}
+    <!-- The title, what the list holds, and the one action on all of it. The paragraph that
+         used to open the view said what the four pills on every row already say. -->
+    <header class="page-head">
+      <div class="titles">
+        <h1>Asset Studio</h1>
+        <span class="count">
+          {total.toLocaleString()}
+          {show === 'needs' ? 'need assets' : total === 1 ? 'chart' : 'charts'}
+        </span>
+      </div>
+      <div class="head-tools">
+        {#if !batchRunning && total > BATCH_CAP}
+          <span class="b-hint">First {BATCH_CAP}</span>
+        {/if}
         <button
-          class="chip"
-          class:on={missing.includes(chip.kind)}
-          aria-pressed={missing.includes(chip.kind)}
-          onclick={() => toggleMissing(chip.kind)}
+          class="btn"
+          disabled={!batchRunning && total === 0}
+          onclick={() => void toggleBatch()}
         >
-          {chip.label}
+          {batchRunning ? 'Cancel batch' : `Complete missing (${Math.min(total, BATCH_CAP)})`}
         </button>
-      {/each}
-    </div>
-    <div class="batch">
-      <button
-        class="hairline"
-        disabled={!batchRunning && total === 0}
-        onclick={() => void toggleBatch()}
-      >
-        {batchRunning ? 'Cancel batch' : `Complete missing (${Math.min(total, 100)})`}
-      </button>
-      {#if !batchRunning && total > 100}
-        <span class="b-hint mono">FIRST 100</span>
-      {/if}
+      </div>
+    </header>
+    {#if scopeRows !== null}
+      <!-- Above the filters, because it changes what they filter. A status and not an alert:
+           it is where the reader asked to be, and its figures move as assets land. -->
+      <div class="scope-note" role="status">
+        <span class="scope-lead">
+          Showing {scopeSize.toLocaleString()}
+          {scopeSize === 1 ? 'chart' : 'charts'} from your Library selection
+        </span>
+        {#if scopeDone > 0}
+          <span class="scope-fact">
+            {scopeDone.toLocaleString()} of {scopeSize.toLocaleString()}
+            {scopeDone === 1 ? 'has' : 'have'} everything
+          </span>
+        {/if}
+        {#if scopeGone > 0}
+          <span class="scope-fact">
+            {scopeGone.toLocaleString()} no longer in your library
+          </span>
+        {/if}
+        <button class="btn" onclick={clearScope}>Show whole library</button>
+      </div>
+    {/if}
+    <div class="bar">
+      <input
+        aria-label="Filter charts"
+        placeholder="Filter charts…"
+        oninput={(e) => onSearch(e.currentTarget.value)}
+      />
+      <!-- The work queue first: this view opens on it, and showing everything is opt-in. -->
+      <div class="show" role="group" aria-label="Which charts to show">
+        <!-- Which of the two is active was carried by the `.on` class alone, so it
+             existed only for people who can see the accent. `aria-pressed` matches
+             the missing-asset chips below rather than reaching for radio
+             semantics: to a screen reader these are two toggle buttons in a named
+             group, which is what they are. -->
+        <button
+          class="seg"
+          class:on={show === 'needs'}
+          aria-pressed={show === 'needs'}
+          onclick={() => setShow('needs')}
+        >
+          Needs assets
+        </button>
+        <button
+          class="seg"
+          class:on={show === 'all'}
+          aria-pressed={show === 'all'}
+          onclick={() => setShow('all')}
+        >
+          All charts
+        </button>
+      </div>
+      <div class="chips" role="group" aria-label="Missing">
+        <span class="chips-label" aria-hidden="true">Missing</span>
+        {#each ASSET_KINDS as chip (chip.kind)}
+          <button
+            class="chip"
+            class:on={missing.includes(chip.kind)}
+            aria-pressed={missing.includes(chip.kind)}
+            onclick={() => toggleMissing(chip.kind)}
+          >
+            {chip.label}
+          </button>
+        {/each}
+      </div>
     </div>
     {#if batchJob}
       <p class="b-line mono">
@@ -390,17 +615,17 @@
       </p>
     {/if}
     {#if batchError}
-      <p class="b-line mono" role="alert">ERROR: {batchError}</p>
+      <p class="problem" role="alert">{batchError}</p>
     {/if}
     <!-- Beside the batch line rather than in the detail pane: a failed re-index means the asset
          state shown for every listed chart may be stale, not just the selected one. Both panes
          are on screen at once, so it is still next to the action that triggered it. -->
     {#if refreshError}
-      <p class="b-line mono" role="alert">{refreshError}</p>
+      <p class="problem" role="alert">{refreshError}</p>
     {/if}
     {#if loadError}
       <!-- Home's sentence for the same failure, reused verbatim. -->
-      <p class="b-line mono" role="alert">Encore could not read the catalog: {loadError}</p>
+      <p class="problem" role="alert">Encore could not read the catalog: {loadError}</p>
     {/if}
     <div class="list selectable">
       {#each charts as chart (chart.path)}
@@ -445,23 +670,32 @@
         </button>
       {/each}
       {#if charts.length < total}
-        <button class="more" onclick={() => void load(true)}>Load more</button>
+        <button class="btn more" onclick={() => void load(true)}>Load more</button>
       {/if}
       {#if total === 0 && loadError === null}
         <p class="empty">
           <!-- The library gap is asked first: "every chart already has all four assets" and "no
                charts match" are both statements about charts, and neither is true of a library
                that holds none. -->
-          {#if gap === 'no-folder'}
-            No library folder yet. Add your Clone Hero Songs folder in Settings, then scan it, and
-            Asset Studio can fill in art, video, backgrounds and lyrics for the charts it finds.
+          {#if scopeRows !== null}
+            <!-- A selection is charts the catalog has just listed, so none of the three library
+                 gaps below can be the reason this list is empty. -->
+            {#if scopeSize === 0}
+              No charts in this selection.
+            {:else if show === 'needs' && missing.length === 0 && query === ''}
+              Nothing to do. Every chart in this selection has all four assets.
+            {:else}
+              No charts in this selection match. Change the filters, or switch to All charts.
+            {/if}
+          {:else if gap === 'no-folder'}
+            No library folder yet. Add your Clone Hero Songs folder in Settings, then scan it.
           {:else if gap === 'empty-catalog'}
-            Nothing scanned yet. Run Scan library from Installed or Home first.
+            Nothing scanned yet. Run Scan library from Library or Home first.
           {:else if gap === 'scan-found-nothing'}
             That scan found no charts in your library folder. A chart is a folder holding
             notes.chart, notes.mid or song.ini, or a .sng file.
-          {:else if scope === 'needs' && missing.length === 0 && query === ''}
-            Nothing to do. Every chart in your library already has all four assets.
+          {:else if show === 'needs' && missing.length === 0 && query === ''}
+            Nothing to do. Every chart in your library has all four assets.
           {:else}
             No charts match. Change the filters, or switch to All charts.
           {/if}
@@ -480,7 +714,7 @@
           <div class="d-artist">{stripRichText(selected.artist)}</div>
         </div>
         <button
-          class="btn-primary"
+          class="btn primary"
           disabled={batchRunning}
           title="Fill missing video, art and lyrics automatically"
           onclick={() => selected && void startBatch([selected.path])}
@@ -492,12 +726,12 @@
       <div class="check">
         <!-- VIDEO -->
         <div class="c-row">
-          <span class="c-label mono">VIDEO</span>
-          <span class="c-state mono" class:present={selected.hasVideo}>
-            {#if selected.hasVideo}<Icon name="check" size={12} /> PRESENT{:else}MISSING{/if}
+          <span class="c-label">Video</span>
+          <span class="c-state" class:present={selected.hasVideo}>
+            {#if selected.hasVideo}<Icon name="check" size={12} /> Present{:else}Missing{/if}
           </span>
           <button
-            class="hairline"
+            class="btn"
             disabled={videoDisabled}
             onclick={() => togglePicker('video')}
             aria-expanded={openPicker === 'video'}
@@ -506,7 +740,7 @@
           </button>
         </div>
         {#if ytdlpInstalled === false}
-          <p class="c-hint mono">INSTALL YT-DLP IN SETTINGS</p>
+          <p class="c-hint">Install yt-dlp in Settings to search for video.</p>
         {/if}
         {#if openPicker === 'video'}
           <AssetPicker mode="video" chart={selected} onAction={refreshChart} />
@@ -514,12 +748,12 @@
 
         <!-- ALBUM ART -->
         <div class="c-row">
-          <span class="c-label mono">ALBUM ART</span>
-          <span class="c-state mono" class:present={selected.hasAlbumArt}>
-            {#if selected.hasAlbumArt}<Icon name="check" size={12} /> PRESENT{:else}MISSING{/if}
+          <span class="c-label">Album art</span>
+          <span class="c-state" class:present={selected.hasAlbumArt}>
+            {#if selected.hasAlbumArt}<Icon name="check" size={12} /> Present{:else}Missing{/if}
           </span>
           <button
-            class="hairline"
+            class="btn"
             onclick={() => togglePicker('art')}
             aria-expanded={openPicker === 'art'}
           >
@@ -532,12 +766,12 @@
 
         <!-- BACKGROUND -->
         <div class="c-row">
-          <span class="c-label mono">BACKGROUND</span>
-          <span class="c-state mono" class:present={selected.hasBackground}>
-            {#if selected.hasBackground}<Icon name="check" size={12} /> PRESENT{:else}MISSING{/if}
+          <span class="c-label">Background</span>
+          <span class="c-state" class:present={selected.hasBackground}>
+            {#if selected.hasBackground}<Icon name="check" size={12} /> Present{:else}Missing{/if}
           </span>
           <button
-            class="hairline"
+            class="btn"
             disabled={bgDisabled}
             title={selected.hasAlbumArt ? undefined : 'Needs album art'}
             onclick={() => void generateBg()}
@@ -546,20 +780,23 @@
           </button>
         </div>
         {#if !selected.hasAlbumArt}
-          <p class="c-hint mono">NEEDS ALBUM ART. FIND ART FIRST</p>
+          <p class="c-hint">Made from the album art. Find art first.</p>
         {/if}
         {#if bgState}
-          <p class="c-hint mono">{bgState}</p>
+          <p class="c-status mono">{bgState}</p>
+        {/if}
+        {#if bgError}
+          <p class="problem" role="alert">{bgError}</p>
         {/if}
 
         <!-- LYRICS -->
         <div class="c-row">
-          <span class="c-label mono">LYRICS</span>
-          <span class="c-state mono" class:present={selected.hasLyrics}>
-            {#if selected.hasLyrics}<Icon name="check" size={12} /> PRESENT{:else}MISSING{/if}
+          <span class="c-label">Lyrics</span>
+          <span class="c-state" class:present={selected.hasLyrics}>
+            {#if selected.hasLyrics}<Icon name="check" size={12} /> Present{:else}Missing{/if}
           </span>
           <button
-            class="hairline"
+            class="btn"
             onclick={() => togglePicker('lyrics')}
             aria-expanded={openPicker === 'lyrics'}
           >
@@ -571,7 +808,7 @@
         {/if}
       </div>
     {:else}
-      <p class="empty">Select a chart to add its missing assets.</p>
+      <p class="empty">Select a chart to add video, album art, a background or lyrics.</p>
     {/if}
   </aside>
 </div>
@@ -584,7 +821,8 @@
        rather than on `.left`, whose width is what the row actually cares about: that query
        would change `.detail`, `.left`'s width is what is left over after `.detail`, and an
        element cannot be sized by a query it feeds. `.assets` is sized by the shell alone
-       (window minus the 240px sidebar), so it is a stable thing to ask. */
+       (the window less the 212px sidebar, and less the 374px chart panel while one is open),
+       so it is a stable thing to ask. */
     container-type: inline-size;
   }
   .left {
@@ -593,91 +831,165 @@
     flex-direction: column;
     min-width: 0;
   }
-  /* Purpose line: states what this view adds, so it can't be mistaken for Installed. */
-  .intro {
-    padding: 12px 16px 0;
-    margin: 0;
-    max-width: 72ch;
-    font-size: var(--fs-secondary);
-    line-height: var(--lh-prose);
-    color: var(--text-2);
+  /* The title row, drawn as Library and Insights draw theirs: the name, what the list holds
+     beside it, and the action on all of it at the far end. It wraps rather than squeezes,
+     because beside the inspector this column is 376px at the smallest window.
+
+     The gutter is the 24px those two views have, and the rows take the same one so the title
+     starts on the line the thumbs under it start on. What that costs the rows is measured in
+     the narrow-pane note at the end of this file. */
+  .page-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 18px 24px 12px;
   }
-  .bar {
+  .titles {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 12px;
+    min-width: 0;
+  }
+  h1 {
+    margin: 0;
+    font-size: var(--fs-heading);
+    font-weight: 700;
+    letter-spacing: var(--ls-tight);
+    line-height: var(--lh-display);
+    white-space: nowrap;
+  }
+  .count {
+    font-size: var(--fs-secondary);
+    color: var(--text-3);
+    white-space: nowrap;
+  }
+  .head-tools {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 10px 16px 10px;
+    gap: 8px;
+    margin-left: auto;
   }
-  .scope {
+  .b-hint {
+    font-size: var(--fs-caption);
+    color: var(--text-3);
+    white-space: nowrap;
+  }
+  /* The Library selection the view was opened on. The selection wash, because that is what it
+     is: the same fill a selected row and a chosen library folder carry, so it reads as "this is
+     what you picked" and not as a warning. The words are the ordinary text steps on it, which
+     clear contrast on --accent-dim in all three themes; the accent itself as small type would
+     not on Light. */
+  /* Each figure is a box of its own beside the button, so a narrow column breaks between
+     figures and not in the middle of one, and the button shares the last line with whatever
+     ends there instead of taking a line to itself. */
+  .scope-note {
     display: flex;
-    gap: 4px;
-    padding: 0 16px 10px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+    margin: 0 24px 12px;
+    padding: 8px 8px 8px 12px;
+    background: var(--accent-dim);
+    border-radius: var(--radius);
+    font-size: var(--fs-secondary);
+    line-height: var(--lh-snug);
+    color: var(--text-2);
+  }
+  .scope-lead {
+    font-weight: 600;
+    color: var(--text-1);
+  }
+  .scope-note .btn {
+    margin-left: auto;
+  }
+  /* Search, the two-way switch and the chips on one line where there is one, and one under the
+     other where there is not. */
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 0 24px 12px;
+  }
+  /* A field to type in is the recessed step, as Library's search box is. */
+  input {
+    /* 140px is what lets the field and the switch share a line in the 356px this column has
+       at the smallest window. */
+    flex: 1 1 140px;
+    min-width: 0;
+    max-width: 320px;
+    height: 30px;
+    padding: 0 10px;
+    background: var(--ground-0);
+    border: 1px solid var(--border-1);
+    border-radius: var(--radius-sm);
+    color: var(--text-1);
+    font-family: var(--font-ui);
+    font-size: var(--fs-secondary);
+    transition: border-color var(--t-fast) var(--ease);
+  }
+  input:hover,
+  input:focus {
+    border-color: var(--border-2);
+  }
+  /* Settings' segmented control: one well holding both answers, the chosen one lifted out of
+     it. The well is --ground-0 and the lifted segment --ground-5, the two ends of the scale, so
+     which list is showing is told by surface in every theme and not by the colour of a label. */
+  .show {
+    display: flex;
+    gap: 2px;
+    padding: 3px;
+    background: var(--ground-0);
+    border: 1px solid var(--border-1);
+    border-radius: var(--radius);
   }
   .seg {
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
-    border-radius: 7px;
-    font-size: var(--fs-secondary);
+    height: 22px;
+    padding: 0 10px;
+    background: transparent;
+    border: 0;
+    border-radius: var(--radius-sm);
+    color: var(--text-3);
     font-family: var(--font-ui);
-    color: var(--text-2);
-    padding: 5px 12px;
+    font-size: var(--fs-caption);
+    font-weight: 600;
+    white-space: nowrap;
     cursor: pointer;
     transition:
       color var(--t-fast) var(--ease),
-      border-color var(--t-fast) var(--ease),
       background var(--t-fast) var(--ease);
   }
   .seg:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
   }
-  /* Active scope carries the accent: it changes what the list means, unlike the chips. */
   .seg.on {
+    background: var(--ground-5);
     color: var(--text-1);
-    background: var(--accent-dim);
-    border-color: var(--accent);
-  }
-  input {
-    flex: 0 1 320px;
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
-    border-radius: 7px;
-    padding: 7px 11px;
-    color: var(--text-1);
-    font-size: var(--fs-secondary);
-    font-family: var(--font-ui);
-    transition: border-color var(--t-fast) var(--ease);
-  }
-  input:focus {
-    border-color: rgba(255, 255, 255, 0.2);
-  }
-  .count {
-    margin-left: auto;
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    letter-spacing: var(--ls-caps);
-    color: var(--text-3);
   }
   .chips {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
-    padding: 0 16px 10px;
+    gap: 6px;
   }
   .chips-label {
-    font-family: var(--font-mono);
+    margin-right: 2px;
     font-size: var(--fs-caption);
-    letter-spacing: var(--ls-caps);
     color: var(--text-3);
   }
   .chip {
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
+    height: 26px;
+    padding: 0 10px;
+    background: transparent;
+    border: 1px solid var(--border-1);
     border-radius: 999px;
-    font-size: var(--fs-secondary);
-    font-family: var(--font-ui);
     color: var(--text-2);
-    padding: 4px 11px;
+    font-family: var(--font-ui);
+    font-size: var(--fs-caption);
+    font-weight: 600;
+    white-space: nowrap;
     cursor: pointer;
     transition:
       color var(--t-fast) var(--ease),
@@ -686,26 +998,17 @@
   }
   .chip:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-2);
   }
-  /* Chip-on: brighter text + border on surface-2, with no accent (informational filter). */
+  /* A chip that is on is a filter that is on, drawn as Settings draws a chosen mark. */
   .chip.on {
-    color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.25);
-    background: var(--surface-2);
-  }
-  .batch {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 0 16px 6px;
-  }
-  .b-hint {
-    letter-spacing: var(--ls-caps);
-    font-size: var(--fs-caption);
+    border-color: transparent;
+    background: var(--accent-dim);
+    color: var(--accent-tint);
   }
   .b-line {
-    padding: 0 16px 8px;
+    margin: 0;
+    padding: 0 24px 10px;
     font-family: var(--font-mono);
     font-size: var(--fs-caption);
     color: var(--text-2);
@@ -713,32 +1016,47 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* What the view says when something refused. Marked by a rule down its edge and not by
+     coloured text, which would have to clear contrast on every ground in every theme. It wraps,
+     because the sentence is an error message and the part cut off would be the reason. */
+  .problem {
+    margin: 0 24px 10px;
+    padding-left: 10px;
+    border-left: 2px solid var(--danger);
+    font-size: var(--fs-secondary);
+    line-height: var(--lh-snug);
+    color: var(--text-1);
+    overflow-wrap: anywhere;
+  }
+  .check .problem {
+    margin: 0 0 10px;
+  }
   .list {
     flex: 1;
     overflow-y: auto;
-    border-top: 1px solid var(--hairline);
+    border-top: 1px solid var(--border-1);
   }
   .row {
     display: grid;
     /* Thumb, pills, song, need-count: one track each. The row's ::before selection tick is
-       absolutely positioned, so it takes no track. Below a 900px pane this becomes two lines;
+       absolutely positioned, so it takes no track. Below a 960px pane this becomes two lines;
        see the @container block at the end of this file. */
     grid-template-columns: 32px auto 1fr auto;
     gap: 12px;
     align-items: center;
     width: 100%;
     text-align: left;
-    padding: 8px 16px;
+    padding: 8px 24px;
     background: none;
     border: 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.035);
+    border-bottom: 1px solid var(--row-rule);
     cursor: pointer;
     position: relative;
     color: inherit;
     font-family: inherit;
   }
   .row:hover:not(.sel) {
-    background: var(--surface-1);
+    background: var(--ground-3);
     transition: background var(--t-fast) var(--ease);
   }
   /* Selection reads as an accent wash that fades out across the row, with the
@@ -778,13 +1096,13 @@
   .thumb {
     width: 32px;
     height: 32px;
-    border-radius: 5px;
+    border-radius: var(--radius-sm);
     object-fit: cover;
-    background: var(--surface-2);
+    background: var(--ground-4);
   }
   .thumb.placeholder {
     display: block;
-    border: 1px solid var(--hairline);
+    border: 1px solid var(--border-1);
   }
   /* Asset state leads the row and carries the contrast. A missing asset is the actionable
      one, so it reads brightest; a satisfied one recedes to a quiet tick. */
@@ -797,26 +1115,30 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    border-radius: 5px;
+    border: 1px solid var(--border-hover);
+    border-radius: var(--radius-sm);
     padding: 3px 7px;
     font-family: var(--font-ui);
     font-size: var(--fs-caption);
     line-height: var(--lh-flat);
     color: var(--text-1);
-    background: var(--surface-2);
+    background: var(--ground-4);
     white-space: nowrap;
   }
   .pill.present {
-    border-color: var(--hairline);
+    border-color: var(--border-1);
     background: transparent;
     color: var(--text-3);
   }
   /* Song identity is context here, not the headline: one muted line, not Installed's stack. */
+  /* Two tracks that each take what their text needs and no more, and share the shortfall when
+     there is one. The artist used to be capped at 40% of the line whatever the title needed, so
+     a short title left "System Of A…" cut off beside 55px of nothing. */
   .song {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, max-content) minmax(0, max-content);
     align-items: baseline;
-    gap: 7px;
+    column-gap: 7px;
     min-width: 0;
   }
   .title {
@@ -832,8 +1154,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    flex-shrink: 0;
-    max-width: 40%;
   }
   .need {
     font-family: var(--font-mono);
@@ -848,26 +1168,11 @@
     color: var(--text-3);
   }
   .more {
-    display: block;
+    display: flex;
     margin: 12px auto;
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
-    border-radius: 7px;
-    color: var(--text-2);
-    padding: 7px 18px;
-    font-size: var(--fs-secondary);
-    cursor: pointer;
-    font-family: var(--font-ui);
-    transition:
-      color var(--t-fast) var(--ease),
-      border-color var(--t-fast) var(--ease);
-  }
-  .more:hover {
-    color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
   }
   .empty {
-    padding: 24px 16px;
+    padding: 24px;
     color: var(--text-3);
     font-size: var(--fs-secondary);
     line-height: var(--lh-prose);
@@ -875,20 +1180,20 @@
   .detail {
     width: 400px;
     flex-shrink: 0;
-    border-left: 1px solid var(--hairline);
+    border-left: 1px solid var(--border-1);
     overflow-y: auto;
-    padding: 16px;
+    padding: 18px 16px 16px;
   }
-  /* Header and checklist are both surface-1 cards, matching Detail's layout. */
+  /* Header and checklist are both cards on the card step, matching Insights. */
   .head {
     display: flex;
     align-items: flex-start;
-    gap: 10px;
+    gap: 12px;
     margin-bottom: 12px;
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
+    background: var(--ground-3);
+    border: 1px solid var(--border-1);
     border-radius: var(--radius);
-    padding: 12px 14px;
+    padding: 14px 16px;
   }
   .head-text {
     flex: 1;
@@ -907,149 +1212,144 @@
     margin-top: 2px;
   }
   .check {
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
+    background: var(--ground-3);
+    border: 1px solid var(--border-1);
     border-radius: var(--radius);
-    padding: 2px 14px 8px;
+    padding: 2px 16px;
   }
+  /* The rule is over a row and not under it, so a hint, a status or a picker that follows a row
+     sits in that row's band and the next rule closes it. */
   .c-row {
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 9px 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.035);
+    padding: 10px 0;
+    border-top: 1px solid var(--border-1);
   }
-  .c-row:last-child {
-    border-bottom: 0;
+  .c-row:first-child {
+    border-top: 0;
   }
   .c-label {
-    /* Was 92px when `body` was 13px. These labels inherit the body size, which is
-       now --fs-body (14px); measured, the longest needs 99px before it wraps. */
-    width: 104px;
+    /* Fits "Background", the longest of the four, with room: measured, it needs 78px at
+       --fs-body and this weight. */
+    width: 92px;
     flex-shrink: 0;
-    letter-spacing: var(--ls-caps);
+    font-size: var(--fs-body);
+    font-weight: 600;
+    line-height: var(--lh-tight);
+    color: var(--text-1);
   }
+  /* The row's pills, said in a word: what is missing is the thing to act on and reads at full
+     strength, what is there recedes behind a tick. */
   .c-state {
     flex: 1;
-    /* Flex so the PRESENT tick sits on the word's centre line rather than its baseline. */
+    /* Flex so the tick sits on the word's centre line rather than its baseline. */
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    color: var(--text-3);
+    font-size: var(--fs-secondary);
+    color: var(--text-1);
   }
   .c-state.present {
-    color: var(--text-2);
+    color: var(--text-3);
   }
   .c-hint {
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    letter-spacing: var(--ls-caps);
-    color: var(--text-3);
-    padding: 4px 0 8px;
-  }
-  .hairline {
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
-    border-radius: 6px;
-    color: var(--text-2);
+    margin: 0;
+    padding: 0 0 10px;
     font-size: var(--fs-secondary);
-    padding: 4px 11px;
-    cursor: pointer;
-    font-family: var(--font-ui);
+    line-height: var(--lh-snug);
+    color: var(--text-3);
+  }
+  .c-status {
+    margin: 0;
+    padding: 0 0 10px;
+    letter-spacing: var(--ls-caps);
+  }
+  /* Settings' button, so an action here is the same object as an action there. One step up
+     from a card and three up from the window, so it is told from both. */
+  .btn {
+    display: inline-flex;
+    align-items: center;
     flex-shrink: 0;
-    transition:
-      color var(--t-fast) var(--ease),
-      border-color var(--t-fast) var(--ease);
-  }
-  /* Inside the checklist card the ghost buttons sit one surface up so they
-     don't disappear into the card. */
-  .check .hairline {
-    background: var(--surface-2);
-  }
-  .hairline:hover:not(:disabled) {
+    min-height: 28px;
+    padding: 0 10px;
+    background: var(--ground-4);
+    border: 1px solid var(--border-2);
+    border-radius: var(--radius-sm);
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    font-family: var(--font-ui);
+    font-size: var(--fs-secondary);
+    font-weight: 600;
+    line-height: var(--lh-tight);
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background var(--t-fast) var(--ease),
+      filter var(--t-fast) var(--ease);
   }
-  .hairline:disabled {
-    opacity: 0.4;
+  .btn:hover:not(:disabled) {
+    background: var(--ground-5);
+  }
+  .btn:disabled {
+    opacity: 0.45;
     cursor: default;
   }
   /* Primary action for the selected chart. */
-  .btn-primary {
-    border: 0;
-    border-radius: 6px;
+  .btn.primary {
     background: var(--accent-grad);
-    color: #fff;
-    font-weight: 600;
-    font-size: var(--fs-secondary);
-    padding: 5px 12px;
-    cursor: pointer;
-    font-family: var(--font-ui);
-    flex-shrink: 0;
-    transition: filter var(--t-fast) var(--ease);
+    border-color: transparent;
+    color: var(--on-accent);
   }
-  .btn-primary:hover:not(:disabled) {
+  .btn.primary:hover:not(:disabled) {
+    background: var(--accent-grad);
     filter: brightness(1.12);
-  }
-  .btn-primary:disabled {
-    opacity: 0.4;
-    cursor: default;
   }
 
   /* ── narrow pane: the row becomes two lines ────────────────────────────────
      The first responsive rule in the renderer, so the reasoning is here rather than assumed.
-     "Pane" below means the queried container, `.assets`, which is the window minus the
-     240px sidebar.
+     "Pane" below means the queried container, `.assets`: the window less the 212px sidebar,
+     and less the 374px chart panel while one is open beside this view.
 
      One line does not fit a small window. The four pills never compress (`flex-shrink: 0`,
      because a clipped pill would misstate which assets a chart is missing, which is the whole
-     point of the row); the thumb, the need-count and the three gaps, the row's 32px of padding
+     point of the row); the thumb, the need-count and the three gaps, the row's 48px of padding
      and `.detail`'s fixed width all come off the pane before the `1fr` `.song` track gets what is
      left. So `.song` is `pane − (everything else)`, and it hits zero on a small window.
 
-     Every number below was re-measured after the type scale landed, because the scale moved
-     both sides of the arithmetic: the pills went from 240.7px to 271.0px worst-case
-     (--fs-caption is 12px where they were 10.5px) and `.need` from 55.1px to 73.5px. The
-     threshold and the layout underneath it both had to move with them. Re-measured again
-     when the marks became icons: a 10px SVG is wider than the mono `✓` it replaced, and the
-     tick and the plus are now the same width, so there is one worst case instead of two.
+     The numbers below are from `scripts/measure-assets.mjs`, re-run when the row took the 24px
+     gutter. Earlier figures in this note were taken against a 240px sidebar and a 16px gutter
+     and are gone, because neither is what the app has now.
 
-     Worst case for the pills line: measured by cloning a real `.pills` into an unconstrained
-     probe, all four pills measure 274.5px whether present or missing (they were 271.0px with
-     the `✓ ` glyph and 258.5px with `+ `). 274.5 is the number this layout has to clear, at
-     any width. A 12px icon would have made it 282.5px, which at the 344px inspector below
-     clears the 285.0px line by 2.5px, a rounding margin rather than a real one.
+     Worst case for the pills line: all four pills on one line measure 274.5px, the same whether
+     each is present or missing, because the tick and the plus are icons of one width. The pill
+     vocabulary is fixed at four labels, so 274.5px is the worst case for good and not the worst
+     seen so far. It is the number this layout has to clear at any width.
 
-     Below a 960px pane (a ~1200px window, where the single line is down to ~100px of song)
-     the row reflows: the pills keep a full-width line of their own and the title and
-     need-count take a second. Measured at the 960px window minimum, rows go 49px → 59px and
-     the song track measures 199.5px instead of 0.
+     Below a 960px pane the row reflows: the pills keep a full-width line of their own and the
+     title and need-count take a second. At a 961px pane (a 1173px window), the narrowest that
+     still gets one line, the song track measures 82.1px. At the 960px window minimum the pane
+     is 748px, rows are 59px against 49px, the pills line measures 297.0px and the song track
+     211.5px.
 
-     The threshold moved from 900px to 960px for the same reason the rest of these numbers
-     did: the single line runs out ~60px earlier now that the pills and the need-count are
-     both wider.
+     `.detail` gives up 56px in the same block, and that is what keeps the pills honest. The
+     pills line spans columns 2..-1, so it is what `.detail` leaves over: at the 748px pane it
+     clears the worst case by 22.5px with `.detail` at 344px, and would be 33.5px short of it at
+     400px. The cost is the video picker's result title, which shares the inspector, and the art
+     grid, which re-flows from 3 columns to 2.
 
-     `.detail` gives up 56px rather than the 40px it used to, and that last 16px is what keeps
-     the pills honest. The pills line here spans columns 2..-1, so it measures
-     `1fr + gap + need`. At a 720px pane with `.detail` at 360px that came to exactly 269.0px
-     against a then-271.0px worst case, i.e. the one element that must never clip was clipping
-     by 2px. At 344px the line measures 285.0px, which clears today's 274.5px by 10.5px. That
-     is a real margin rather than a rounding one: the pill vocabulary is fixed at four labels,
-     so 274.5px is the worst case for all time, not the worst case seen so far.
+     The chart panel is never drawn beside this view (`PANELLESS_VIEWS` in
+     `lib/rail-visible.ts`), because it has an inspector of its own. With the panel open the
+     pane was 694px at a 1280px window, where the pills line is 243.0px, and 535px at 1121px,
+     where the list was 191px and the header's button hung 51px out of the column. The pills
+     still wrap in the narrow layout below, which costs nothing now and holds if the pane is
+     ever that narrow again.
 
-     The cost is the video picker's result title, which shares the inspector, and the art grid,
-     which re-flows from 3 columns to 2. Measured: nothing in the inspector overflows at 344px.
-
-     Rejected: letting `.pills` wrap in place. Grid hands an `auto` track its min-content
-     width, and a wrapping flex row's min-content is one pill. Measured, that stacks all four
-     vertically and takes the row to 103px for a narrower title than this gives. Rejected:
-     truncating or hiding pills, which misreports asset status, the one thing the row exists
-     to state. Rejected: spanning the pills across all three columns so they get the full
-     313.0px and `.detail` keeps its 360px. It removes the track-sizing squeeze at the source
-     and needs no margin at all, but the thumb then has to leave the first line, and measured
-     it sets the second line's height instead (`.song` is one baseline-aligned line here, not
-     Installed's stack, so it is 18px against the thumb's 32px). Rows reach 75px, half again
-     the single-line height, and about five fewer charts per screen at the 960px minimum. */
+     Rejected: letting `.pills` wrap in the one-line layout. Grid hands an `auto` track its
+     min-content width, and a wrapping flex row's min-content is one pill, so all four stack.
+     Rejected: truncating or hiding pills, which misreports asset status, the one thing the row
+     exists to state. Rejected: spanning the pills across all three columns so `.detail` keeps
+     its 400px. The thumb then has to leave the first line, and it sets the second line's height
+     instead: `.song` is one baseline-aligned line here, shorter than the thumb's 32px. */
   @container (max-width: 960px) {
     .detail {
       width: 344px;
@@ -1064,10 +1364,15 @@
       grid-row: 1 / span 2;
       align-self: center;
     }
-    /* Still leading, still uncompressed, now with the whole line to itself. */
+    /* Still leading, still uncompressed, now with the whole line to itself. It wraps as a last
+       resort and only here, where its track is `minmax(0, 1fr)` and wrapping cannot be what
+       sizes it: with the chart panel open beside this view the line is shorter than the four
+       pills (243px at a 1280px window), and a pill on a second line still says what it says
+       where a pill cut off does not. */
     .pills {
       grid-column: 2 / -1;
       grid-row: 1;
+      flex-wrap: wrap;
     }
     .song {
       grid-column: 2;

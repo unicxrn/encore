@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   makeFakeCanvas,
   makeFakeDocument,
+  FAKE_LIGHT_ROOT,
   FAKE_TOKENS
 } from '../../../../../test/helpers/fake-canvas'
 import {
@@ -10,12 +11,13 @@ import {
   SIX_FRET,
   drawHighwayTile,
   drawStrikeline,
+  instrumentType,
   laneColours,
   laneLayout,
   laneRails,
   skinLaneTextures
 } from './lane-skin'
-import { HIGHWAY_FRET_COLOURS } from '../highway'
+import { FIXED_DARK, HIGHWAY_FRET_COLOURS } from '../highway'
 
 /**
  * What these can check, and what the harness checks instead.
@@ -100,6 +102,38 @@ describe('the lane the package draws in', () => {
   })
 })
 
+/**
+ * The still lane is drawn before anything is loaded, so before the package that owns this
+ * answer has been imported. The rule here is the package's own, and the list is every
+ * instrument key the app can name (`matrix.ts`), so a key added there without a lane here
+ * shows up as five frets where the package would draw three.
+ */
+describe('which lane an instrument is played on', () => {
+  it('gives every instrument the app names the lane the package gives it', () => {
+    const lanes = {
+      guitar: FIVE_FRET,
+      bass: FIVE_FRET,
+      keys: FIVE_FRET,
+      rhythm: FIVE_FRET,
+      guitarcoop: FIVE_FRET,
+      drums: DRUMS,
+      guitarghl: SIX_FRET,
+      bassghl: SIX_FRET,
+      rhythmghl: SIX_FRET,
+      guitarcoopghl: SIX_FRET
+    }
+    for (const [instrument, type] of Object.entries(lanes)) {
+      expect(instrumentType(instrument), instrument).toBe(type)
+    }
+  })
+
+  it('falls back to five frets for nothing and for a key it has never heard of', () => {
+    expect(instrumentType(null)).toBe(FIVE_FRET)
+    expect(instrumentType(undefined)).toBe(FIVE_FRET)
+    expect(instrumentType('theremin')).toBe(FIVE_FRET)
+  })
+})
+
 describe('the colours, which come from tokens.css and nowhere else', () => {
   it('reads the four steps the lane is painted in off the document', () => {
     const { doc } = makeFakeDocument()
@@ -109,6 +143,37 @@ describe('the colours, which come from tokens.css and nowhere else', () => {
       accent: FAKE_TOKENS['--accent'],
       accentTint: FAKE_TOKENS['--accent-tint']
     })
+  })
+
+  /**
+   * The highway is not themed, and this is the half of that a stylesheet cannot enforce. The
+   * still lane is drawn inside the `fixed-dark` class and gets Violet's values from tokens.css
+   * whatever the window is in; the playing lane is painted on a canvas from colours this module
+   * reads, and if it read them off the root a Light window would paint its floor white under a
+   * still lane that is near-black.
+   *
+   * The fake answers the way tokens.css does: Light's values for the root, Violet's for an
+   * element of the class. Mutation: resolving on `doc.documentElement` again fails this with a
+   * lane whose ground is #ffffff.
+   */
+  it('resolves them in the fixed-dark scope, so a Light window does not repaint the lane', () => {
+    const { doc, probes } = makeFakeDocument(FAKE_TOKENS, true, FAKE_LIGHT_ROOT)
+    expect(laneColours(doc)).toEqual({
+      ground: FAKE_TOKENS['--ground-0'],
+      groundNear: FAKE_TOKENS['--ground-3'],
+      accent: FAKE_TOKENS['--accent'],
+      accentTint: FAKE_TOKENS['--accent-tint']
+    })
+    // One probe, of the class tokens.css declares the palette on, and gone afterwards.
+    expect(probes.map((p) => [p.className, p.hidden, p.attached])).toEqual([
+      [FIXED_DARK, true, false]
+    ])
+  })
+
+  it('takes the probe away again when the tokens are missing', () => {
+    const { doc, probes } = makeFakeDocument({})
+    expect(() => laneColours(doc)).toThrow()
+    expect(probes.every((p) => !p.attached)).toBe(true)
   })
 
   /**

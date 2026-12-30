@@ -8,18 +8,14 @@ import type { ChartData } from './api/enchor'
  * back on every search result, so Encore can say whether a chart is broken before anything is
  * downloaded. Nothing else in the row needs a request to make this claim.
  *
- * `explainIssue` is the same severity model the Issues view sorts by, read rather than copied:
+ * `explainIssue` is the same severity model Health lists broken charts by, read rather than copied:
  * one list of what counts as breakage, and a scan-chart upgrade that adds a code changes both
  * views at once.
  */
 export interface IssueSummary {
-  /** Issues Clone Hero will trip over: the chart will not play, or will display wrong. */
+  /** Files the chart needs that are missing or cannot be read. */
   blocking: number
-  /** Charting craft and cosmetics. The chart plays; somebody would rather it were tidier. */
-  quality: number
-  /** The worst thing present, or null when the chart is clean. */
-  worst: Extract<IssueSeverity, 'blocking' | 'quality'> | null
-  /** Up to three labels for the problems found, worst first, for the row's tooltip. */
+  /** Up to three labels for the problems found, for the row's tooltip. */
   labels: string[]
 }
 
@@ -37,36 +33,21 @@ export interface Counted {
  * search result, and Installed has the rows Encore's own issue scan wrote. One severity fold
  * for both, so the same problem cannot read as breakage in one list and a note in the other.
  *
- * `portability` is folded into `quality` rather than given a third state. It exists because
- * `badVideo` means different things on different machines, which is a judgement the Issues view
- * makes room for and a dot in a list row has no way to express. Counting it as breakage would
- * mark charts that play here as broken, so it lands on the quieter side.
+ * Only breakage is counted. scan-chart also notes how a chart was charted, on most charts, and a
+ * row that carries a mark for those is a row saying something is wrong with a chart that plays,
+ * with nothing the reader can do about it.
  */
 export function summarizeIssues(found: readonly Counted[], platform: string): IssueSummary {
   let blocking = 0
-  let quality = 0
-  const blockingLabels: string[] = []
-  const qualityLabels: string[] = []
-
+  const labels: string[] = []
   for (const issue of found) {
     const { label, severity } = explainIssue(issue.code, issue.description, platform)
-    if (severity === 'blocking') {
-      blocking++
-      if (!blockingLabels.includes(label)) blockingLabels.push(label)
-    } else {
-      quality++
-      if (!qualityLabels.includes(label)) qualityLabels.push(label)
-    }
+    if (severity !== 'blocking') continue
+    blocking++
+    // Distinct labels rather than one per issue, so a repeated code is not a repeated sentence.
+    if (!labels.includes(label)) labels.push(label)
   }
-
-  return {
-    blocking,
-    quality,
-    worst: blocking > 0 ? 'blocking' : quality > 0 ? 'quality' : null,
-    // Distinct labels rather than one per issue: a chart with 200 `babySustain` rows would
-    // otherwise hand the tooltip the same sentence 200 times.
-    labels: [...blockingLabels, ...qualityLabels].slice(0, 3)
-  }
+  return { blocking, labels: labels.slice(0, 3) }
 }
 
 /**
@@ -94,12 +75,24 @@ export function issueSummary(chart: ChartData, platform: string): IssueSummary {
 }
 
 /**
- * The sentence the indicator carries, or null for a clean chart.
+ * The same summary for a chart in the library, from the mark main keeps for it.
  *
- * Null rather than "no problems found" because the row draws nothing at all when a chart is
- * clean. Measured against api.enchor.us on 2026-09-15: 60 charts in a hundred have no issue
- * of any kind, and a mark on those 60 would be a mark the eye has to skip past on most rows
- * to find the ones that mean something.
+ * Main has already graded and counted the findings, so nothing is explained twice here: the
+ * count is the mark's, and only the labels are looked up, by code.
+ */
+export function summaryOfMark(
+  mark: { blocking: number; top: readonly { code: string; severity: IssueSeverity }[] },
+  platform: string
+): IssueSummary {
+  const labels = mark.top
+    .filter((finding) => finding.severity === 'blocking')
+    .map((finding) => explainIssue(finding.code, undefined, platform).label)
+  return { blocking: mark.blocking, labels: [...new Set(labels)].slice(0, 3) }
+}
+
+/**
+ * The sentence the indicator carries, or null for a chart with nothing broken, which draws no
+ * mark at all: a mark on every good row is one the eye has to skip to find the few that count.
  *
  * `finder` opens the sentence, and it is a parameter rather than the word "Chorus" spelled into
  * it because the two lists that draw this mark learned it from different places. Explore is
@@ -108,17 +101,7 @@ export function issueSummary(chart: ChartData, platform: string): IssueSummary {
  * a remote service had looked at their local files.
  */
 export function issueTitle(summary: IssueSummary, finder: string): string | null {
-  if (summary.worst === null) return null
-  const counts: string[] = []
-  if (summary.blocking > 0) {
-    counts.push(`${summary.blocking} ${summary.blocking === 1 ? 'problem' : 'problems'}`)
-  }
-  if (summary.quality > 0) {
-    counts.push(`${summary.quality} charting ${summary.quality === 1 ? 'note' : 'notes'}`)
-  }
-  const head =
-    summary.worst === 'blocking'
-      ? `${finder} found ${counts.join(' and ')} in this chart.`
-      : `${finder} found ${counts.join(' and ')}. The chart plays.`
-  return `${head} ${summary.labels.join(', ')}.`
+  if (summary.blocking === 0) return null
+  const count = `${summary.blocking} ${summary.blocking === 1 ? 'problem' : 'problems'}`
+  return `${finder} found ${count} in this chart. ${summary.labels.join(', ')}.`
 }

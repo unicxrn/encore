@@ -10,7 +10,7 @@
  *
  * They are the intersection of three questions, and every field outside it fails at least one.
  *
- * - **What does the Issues view refuse to repair?** scan-chart raises `missingValue` for exactly
+ * - **What does Health offer to open here?** scan-chart raises `missingValue` for exactly
  *   six `requiredProperties` (`name`, `artist`, `album`, `genre`, `year`, `charter`;
  *   scan-chart/dist/index.js:429), and `FIX_ACTIONS` deliberately carries no action for it,
  *   because an exact-hash Chorus match is built from this same upload and holds the same blank
@@ -45,6 +45,32 @@
 export const EDITABLE_INI_KEYS = ['name', 'artist', 'album', 'genre', 'year', 'charter'] as const
 
 export type EditableIniKey = (typeof EDITABLE_INI_KEYS)[number]
+
+/**
+ * What scan-chart hands back for a field `song.ini` leaves blank.
+ *
+ * The scanner stores these as they arrive, so a chart with no album sits in the catalog as
+ * "Unknown Album" and a test for an empty column alone would call it filled in. The year is the
+ * exception: its column is a number, and "Unknown Year" is stored as null.
+ */
+export const BLANK_FIELD_NAMES: Readonly<Record<EditableIniKey, string>> = {
+  name: 'Unknown Name',
+  artist: 'Unknown Artist',
+  album: 'Unknown Album',
+  genre: 'Unknown Genre',
+  year: 'Unknown Year',
+  charter: 'Unknown Charter'
+}
+
+/** Which of the six a catalog row has nothing in, as the labels the form uses. */
+export function blankDetails(row: {
+  [K in EditableIniKey]: string | number | null
+}): string[] {
+  return METADATA_FIELDS.filter(({ key }) => {
+    const value = String(row[key] ?? '').trim()
+    return value === '' || value === BLANK_FIELD_NAMES[key]
+  }).map(({ label }) => label)
+}
 
 /** Every editable field, as the editor reads and writes them. `''` means the chart sets nothing. */
 export type ChartMetadataFields = Record<EditableIniKey, string>

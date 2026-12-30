@@ -1,6 +1,6 @@
 {
   "name": "encore",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "license": "GPL-3.0-or-later",
   "description": "Manage a Clone Hero song library: browse and download charts from Chorus Encore, scan local songs, and attach album art, video, backgrounds and synced lyrics.",
   "main": "./out/main/index.js",
@@ -16,6 +16,7 @@
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json --composite false",
     "svelte-check": "svelte-check --tsconfig ./tsconfig.web.json",
     "test": "vitest run",
+    "smoke": "node scripts/smoke.mjs",
     "typecheck": "npm run typecheck:node && npm run svelte-check",
     "start": "electron-vite preview",
     "dev": "electron-vite dev",

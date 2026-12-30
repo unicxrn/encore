@@ -1,6 +1,71 @@
 import type { Settings } from './schemas'
 
 /**
+ * The three appearance choices, as the lists the schema, the Settings view and the renderer's
+ * applier all read. Here and not in schemas.ts for the reason the defaults are: the renderer
+ * needs the lists at startup and must not pull zod in to get them.
+ *
+ * The first entry of each is not the default by position. The default is named in
+ * SETTINGS_DEFAULTS below, and schemas.test.ts holds every default to being a member of its list.
+ */
+export const THEMES = ['violet', 'midnight', 'light'] as const
+export type Theme = (typeof THEMES)[number]
+
+/**
+ * What a window in each theme is filled with before the renderer has drawn into it: that theme's
+ * --ground-1, the window step of the ground scale.
+ *
+ * The renderer cannot do this part. `BrowserWindow`'s `backgroundColor` is what Chromium paints
+ * behind the page, and it shows whenever the page has not caught up: for the first instant of a
+ * launch and along the growing edge of a window being dragged larger. Left at Violet's
+ * near-black, a Light window has a dark edge chasing the pointer on every resize.
+ *
+ * These are copies of values in tokens.css, which is the thing that file exists to prevent, so
+ * tokens.test.ts holds each one to the step it copies. They are here because main cannot read a
+ * stylesheet and has to be handed a literal.
+ */
+export const WINDOW_GROUND: Record<Theme, string> = {
+  violet: '#0a0914',
+  midnight: '#0a0a0b',
+  light: '#faf9fe'
+}
+
+export const INTERFACE_SIZES = ['compact', 'default', 'large'] as const
+export type InterfaceSize = (typeof INTERFACE_SIZES)[number]
+
+/**
+ * What each interface size multiplies the window's zoom factor by.
+ *
+ * A zoom factor and not a stylesheet value, which is the whole of the decision. The type scale
+ * in tokens.css is in px and the spacing in the components is not tokenised at all, so nothing
+ * in a stylesheet scales the interface except CSS `zoom`, and CSS `zoom` was measured in this
+ * app's engine and does two things wrong. It leaves the viewport alone, so the shell's one media
+ * query still fires at 1120 real pixels while everything inside it is a tenth larger, which puts
+ * the view column at 407px where the layouts were measured down to 509. And it scales viewport
+ * units along with everything else, so the shell's `height: 100vh` becomes 110% of the window
+ * and the player bar is pushed off the bottom of it.
+ *
+ * The zoom factor has neither problem because it changes what a CSS pixel is: the viewport, the
+ * media query, the container queries and every length scale together, so the chart panel
+ * appears at 1120 CSS pixels of window at every size, which is 1008, 1120 and 1232 real ones.
+ * It is also what Ctrl and plus already does in this window.
+ *
+ * It can only be set from the main process, which is why this table is in `shared`.
+ *
+ * A tenth each way. Compact at 0.9 puts the 12px floor of the type scale at 10.8 real pixels,
+ * and a step further would put it under 10; Large at 1.1 leaves the 960px minimum window 873
+ * CSS pixels wide, which is under the breakpoint and so still the two-column shell.
+ */
+export const INTERFACE_SCALE: Record<InterfaceSize, number> = {
+  compact: 0.9,
+  default: 1,
+  large: 1.1
+}
+
+export const EXPLORE_LAYOUTS = ['list', 'grid'] as const
+export type ExploreLayout = (typeof EXPLORE_LAYOUTS)[number]
+
+/**
  * Settings defaults as a plain literal, deliberately free of any zod import.
  *
  * The renderer needs exactly this one value to seed its settings store. When it
@@ -51,7 +116,32 @@ export const SETTINGS_DEFAULTS = {
    * `inspectGameExecutable` has said the path is something this platform could actually run, so
    * an empty string is the one and only "not set" value.
    */
-  gamePath: ''
+  gamePath: '',
+  /**
+   * The program Launch YARG starts, on the same terms as `gamePath` and checked by the same
+   * `inspectGameExecutable` before it is stored. A second field beside the first, not a list of
+   * games: every settings.json written before 0.5 already holds `gamePath`, and it has to go on
+   * meaning Clone Hero. Empty also covers those files, which have no such key at all.
+   */
+  yargPath: '',
+  /**
+   * Which of the three palettes in tokens.css the window is drawn in. Violet is the one the app
+   * has always had, so a settings.json from before the field existed opens looking as it did.
+   */
+  theme: 'violet',
+  /** The step of INTERFACE_SCALE the window is zoomed by. */
+  interfaceSize: 'default',
+  /**
+   * How Explore draws its results when it is first opened in a session.
+   *
+   * List, where this was grid until 0.5 and was not a setting. The grid shows a cover and a
+   * title; the list shows the charter, the parts and their difficulties beside every result,
+   * which is what choosing between six charts of one song turns on.
+   *
+   * It seeds the view and does not own it: switching layout in Explore itself holds for the
+   * session and is not written back here.
+   */
+  exploreLayout: 'list'
 } as const
 
 /** A fresh Settings object; `libraryFolders` is a new array on every call. */

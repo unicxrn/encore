@@ -4,6 +4,7 @@ import type { ChartData, SearchResult } from '../api/enchor'
 import { emptyAdvanced, type AdvancedQuery } from '../api/advanced'
 import { AUTO_APPEND_CAP, createSearch, groupBySong, type SongGroup } from './search'
 import { globalQuery } from './global-search'
+import { SETTINGS_DEFAULTS } from '../../../../shared/settings-defaults'
 
 const makeChart = (
   chartId: number,
@@ -442,13 +443,17 @@ describe('expanded version groups', () => {
 })
 
 describe('view mode', () => {
-  it('starts as a grid and setMode switches it', () => {
+  it('starts as a list and setMode switches it', () => {
+    // List since 0.5, and the same value the `exploreLayout` setting defaults to: a store that
+    // opened in one layout and a settings file that asked for the other would flip the view the
+    // moment the settings loaded.
     const search = createSearch({ fetchFn: vi.fn(), debounceMs: 5 })
+    expect(get(search.mode)).toBe('list')
+    expect(get(search.mode)).toBe(SETTINGS_DEFAULTS.exploreLayout)
+    search.setMode('grid')
     expect(get(search.mode)).toBe('grid')
     search.setMode('list')
     expect(get(search.mode)).toBe('list')
-    search.setMode('grid')
-    expect(get(search.mode)).toBe('grid')
   })
 
   it('survives a new query, unlike expansion and scroll', async () => {
@@ -979,7 +984,8 @@ describe('advanced search', () => {
   })
 
   /**
-   * The one rule both search boxes obey, kept here because it is the store that reconciles them.
+   * The one rule between a search term and the filters, kept here because it is the store that
+   * reconciles them.
    *
    * `/search/advanced` ignores `search` outright, so a term and the filters cannot both narrow one
    * query. The title bar's box used to set a term anyway, and the endpoint threw it away while

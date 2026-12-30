@@ -19,11 +19,9 @@ import Duplicates from './Duplicates.svelte'
 /**
  * What these can and cannot show.
  *
- * jsdom applies no stylesheet and computes no layout, so nothing here says the alternate-charts
- * tier LOOKS calmer than the other two; that rests on the `calm` class and its rules, which are
- * pinned as present and not as rendered. What is pinnable, and what matters most in this view, is
- * the wording: which sentence appears over which list, and that the third tier is never called a
- * problem. Those are text assertions and they hold.
+ * jsdom applies no stylesheet and computes no layout, so nothing here says how the page looks.
+ * What is pinned is what each copy says about itself, what a removal says it costs before it
+ * happens, and exactly which paths are sent to be removed.
  */
 
 const copy = (path: string, fields: Partial<DuplicateCopy> = {}): DuplicateCopy => ({
@@ -35,6 +33,7 @@ const copy = (path: string, fields: Partial<DuplicateCopy> = {}): DuplicateCopy 
   album: null,
   songLength: 300_000,
   modifiedTime: 1,
+  noteTotal: null,
   cloneHeroChecksum: 'a'.repeat(32),
   hasAlbumArt: false,
   hasVideo: false,
@@ -67,8 +66,7 @@ const versions = (): VersionGroup => ({
     copy('/library/Rush - YYZ v2', { cloneHeroChecksum: 'b'.repeat(32) })
   ],
   versionCount: 2,
-  unknownCount: 0,
-  identicalCopies: 0
+  unknownCount: 0
 })
 
 const alternates = (): AlternateGroup => ({
@@ -139,9 +137,7 @@ describe('Duplicates: a library with none', () => {
     await show()
 
     expect(screen.getByText('Nothing in your library is installed twice.')).toBeTruthy()
-    // Nothing to export and nothing to be careful about, so neither is drawn.
-    expect(screen.queryByRole('button', { name: 'Export CSV' })).toBeNull()
-    expect(screen.queryByText(/A removal goes to your system Trash/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Export this list as CSV' })).toBeNull()
   })
 
   it('reports a failed read rather than an empty library', async () => {
@@ -152,26 +148,20 @@ describe('Duplicates: a library with none', () => {
     })
     await show()
 
-    expect(screen.getByText(/ERROR: no ipc/)).toBeTruthy()
+    expect(screen.getByText('Could not be read: no ipc')).toBeTruthy()
     expect(screen.queryByText(/Nothing in your library/)).toBeNull()
   })
 })
 
 describe('Duplicates: the same chart installed twice', () => {
-  it('counts the spare copies in the summary and lists every path', async () => {
+  it('counts the spare copies in the summary and lists every copy', async () => {
     await open(report({ identical: [identical()] }))
 
     expect(screen.getByText(/2 charts are the same chart file \(1 copy is spare\)/)).toBeTruthy()
     expect(screen.getByText('The same chart, installed twice')).toBeTruthy()
-    expect(screen.getByText('/library/Rush - YYZ')).toBeTruthy()
-    expect(screen.getByText('/library/Rush - YYZ (1)')).toBeTruthy()
-  })
-
-  it('says what a removal does before offering one', async () => {
-    await open(report({ identical: [identical()] }))
-
-    expect(screen.getByText(/A removal goes to your system Trash/)).toBeTruthy()
-    expect(screen.getByText(/Nothing is chosen for you/)).toBeTruthy()
+    // By the name on disk, which is what tells them apart, with the whole path on hover.
+    expect(screen.getByText('Rush - YYZ (1)').getAttribute('title')).toBe('/library/Rush - YYZ (1)')
+    expect(screen.getAllByRole('button', { name: /^Remove this copy/ })).toHaveLength(2)
   })
 
   it('opens one copy in the file manager without touching the other', async () => {
@@ -208,18 +198,23 @@ describe('Duplicates: removing one copy of an identical pair', () => {
   const mixed = (): IdenticalGroup => ({
     checksum: 'a'.repeat(32),
     copies: [
-      copy('/library/Rush - YYZ', { hasAlbumArt: true, hasVideo: true, sizeBytes: 42_000_000 }),
+      copy('/library/Rush - YYZ', {
+        hasAlbumArt: true,
+        hasVideo: true,
+        sizeBytes: 42_000_000,
+        noteTotal: 2140
+      }),
       copy('/library/Rush - YYZ (1)', { hasAlbumArt: true, sizeBytes: 3_000_000 })
     ]
   })
 
-  it('shows what each copy holds and how big it is, before anything is removable', async () => {
+  it('shows what each copy holds, its notes and its size, before anything is pressed', async () => {
     await open(report({ identical: [mixed()] }))
 
-    expect(screen.getByText(/Holds album art and video/)).toBeTruthy()
-    expect(screen.getByText(/The only copy here with video/)).toBeTruthy()
-    expect(screen.getByText('40 MB')).toBeTruthy()
-    expect(screen.getByText('2.9 MB')).toBeTruthy()
+    expect(screen.getByText(/Has album art and video/)).toBeTruthy()
+    expect(screen.getByText('Only copy with video')).toBeTruthy()
+    expect(screen.getByText(/^2,140 notes · 40 MB · modified /)).toBeTruthy()
+    expect(screen.getByText(/^2\.9 MB · modified /)).toBeTruthy()
   })
 
   it('says so plainly when a copy holds none of the four', async () => {
@@ -227,7 +222,7 @@ describe('Duplicates: removing one copy of an identical pair', () => {
     // one is allowed, so it is not.
     await open(report({ identical: [identical()] }))
 
-    expect(screen.getAllByText(/No album art, video, background or lyrics/)).toHaveLength(2)
+    expect(screen.getAllByText('No art, video, background or lyrics')).toHaveLength(2)
   })
 
   it('preselects nothing and recommends nothing', async () => {
@@ -259,7 +254,7 @@ describe('Duplicates: removing one copy of an identical pair', () => {
     const panel = screen.getByText(/Remove this copy of Rush - YYZ\?/)
     expect(panel.textContent).toContain('goes to your system Trash')
     expect(panel.textContent).toContain('Your play history is kept')
-    expect(screen.getAllByText('/library/Rush - YYZ (1)').length).toBeGreaterThan(1)
+    expect(screen.getByText('/library/Rush - YYZ (1)')).toBeTruthy()
   })
 
   it('warns in the confirmation when this copy is the only one holding something', async () => {
@@ -268,7 +263,7 @@ describe('Duplicates: removing one copy of an identical pair', () => {
     await confirmFor('/library/Rush - YYZ')
 
     expect(
-      screen.getByText(/the only copy in this set with video, and that goes with it/)
+      screen.getByText(/It is the only copy here with video, and that goes with it/)
     ).toBeTruthy()
   })
 
@@ -277,9 +272,7 @@ describe('Duplicates: removing one copy of an identical pair', () => {
 
     await confirmFor('/library/Rush - YYZ (1)')
 
-    expect(
-      screen.getByText(/Everything this copy holds is held by another copy in this set as well/)
-    ).toBeTruthy()
+    expect(screen.getByText(/Everything this copy holds is in another copy as well/)).toBeTruthy()
   })
 
   it('removes only the copy that was confirmed, and drops the group with it', async () => {
@@ -293,8 +286,7 @@ describe('Duplicates: removing one copy of an identical pair', () => {
     expect(await screen.findByText('Moved Rush - YYZ to the Trash.')).toBeTruthy()
     // One copy left is not a duplicate of anything, so the set goes rather than sitting there
     // with a Remove button over the last copy of a chart.
-    expect(screen.queryByText('/library/Rush - YYZ (1)')).toBeNull()
-    expect(screen.queryByText(/SAME CHART FILE/)).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Remove this copy/ })).toBeNull()
   })
 
   it('changes nothing on the way out of the confirmation', async () => {
@@ -305,7 +297,7 @@ describe('Duplicates: removing one copy of an identical pair', () => {
 
     expect(remove).not.toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: 'Move to Trash' })).toBeNull()
-    expect(screen.getByText('/library/Rush - YYZ (1)')).toBeTruthy()
+    expect(screen.getByText('Rush - YYZ (1)')).toBeTruthy()
   })
 
   it('keeps the copy on screen and says it is still there when trashing fails', async () => {
@@ -321,7 +313,7 @@ describe('Duplicates: removing one copy of an identical pair', () => {
 
     expect(await screen.findByText(/Failed to move item to trash/)).toBeTruthy()
     expect(screen.getByText(/still on disk and still in your library/)).toBeTruthy()
-    expect(screen.getByText('/library/Rush - YYZ (1)')).toBeTruthy()
+    expect(screen.getByText('Rush - YYZ (1)')).toBeTruthy()
     expect(
       screen.getByRole('button', { name: 'Remove this copy: /library/Rush - YYZ (1)' })
     ).toBeTruthy()
@@ -346,7 +338,7 @@ describe('Duplicates: removing one copy of an identical pair', () => {
     expect(screen.queryByText(/Could not move this copy/)).toBeNull()
   })
 
-  it('says the size is unread rather than calling a copy empty', async () => {
+  it('leaves a size and a note count out when they are not known, rather than saying zero', async () => {
     await open(
       report({
         identical: [
@@ -358,60 +350,129 @@ describe('Duplicates: removing one copy of an identical pair', () => {
       })
     )
 
-    expect(screen.getAllByText('SIZE UNREAD')).toHaveLength(2)
-    expect(screen.queryByText('0 B')).toBeNull()
+    expect(screen.getAllByText(/^modified /)).toHaveLength(2)
+    expect(screen.queryByText(/0 B|0 notes/)).toBeNull()
   })
 })
 
-describe('Duplicates: the two tiers that offer no removal', () => {
-  it('offers nothing to remove on a version group', async () => {
-    // Removing the old version of a chart orphans the scores set on it: they are recorded
-    // against its checksum, not the new one's. That is a decision for a file manager, not a
-    // button in a report.
-    await open(report({ versions: [versions()] }))
+describe('Duplicates: removing every spare copy at once', () => {
+  const pair = (
+    name: string,
+    first: Partial<DuplicateCopy>,
+    second: Partial<DuplicateCopy>
+  ): IdenticalGroup => ({
+    checksum: name.padStart(32, '0'),
+    copies: [copy(`/library/${name}`, first), copy(`/library/${name} (1)`, second)]
+  })
+  /** One set where the second copy is the richer, one plain, and one where each has its own. */
+  const three = (): DuplicateReport =>
+    report({
+      identical: [
+        pair('a', {}, { hasVideo: true }),
+        pair('b', {}, {}),
+        pair('c', { hasLyrics: true }, { hasVideo: true })
+      ]
+    })
 
-    expect(screen.queryByRole('button', { name: /^Remove this copy/ })).toBeNull()
-    expect(screen.queryByText(/Holds /)).toBeNull()
+  it('names what stays and what goes, and removes nothing until confirmed', async () => {
+    const { remove } = await open(three())
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove 2 spare copies' }))
+    expect(screen.getByText('Keeps /library/a (1)')).toBeTruthy()
+    expect(screen.getByText('Removes /library/a')).toBeTruthy()
+    expect(screen.getByText('Keeps /library/b')).toBeTruthy()
+    expect(screen.getByText('Removes /library/b (1)')).toBeTruthy()
+    // Whichever of these went, something would go with it. That is not for a batch.
+    expect(screen.queryByText(/(Keeps|Removes) \/library\/c/)).toBeNull()
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Keep them' }))
+    expect(remove).not.toHaveBeenCalled()
   })
 
-  it('offers nothing to remove on an alternate-charters group', async () => {
-    await open(report({ alternates: [alternates()] }))
+  it('sends exactly the copies it named, and leaves the undecided set on the page', async () => {
+    const { remove } = await open(three())
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove 2 spare copies' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Move 2 to Trash' }))
 
-    expect(screen.queryByRole('button', { name: /^Remove this copy/ })).toBeNull()
+    expect(await screen.findByText('Moved 2 spare copies to the Trash.')).toBeTruthy()
+    expect(remove.mock.calls).toEqual([['/library/a'], ['/library/b (1)']])
+    expect(screen.queryByRole('button', { name: /spare/ })).toBeNull()
+    expect(screen.getAllByRole('button', { name: /^Remove this copy: \/library\/c/ })).toHaveLength(
+      2
+    )
+  })
+
+  it('carries on past a copy that will not go, and says it is still there', async () => {
+    const remove = vi.fn((path: string) =>
+      path === '/library/a'
+        ? Promise.reject(new Error('no trash here'))
+        : Promise.resolve({ path, outcome: 'trashed' as const })
+    )
+    stub(three(), { chartRemove: remove })
+    await show()
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove 2 spare copies' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Move 2 to Trash' }))
+
+    expect(
+      await screen.findByText('Moved 1 spare copy to the Trash. 1 still in your library.')
+    ).toBeTruthy()
+    expect(screen.getByText(/no trash here/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Remove this copy: /library/a' })).toBeTruthy()
+  })
+
+  it('stops after the copy in hand', async () => {
+    let finish: () => void = () => {}
+    const remove = vi.fn(
+      (path: string) =>
+        new Promise((resolve) => (finish = () => resolve({ path, outcome: 'trashed' })))
+    )
+    stub(three(), { chartRemove: remove })
+    await show()
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove 2 spare copies' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Move 2 to Trash' }))
+    expect(screen.getByText('Removing 1 of 2 spare copies…')).toBeTruthy()
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    finish()
+    expect(await screen.findByText(/^Moved 1 spare copy to the Trash\./)).toBeTruthy()
+    expect(remove).toHaveBeenCalledTimes(1)
+  })
+
+  it('is not offered when every set has something to lose', async () => {
+    await open(report({ identical: [pair('c', { hasLyrics: true }, { hasVideo: true })] }))
+    expect(screen.queryByRole('button', { name: /spare/ })).toBeNull()
+  })
+
+  it('is never offered for two versions or two charters', async () => {
+    await open(report({ versions: [versions()], alternates: [alternates()] }))
+    expect(screen.queryByRole('button', { name: /spare/ })).toBeNull()
   })
 })
 
-describe('Duplicates: more than one version of one chart', () => {
-  it('names the charter and how many versions, without calling either one spare', async () => {
+describe('Duplicates: two versions of one chart', () => {
+  it('names the charter and offers either version, without calling one spare', async () => {
     await open(report({ versions: [versions()] }))
 
-    expect(screen.getByText('Different versions of one chart')).toBeTruthy()
+    expect(screen.getByText('Two versions of one chart')).toBeTruthy()
     expect(screen.getByText('charted by Ann')).toBeTruthy()
-    expect(screen.getByText(/2 VERSIONS/)).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: /^Remove this copy/ })).toHaveLength(2)
     expect(screen.queryByText(/spare/)).toBeNull()
   })
 
-  it('says which copies of a version group are also in the identical list', async () => {
-    await open(
-      report({
-        identical: [identical()],
-        versions: [
-          {
-            ...versions(),
-            identicalCopies: 2,
-            copies: [...versions().copies, copy('/library/Rush - YYZ (1)')]
-          }
-        ]
-      })
-    )
+  it('says before removing one that scores belong to the version they were set on', async () => {
+    const { remove } = await open(report({ versions: [versions()] }))
+    await confirmFor('/library/Rush - YYZ')
 
-    expect(screen.getByText(/2 of these are the same chart file as each other/)).toBeTruthy()
+    expect(screen.getByText(/A score is recorded against the version it was set on/)).toBeTruthy()
+    expect(remove).not.toHaveBeenCalled()
+    await fireEvent.click(screen.getByRole('button', { name: 'Move to Trash' }))
+    expect(remove.mock.calls).toEqual([['/library/Rush - YYZ']])
   })
 
   it('says when a copy could not be compared rather than counting it as a version', async () => {
     await open(report({ versions: [{ ...versions(), versionCount: 1, unknownCount: 1 }] }))
 
-    expect(screen.getByText(/1 NOT COMPARED/)).toBeTruthy()
+    expect(screen.getByText('1 not compared')).toBeTruthy()
   })
 })
 
@@ -420,44 +481,28 @@ describe('Duplicates: the same song by different charters', () => {
    * The one outcome worse than not shipping this tier is shipping it as a fault. A user who keeps
    * four charts of a song on purpose must not be told their library has four problems.
    */
-  it('is introduced by saying nothing is wrong, and counts songs rather than faults', async () => {
-    await open(report({ alternates: [alternates()] }))
-
-    expect(screen.getByText('The same song by different charters')).toBeTruthy()
-    expect(screen.getByText(/Nothing is wrong here/)).toBeTruthy()
-    // Counted in songs, not in faults, and singular when there is one of them.
-    expect(screen.getByText('1 SONG')).toBeTruthy()
-  })
-
-  it('never describes an alternate chart as spare, extra, waste or a duplicate to remove', async () => {
-    await open(report({ alternates: [alternates()] }))
-
-    const tier = screen.getByText('The same song by different charters').closest('.tier')
-    expect(tier).not.toBeNull()
-    const text = tier?.textContent ?? ''
-    for (const word of ['spare', 'waste', 'wasted', 'extra copies', 'delete', 'remove']) {
-      expect(text.toLowerCase()).not.toContain(word)
-    }
-  })
-
-  it('groups the copies under each charter, both chart shapes alike', async () => {
-    await open(report({ alternates: [alternates()] }))
-
-    expect(screen.getByText('Ann')).toBeTruthy()
-    expect(screen.getByText('Bo')).toBeTruthy()
-    expect(screen.getByText('FOLDER')).toBeTruthy()
-    expect(screen.getByText('SNG')).toBeTruthy()
-  })
-
-  it('carries the class its calmer styling hangs off, which the other tiers do not', async () => {
-    // jsdom applies no stylesheet, so this pins the hook and not the appearance: what the `calm`
-    // rules actually look like is unverified here and was checked in the running app.
+  it('is closed until asked for, and introduced as nothing to fix', async () => {
     await open(report({ identical: [identical()], alternates: [alternates()] }))
 
-    const calm = screen.getByText('The same song by different charters').closest('.tier')
-    const sharp = screen.getByText('The same chart, installed twice').closest('.tier')
-    expect(calm?.classList.contains('calm')).toBe(true)
-    expect(sharp?.classList.contains('calm')).toBe(false)
+    const tier = document.querySelector<HTMLDetailsElement>('[data-tier="alternates"]')!
+    expect(tier.tagName).toBe('DETAILS')
+    expect(tier.open).toBe(false)
+    const heading = tier.querySelector('summary')!.textContent!.toLowerCase()
+    expect(heading).toContain('both fine to keep')
+    for (const word of ['spare', 'waste', 'extra', 'delete', 'remove', 'duplicate']) {
+      expect(heading).not.toContain(word)
+    }
+    // The two that are worth working through are open on the page.
+    expect(document.querySelector('[data-tier="identical"]')!.tagName).toBe('DIV')
+  })
+
+  it('names each copy by its charter, and says a removal takes a different chart', async () => {
+    await open(report({ alternates: [alternates()] }))
+
+    expect(screen.getByText('By Ann')).toBeTruthy()
+    expect(screen.getByText('By Bo')).toBeTruthy()
+    await confirmFor('/library/Rush - YYZ (Bo).sng')
+    expect(screen.getByText(/the other one is a different chart/)).toBeTruthy()
   })
 })
 
@@ -469,13 +514,13 @@ describe('Duplicates: a report too long to draw whole', () => {
     }))
     await open(report({ identical: many }))
 
-    expect(screen.getAllByText(/SAME CHART FILE/)).toHaveLength(25)
+    expect(document.querySelectorAll('.group')).toHaveLength(25)
     await fireEvent.click(screen.getByRole('button', { name: 'Show all 40' }))
-    expect(screen.getAllByText(/SAME CHART FILE/)).toHaveLength(40)
+    expect(document.querySelectorAll('.group')).toHaveLength(40)
     // Reversible: the cap is a rendering budget, not a filter the user asked for, so going back
     // to it has to be possible without reloading the view.
     await fireEvent.click(screen.getByRole('button', { name: 'Show first 25' }))
-    expect(screen.getAllByText(/SAME CHART FILE/)).toHaveLength(25)
+    expect(document.querySelectorAll('.group')).toHaveLength(25)
   })
 })
 
@@ -506,9 +551,9 @@ describe('Duplicates: export', () => {
       }
     })
     await show()
-    await fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Export this list as CSV' }))
 
-    await screen.findByText(/SAVED/)
+    await screen.findByText(/^Saved /)
     const lines = written.trim().split('\r\n')
     expect(lines[0]).toBe('tier,group,artist,title,charter,chartType,path,cloneHeroChecksum')
     // Two identical copies, two versions, two alternates, plus the header.
@@ -528,7 +573,7 @@ describe('Duplicates names written in Clone Hero markup', () => {
     ...versions(),
     name: '<b>YYZ</b>',
     charter: EIGHT_TAG_CHARTER,
-    copies: [copy('/library/Rush - YYZ', { name: '<b>YYZ</b>', charter: EIGHT_TAG_CHARTER })]
+    copies: [copy('/library/tagged', { name: '<b>YYZ</b>', charter: EIGHT_TAG_CHARTER })]
   })
 
   it('names a group, and the charter under it, as text', async () => {
@@ -567,10 +612,46 @@ describe('Duplicates names written in Clone Hero markup', () => {
       }
     })
     await show()
-    await fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Export this list as CSV' }))
 
-    await screen.findByText(/SAVED/)
+    await screen.findByText(/^Saved /)
     expect(written).toContain(EIGHT_TAG_CHARTER)
     expect(written).not.toContain(`,${EIGHT_TAG_CHARTER_TEXT},`)
+  })
+})
+
+describe('Duplicates: mounted inside Health', () => {
+  /** Health heads the section itself, so the page title and the summary line are left out. */
+  async function embed(result: DuplicateReport): Promise<Stubs> {
+    const stubs = stub(result)
+    await loadDuplicates()
+    render(Duplicates, { embedded: true })
+    return stubs
+  }
+
+  it('draws no page title and no summary of its own', async () => {
+    await embed(report({ identical: [identical()] }))
+
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull()
+    expect(screen.queryByText(/2 charts are the same chart file/)).toBeNull()
+  })
+
+  it('keeps the whole report and every rule about removing from it', async () => {
+    const { remove } = await embed(report({ identical: [identical()], versions: [versions()] }))
+
+    expect(screen.getByText('The same chart, installed twice')).toBeTruthy()
+    expect(screen.getByText('Rush - YYZ (1)')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Export this list as CSV' })).toBeTruthy()
+    // Still two presses, and nothing leaves on the first.
+    await confirmFor('/library/Rush - YYZ (1)')
+    expect(remove).not.toHaveBeenCalled()
+  })
+
+  it('still says the report could not be read', async () => {
+    stub(report(), { catalogDuplicates: () => Promise.reject(new Error('locked')) })
+    await loadDuplicates()
+    render(Duplicates, { embedded: true })
+
+    expect(screen.getByText('Could not be read: locked')).toBeTruthy()
   })
 })

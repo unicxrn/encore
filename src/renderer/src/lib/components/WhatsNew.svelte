@@ -43,10 +43,10 @@
    */
   const lead = $derived.by(() => {
     if (offered && focused === null) {
-      return `Encore ${version} is available. This build carries the notes for ${APP_VERSION} and the releases before it, so what changed in ${version} is on its release page.`
+      return `Encore ${version} is available. The notes in this build stop at ${APP_VERSION}.`
     }
     if (!offered && focused === null) {
-      return `This build carries no changelog entry for ${version}.`
+      return `This build has no notes for ${version}.`
     }
     return null
   })
@@ -120,7 +120,7 @@
             {#if release.version === APP_VERSION}
               <!-- Which of these the user is actually running. Worth saying on a list that can
                    hold several, and the only thing on screen that says it. -->
-              <span class="chip mono">INSTALLED</span>
+              <span class="chip">Installed</span>
             {/if}
             {#if release.date}
               <span class="date mono">{release.date}</span>
@@ -132,7 +132,7 @@
                 <p class="prose">{@render spans(item)}</p>
               {/each}
             {:else}
-              <h4 class="section mono">{section.title}</h4>
+              <h4 class="section">{section.title}</h4>
               <ul>
                 {#each section.items as item, j (j)}
                   <li>{@render spans(item)}</li>
@@ -145,7 +145,7 @@
     </div>
 
     <div class="foot">
-      <button class="btn-primary" onclick={onclose}>Done</button>
+      <button class="btn primary" onclick={onclose}>Done</button>
     </div>
   </div>
 </div>
@@ -166,7 +166,7 @@
   .backdrop {
     position: absolute;
     inset: 0;
-    background: rgba(0, 0, 0, 0.55);
+    background: var(--scrim);
     border: 0;
     padding: 0;
     cursor: default;
@@ -180,8 +180,8 @@
     flex-direction: column;
     width: min(640px, 100%);
     max-height: 100%;
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
+    background: var(--ground-3);
+    border: 1px solid var(--border-1);
     border-radius: var(--radius);
     /* A dialog, on the elevation scale's top step with the app's four other dialogs. */
     box-shadow: var(--elev-4);
@@ -193,8 +193,8 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 14px 16px 12px 20px;
-    border-bottom: 1px solid var(--hairline);
+    padding: 14px 14px 12px 20px;
+    border-bottom: 1px solid var(--border-1);
   }
   .title {
     font-size: var(--fs-heading);
@@ -222,7 +222,7 @@
   .release + .release {
     margin-top: 20px;
     padding-top: 18px;
-    border-top: 1px solid var(--hairline);
+    border-top: 1px solid var(--border-1);
   }
   .release-head {
     display: flex;
@@ -238,28 +238,27 @@
     color: var(--text-1);
   }
   .chip {
-    letter-spacing: var(--ls-caps);
+    font-size: var(--fs-caption);
+    font-weight: 600;
     line-height: var(--lh-flat);
     color: var(--accent-text);
     background: var(--accent-dim);
-    border-radius: 4px;
-    padding: 3px 6px;
+    border-radius: 999px;
+    padding: 3px 8px;
   }
   .date {
     margin-left: auto;
-    letter-spacing: var(--ls-caps);
     line-height: var(--lh-flat);
     color: var(--text-3);
   }
-  /* Same mono micro-caps as the section heads in Settings. */
+  /* A card heading as Insights and Settings write one: sentence case, in the interface font,
+     and in the case the changelog wrote it in. */
   .section {
-    font-size: var(--fs-caption);
-    font-weight: 500;
-    letter-spacing: var(--ls-caps);
-    text-transform: uppercase;
+    font-size: var(--fs-secondary);
+    font-weight: 600;
     line-height: var(--lh-tight);
-    color: var(--text-3);
-    margin: 12px 0 7px;
+    color: var(--text-1);
+    margin: 12px 0 6px;
   }
   .prose {
     font-size: var(--fs-secondary);
@@ -301,7 +300,7 @@
        and the inline runs here are file names sitting inside a sentence. */
     font-size: var(--fs-caption);
     color: var(--text-1);
-    background: var(--surface-2);
+    background: var(--ground-4);
     border-radius: 4px;
     padding: 1px 4px;
   }
@@ -309,21 +308,26 @@
     display: flex;
     justify-content: flex-end;
     padding: 12px 20px 14px;
-    border-top: 1px solid var(--hairline);
+    border-top: 1px solid var(--border-1);
   }
-  .btn-primary {
-    border: 0;
-    border-radius: 6px;
+  /* The one button shape Library and Settings use; this dialog only has the primary one. */
+  .btn.primary {
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    padding: 0 14px;
     background: var(--accent-grad);
-    color: #fff;
-    font-weight: 600;
-    font-size: var(--fs-secondary);
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    color: var(--on-accent);
     font-family: var(--font-ui);
-    padding: 6px 14px;
+    font-size: var(--fs-secondary);
+    font-weight: 600;
+    line-height: var(--lh-flat);
     cursor: pointer;
     transition: filter var(--t-fast) var(--ease);
   }
-  .btn-primary:hover {
+  .btn.primary:hover {
     filter: brightness(1.12);
   }
 </style>

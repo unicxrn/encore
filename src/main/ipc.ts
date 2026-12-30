@@ -22,6 +22,12 @@ import type {
   ChartMetadataWriteRequest
 } from './metadata/edit'
 import type { DuplicateReport } from '../shared/duplicates'
+import {
+  COMPOSITION_TOP_DEFAULT,
+  COMPOSITION_TOP_MAX,
+  type LibraryComposition,
+  type LibraryStorage
+} from '../shared/library-stats'
 import type { AlbumArtResult } from './assets/art'
 import type { LyricsSearchResult } from './assets/lyrics'
 import type { LyricLinesResult } from './catalog/lyric-lines'
@@ -43,11 +49,29 @@ import {
   type ScoreFolderRequest
 } from '../shared/play'
 import type { ScoreFolderReport } from '../shared/score-folder'
-import type { GameExecutableReport } from '../shared/game-launch'
+import { GAMES, type GameExecutableReport, type GameId } from '../shared/game-launch'
 import type { ChartVerdict, UpdateCheckSummary } from '../shared/updates'
 import { UpdateCheckRequestSchema } from '../shared/updates'
+import {
+  HealthMarksRequestSchema,
+  HealthRowsRequestSchema,
+  type HealthBreakdown,
+  type HealthMark,
+  type HealthRowsPage,
+  type HealthRowsRequest,
+  type HealthSummary
+} from '../shared/health'
+import {
+  UpdateLibraryCheckRequestSchema,
+  UpdateMarksRequestSchema,
+  type OutdatedChart,
+  type UpdateLibraryCheckRequest,
+  type UpdateLibraryStatus,
+  type UpdateMark
+} from '../shared/updates'
 import type { SidecarName, SidecarStatus } from './sidecars/manager'
 import { VIDEO_ID_RE, type VideoSearchResult } from './sidecars/ytdlp'
+import { IMPORT_MAX_PATHS, type ImportPickKind, type ImportSnapshot } from '../shared/import'
 
 export interface IpcDeps {
   getSettings: () => Settings
@@ -109,6 +133,25 @@ export interface IpcDeps {
    */
   duplicateCharts: () => DuplicateReport
   /**
+   * What the library is made of, counted in SQL (see catalog/composition.ts and, for the shape,
+   * shared/library-stats.ts). Synchronous for the reason `duplicateCharts` is: one statement
+   * over the catalog, no file opened.
+   *
+   * `top` is how many genres and how many charters are named before the rest are summed. It is
+   * the only thing a caller chooses; every other list has its buckets fixed in shared, so a
+   * screen and the SQL cannot disagree about where a bar's edge is.
+   */
+  libraryComposition: (req: CompositionRequest) => LibraryComposition
+  /**
+   * How big the library is and how much of it is video.
+   *
+   * A promise, unlike the read above, because of one case: rows that have never been measured
+   * are measured from disk before this answers (catalog/storage.ts). With none to measure it is
+   * one `SUM` and resolves at once. It does not reject for a chart it could not read; the answer
+   * says how many charts the totals cover.
+   */
+  libraryStorage: () => Promise<LibraryStorage>
+  /**
    * Show one chart in the system file manager. The only thing the duplicates report offers to
    * DO about a duplicate, and it is deliberately the smallest such thing: it opens a window,
    * changes nothing, and hands the decision to the user in the place where they can act on it.
@@ -159,31 +202,31 @@ export interface IpcDeps {
   windowControl: (action: 'minimize' | 'maximize' | 'close', sender: unknown) => void
   pickFolder: (sender: unknown) => Promise<string | null>
   /**
-   * The file picker behind the Clone Hero setting. Separate from `pickFolder` because it opens
+   * The file picker behind the two game settings. Separate from `pickFolder` because it opens
    * on a file, and because the filter it offers is per platform: a `.exe` on Windows, anything on
-   * Linux, where the game arrives as an AppImage or as an extension-less binary. `sender` is
+   * Linux, where a game arrives as an AppImage or as an extension-less binary. `sender` is
    * passed for the reason `pickFolder` takes it, so the dialog attaches to the right window.
    */
   pickExecutable: (sender: unknown) => Promise<string | null>
   /**
    * What one path is, in the terms the setting needs before it stores anything.
    *
-   * The Clone Hero half of what `scoreFolderReport` does for the score files, and it exists for
-   * the same reason: a path stored without being checked fails silently, and the failure looks
+   * The game half of what `scoreFolderReport` does for the score files, and it exists for the
+   * same reason: a path stored without being checked fails silently, and the failure looks
    * exactly like the bug the setting was added to fix. An empty path asks about whatever is
-   * stored, which is how the Settings row describes itself on mount.
+   * stored for that game, which is how each Settings row describes itself on mount.
    */
-  gameExecutableReport: (req: { path: string }) => GameExecutableReport
+  gameExecutableReport: (req: { path: string; game: GameId }) => GameExecutableReport
   /**
-   * Start Clone Hero, detached, and let go of it.
+   * Start one of the games, detached, and let go of it.
    *
-   * Takes nothing: the path is the stored setting rather than something the renderer names, so
-   * there is no payload to trust. It is re-inspected here before anything is spawned, because a
-   * program that was checked when it was chosen can have been uninstalled since, and rejects with
-   * the same sentence Settings would have shown rather than resolving on a launch that did not
-   * happen.
+   * Takes the game and nothing else: the path is the stored setting rather than something the
+   * renderer names, so the only thing to trust is one of two words. It is re-inspected in main
+   * before anything is spawned, because a program that was checked when it was chosen can have
+   * been uninstalled since, and rejects with the same sentence Settings would have shown rather
+   * than resolving on a launch that did not happen.
    */
-  launchGame: () => Promise<void>
+  launchGame: (game: GameId) => Promise<void>
   readChartFiles: (
     path: string,
     chartType: 'folder' | 'sng'
@@ -251,14 +294,14 @@ export interface IpcDeps {
   // First-run probe for a Clone Hero install the user already has. Synchronous and bounded
   // (see CHART_COUNT_CAP) because the welcome view awaits it before it can say anything useful.
   detectLibraries: () => LibraryCandidate[]
-  // Issue scanning: scans all library folders; issuesLast returns the cached report.
+  // Issue scanning: scans all library folders; issuesLast returns the report the catalog holds.
   scanIssues: () => Promise<ChartIssueRow[]>
   // Aborts the running scan, if there is one. The scan's own invoke rejects with the
   // cancellation rather than resolving with a partial report; this one resolves as soon as the
   // signal has been fired. `lastIssues` is deliberately unaffected: the previous complete
   // report is still the last thing that was actually finished.
   cancelIssueScan: () => void
-  lastIssues: () => ChartIssueRow[] | null
+  lastIssues: () => ChartIssueRow[] | null | Promise<ChartIssueRow[] | null>
   // Fix actions. fixIssue repairs one row and resolves with that chart's fresh rows. It does
   // NOT re-run the library report, which takes 3.4 s and would say nothing the per-chart re-scan
   // has not already said. Progress rides on evAssetProgress under jobId `fix:<chartPath>`.
@@ -356,8 +399,82 @@ export interface IpcDeps {
    * overridden anything.
    */
   scoreFolderReport: (req: ScoreFolderRequest) => ScoreFolderReport
+  /**
+   * Chart import (main/import). Six entries over one importer.
+   *
+   * `importAdd` queues what was dropped and answers with how many items it queued. It does not
+   * wait for the import: that can take minutes, and its progress and its results arrive as
+   * snapshots on ev:import-update. Nothing here rejects for a bad path. A path that is not
+   * absolute, is not there, or is not something an import reads becomes a source that was
+   * refused, with a sentence saying why, because the user dropped it and is owed an answer in
+   * the same list as everything else they dropped.
+   *
+   * `importPick` shows a system dialog, queues whatever was chosen and answers with how many,
+   * which is zero when the dialog was dismissed. `sender` attaches the dialog to the calling
+   * window, as pickFolder's does.
+   *
+   * `importKeepBoth` imports a finished source again, this time landing the charts that were
+   * skipped as a different version of one the library holds. False when the id names nothing
+   * that was skipped that way.
+   *
+   * `importCancel` stops the running batch and drops what is queued. Charts that had already
+   * been moved into the library stay there.
+   */
+  importAdd: (req: ImportAddRequest) => number
+  importPick: (kind: ImportPickKind, sender: unknown) => Promise<number>
+  importKeepBoth: (id: number) => boolean
+  importCancel: () => void
+  importList: () => ImportSnapshot
+  importClearFinished: () => void
+
+  /**
+   * The library's health, counted in SQL from the report main keeps in the catalog. All four
+   * are synchronous reads and none of them copies the report.
+   *
+   * `healthSummary` is the counts by severity, when the library was last checked and against
+   * how many charts, and the check running now. `healthBreakdown` is the counts by group and by
+   * code, which costs more and is kept between changes. `healthMarks` answers for the charts it
+   * is given, which is one page of rows, and leaves out a chart nobody has checked.
+   * `healthRows` is one page of findings narrowed by the request, with the totals for the whole
+   * narrowing.
+   */
+  healthSummary: () => HealthSummary
+  healthBreakdown: () => HealthBreakdown
+  healthMarks: (paths: string[]) => HealthMark[]
+  healthRows: (req: HealthRowsRequest) => HealthRowsPage
+  /**
+   * Read every chart, replace the report, and resolve with the new summary.
+   *
+   * The same full check `scanIssues` runs, for a caller that draws counts and should not be
+   * handed 24,000 rows to throw away. Rejects when `cancelIssueScan` stops it, exactly as that
+   * one does, and stores nothing in that case.
+   */
+  checkHealth: () => Promise<HealthSummary>
+  /**
+   * The library-wide check against Chorus. `updateLibraryStatus` costs no request and can be
+   * mounted on. `checkLibraryUpdates` is a run the user asked for: it has no daily limit and no
+   * request budget, and it resolves with the status the run ended on rather than rejecting,
+   * because stopped, out of budget and rate-limited are all states a screen draws.
+   *
+   * `outdatedCharts` and `updateMarks` read what the check has stored. Neither asks Chorus
+   * anything.
+   */
+  updateLibraryStatus: () => UpdateLibraryStatus
+  checkLibraryUpdates: (req: UpdateLibraryCheckRequest) => Promise<UpdateLibraryStatus>
+  cancelLibraryUpdateCheck: () => void
+  outdatedCharts: () => OutdatedChart[]
+  updateMarks: (paths: string[]) => UpdateMark[]
 }
 
+/**
+ * How many genres and charters to name. An absent payload, or one without `top`, is the
+ * ordinary call and gets the default; a `top` outside the range is a bug on the calling side
+ * and is refused, not clamped, so the caller finds out.
+ */
+const CompositionRequestSchema = z.object({
+  top: z.number().int().min(1).max(COMPOSITION_TOP_MAX).default(COMPOSITION_TOP_DEFAULT)
+})
+export type CompositionRequest = z.infer<typeof CompositionRequestSchema>
 const WindowActionSchema = z.enum(['minimize', 'maximize', 'close'])
 // Cap matches the renderer's realistic batch size (pages of 25); anything
 // bigger is a bug or abuse, so reject at the boundary.
@@ -528,10 +645,25 @@ const IssueRowSchema: z.ZodType<ChartIssueRow> = z.object({
  * 32,767 with the extended prefix), so a hostile caller cannot turn one `stat` into a megabyte of
  * string. Empty is allowed and means "the stored one", the same shape `ScoreFolderRequestSchema`
  * uses. There is no containment check and there cannot be one: the whole point of the setting is
- * that Clone Hero lives outside every folder Encore knows about. Nothing is opened, nothing is
+ * that a game lives outside every folder Encore knows about. Nothing is opened, nothing is
  * written, and the answer is metadata about a path the user picked themselves.
+ *
+ * An absent `game` is Clone Hero, which is what every caller meant before there were two.
  */
-const GameExecutableSchema = z.object({ path: z.string().max(32_767) })
+const GameIdSchema = z.enum(GAMES)
+const GameExecutableSchema = z.object({
+  path: z.string().max(32_767),
+  game: GameIdSchema.default('cloneHero')
+})
+/**
+ * Which game to start, and nothing else.
+ *
+ * Strict, so that a payload carrying anything beside the game is refused whole and not quietly
+ * trimmed: the one thing this channel must never grow is a path, and a caller that sends one
+ * should find out here. A bare string, which is what a path would arrive as, is not an object
+ * and fails the same way.
+ */
+const GameLaunchSchema = z.strictObject({ game: GameIdSchema.default('cloneHero') })
 const SaveTextFileSchema = z.object({
   defaultName: z
     .string()
@@ -542,6 +674,24 @@ const SaveTextFileSchema = z.object({
     }),
   content: z.string().max(10_000_000)
 })
+
+/**
+ * What was dropped, as the preload is allowed to name it.
+ *
+ * Paths, and nothing about what to do with them: there is no flag here for overwriting or for
+ * keeping a second copy, so a drop can only ever do the cautious thing. Each string is capped at
+ * a length no filesystem accepts anyway, and the list at `IMPORT_MAX_PATHS`. Nothing else is
+ * checked here on purpose. Whether a path is absolute, exists, and is something an import
+ * reads is decided in main/import/importer.ts, which answers with a sentence per path; a schema
+ * that rejected the whole call for one bad path would lose the other four hundred.
+ */
+const ImportAddSchema = z.object({
+  paths: z.array(z.string().min(1).max(32_767)).min(1).max(IMPORT_MAX_PATHS)
+})
+export type ImportAddRequest = z.infer<typeof ImportAddSchema>
+const ImportPickSchema = z.enum(['files', 'folder'])
+/** A source id is a counter main started at 1. Anything else names nothing. */
+const ImportIdSchema = z.number().int().positive()
 
 export function registerIpc(ipcMain: IpcMain, deps: IpcDeps): void {
   ipcMain.handle(IPC.settingsGet, () => deps.getSettings())
@@ -581,6 +731,11 @@ export function registerIpc(ipcMain: IpcMain, deps: IpcDeps): void {
   // No payload: the report describes the whole catalog. There is nothing here for the renderer
   // to name and so nothing to validate.
   ipcMain.handle(IPC.catalogDuplicates, () => deps.duplicateCharts())
+  ipcMain.handle(IPC.catalogComposition, (_e, raw) =>
+    deps.libraryComposition(CompositionRequestSchema.parse(raw ?? {}))
+  )
+  // No payload: the figure is about the whole library.
+  ipcMain.handle(IPC.catalogStorage, () => deps.libraryStorage())
   // The path goes to the desktop shell, so it is checked for containment in main before it gets
   // there (see `revealChart` in index.ts). The non-empty check catches a caller sending nothing
   // at all, which would otherwise mean "open the file manager on ''".
@@ -606,10 +761,12 @@ export function registerIpc(ipcMain: IpcMain, deps: IpcDeps): void {
   ipcMain.handle(IPC.gameExecutable, (_e, raw) =>
     deps.gameExecutableReport(GameExecutableSchema.parse(raw ?? { path: '' }))
   )
-  // No payload: the path this runs is the stored setting, not the renderer's to supply. A channel
-  // that took one would be a channel for running an arbitrary program, which is the one thing
-  // this feature must not become.
-  ipcMain.handle(IPC.gameLaunch, () => deps.launchGame())
+  // The game and no path: what this runs is the stored setting for that game, not the renderer's
+  // to supply. A channel that took a path would be a channel for running an arbitrary program,
+  // which is the one thing this feature must not become. An absent payload is Clone Hero.
+  ipcMain.handle(IPC.gameLaunch, (_e, raw) =>
+    deps.launchGame(GameLaunchSchema.parse(raw ?? {}).game)
+  )
   ipcMain.handle(IPC.chartReadFiles, (_e, raw) => {
     const { path, chartType } = ChartReadFilesSchema.parse(raw)
     return deps.readChartFiles(path, chartType)
@@ -734,4 +891,39 @@ export function registerIpc(ipcMain: IpcMain, deps: IpcDeps): void {
     const { defaultName, content } = SaveTextFileSchema.parse(raw)
     return deps.saveTextFile({ defaultName, content }, e.sender)
   })
+  ipcMain.handle(IPC.importAdd, (_e, raw) => deps.importAdd(ImportAddSchema.parse(raw)))
+  // An absent payload is the ordinary press of an Import button, which means files.
+  ipcMain.handle(IPC.importPick, (e, raw) =>
+    deps.importPick(ImportPickSchema.parse(raw ?? 'files'), e.sender)
+  )
+  ipcMain.handle(IPC.importKeepBoth, (_e, raw) => deps.importKeepBoth(ImportIdSchema.parse(raw)))
+  // No payload on these three: there is one importer and one list.
+  ipcMain.handle(IPC.importCancel, () => deps.importCancel())
+  ipcMain.handle(IPC.importList, () => deps.importList())
+  ipcMain.handle(IPC.importClearFinished, () => deps.importClearFinished())
+  // No payload on either: both describe the whole library.
+  ipcMain.handle(IPC.healthSummary, () => deps.healthSummary())
+  ipcMain.handle(IPC.healthBreakdown, () => deps.healthBreakdown())
+  // Paths are capped at HEALTH_MARKS_MAX, so one page of rows cannot become an unbounded IN
+  // clause. Nothing is opened: a path outside the library finds no row and gets no mark.
+  ipcMain.handle(IPC.healthMarks, (_e, raw) =>
+    deps.healthMarks(HealthMarksRequestSchema.parse(raw).paths)
+  )
+  // An absent payload is the ordinary "the first page of everything" call.
+  ipcMain.handle(IPC.healthRows, (_e, raw) =>
+    deps.healthRows(HealthRowsRequestSchema.parse(raw ?? {}))
+  )
+  // No payload: it always reads the settings' library folders, as issues:scan does.
+  ipcMain.handle(IPC.healthCheck, () => deps.checkHealth())
+  // No payload on the status, the cancel or the list: there is one library and one run.
+  ipcMain.handle(IPC.updatesLibraryStatus, () => deps.updateLibraryStatus())
+  ipcMain.handle(IPC.updatesLibraryCheck, (_e, raw) =>
+    deps.checkLibraryUpdates(UpdateLibraryCheckRequestSchema.parse(raw ?? {}))
+  )
+  ipcMain.handle(IPC.updatesLibraryCancel, () => deps.cancelLibraryUpdateCheck())
+  ipcMain.handle(IPC.updatesOutdated, () => deps.outdatedCharts())
+  // Capped for the reason health:marks is.
+  ipcMain.handle(IPC.updatesMarks, (_e, raw) =>
+    deps.updateMarks(UpdateMarksRequestSchema.parse(raw).paths)
+  )
 }

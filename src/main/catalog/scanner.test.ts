@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import {
   chmodSync,
   cpSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   rmSync,
@@ -22,6 +23,7 @@ import { getChartByPath, countCharts, queryCharts, upsertChart } from './queries
 import { writeSngAsset } from '../assets/sng-asset'
 import {
   cancelLibraryScan,
+  contentStamp,
   findChartPaths,
   LibraryScanCanceled,
   scanChart,
@@ -138,6 +140,24 @@ describe('scanLibrary', () => {
     await scanLibrary(db, [root], () => {}, art())
     expect(countCharts(db, { search: '', offset: 0, limit: 100 })).toBe(0)
   })
+  it('removes the charts of a folder that is no longer a library folder, and touches no file', async () => {
+    const kept = tmpDir('scan-kept')
+    const dropped = tmpDir('scan-dropped')
+    cpSync(join(FIXTURE, 'Test Artist - Test Song'), join(kept, 'Song'), { recursive: true })
+    cpSync(join(FIXTURE, 'Test Artist - Test Song'), join(dropped, 'Song'), { recursive: true })
+    const db = openCatalog(join(tmpDir('scan-folders'), 'catalog.db'))
+    await scanLibrary(db, [kept, dropped], () => {}, art())
+    expect(countCharts(db, { search: '', offset: 0, limit: 100 })).toBe(2)
+
+    await scanLibrary(db, [kept], () => {}, art())
+    expect(getChartByPath(db, join(dropped, 'Song'))).toBeNull()
+    expect(getChartByPath(db, join(kept, 'Song'))).not.toBeNull()
+    expect(existsSync(join(dropped, 'Song', 'notes.chart'))).toBe(true)
+
+    // With no folders there is nothing to compare against, so the rows stay.
+    await scanLibrary(db, [], () => {}, art())
+    expect(countCharts(db, { search: '', offset: 0, limit: 100 })).toBe(1)
+  })
   it('isolates per-chart errors and still completes', async () => {
     const root = tmpDir('scan5')
     cpSync(join(FIXTURE, 'Test Artist - Test Song'), join(root, 'Good'), { recursive: true })
@@ -161,13 +181,24 @@ describe('scanLibrary', () => {
     cpSync(join(FIXTURE, 'Test Artist - Test Song'), join(root, 'Bad'), { recursive: true })
     chmodSync(join(root, 'Bad/notes.chart'), 0o000)
     const db = openCatalog(join(tmpDir('summarydb'), 'catalog.db'))
-    expect(await scanLibrary(db, [root], () => {}, art())).toEqual({ found: 2, failed: 1 })
+    // Which chart failed is named as well as counted. The issue check that follows a scan
+    // reads it from here: a chart that did not parse has no row, or a stale one, so the catalog
+    // cannot say whether it has changed.
+    expect(await scanLibrary(db, [root], () => {}, art())).toEqual({
+      found: 2,
+      failed: 1,
+      failedCharts: [{ path: join(root, 'Bad'), type: 'folder' }]
+    })
   })
 
   it('reports zero found for a root it cannot read', async () => {
     const db = openCatalog(join(tmpDir('noroot'), 'catalog.db'))
     const missing = join(tmpDir('noroot2'), 'never-existed')
-    expect(await scanLibrary(db, [missing], () => {}, art())).toEqual({ found: 0, failed: 0 })
+    expect(await scanLibrary(db, [missing], () => {}, art())).toEqual({
+      found: 0,
+      failed: 0,
+      failedCharts: []
+    })
   })
 
   it('parses a .sng file into full catalog metadata', async () => {
@@ -227,7 +258,11 @@ describe('scanLibrary', () => {
     truncateSync(path, statSync(path).size - 256 * 1024)
     const db = openCatalog(join(tmpDir('sngtruncdb'), 'catalog.db'))
 
-    expect(await scanLibrary(db, [root], () => {}, art())).toEqual({ found: 1, failed: 0 })
+    expect(await scanLibrary(db, [root], () => {}, art())).toEqual({
+      found: 1,
+      failed: 0,
+      failedCharts: []
+    })
     expect(getChartByPath(db, path)?.artist).toBe('Truncated Artist')
   })
   it('isolates corrupt .sng files and still completes', async () => {
@@ -276,7 +311,11 @@ describe('scanLibrary', () => {
     chmodSync(join(dir, 'video.mp4.disabled'), 0o000)
     const db = openCatalog(join(tmpDir('disableddb'), 'catalog.db'))
 
-    expect(await scanLibrary(db, [root], () => {}, art())).toEqual({ found: 1, failed: 0 })
+    expect(await scanLibrary(db, [root], () => {}, art())).toEqual({
+      found: 1,
+      failed: 0,
+      failedCharts: []
+    })
     expect(getChartByPath(db, dir)?.artist).toBe('Disabled Artist')
   })
   // Regression: before scanVersion existed, .sng rows were written path-only (no name,
@@ -745,7 +784,7 @@ describe('cancelLibraryScan', () => {
 
     // The slot must have been released, or every scan from here on is born aborted.
     const summary = await scanLibrary(db, [FIXTURE], () => {}, art())
-    expect(summary).toEqual({ found: 1, failed: 0 })
+    expect(summary).toEqual({ found: 1, failed: 0, failedCharts: [] })
   })
 })
 
@@ -832,5 +871,48 @@ describe('cloneHeroChecksum in the catalog', () => {
     const db = openCatalog(join(tmpDir('ck-empty-db'), 'catalog.db'))
     await scanLibrary(db, [root], () => {}, art())
     expect(getChartByPath(db, join(root, 'Song'))?.cloneHeroChecksum).toBeNull()
+  })
+})
+
+/**
+ * The issue check decides what it may skip by comparing a stamp it took against the one this
+ * scanner stored. That only works if the exported stamp IS the stored one, byte for byte, for
+ * both chart shapes; a second rule that merely resembled the first would make every chart look
+ * changed, or none.
+ */
+describe('contentStamp', () => {
+  const stored = (db: ReturnType<typeof openCatalog>, path: string): string =>
+    (db.prepare('SELECT folderHash FROM charts WHERE path = ?').get(path) as { folderHash: string })
+      .folderHash
+
+  it('is what scanChart stores for a folder chart, and moves when a file in it does', async () => {
+    const root = tmpDir('stamp-folder')
+    const dir = join(root, 'Song')
+    cpSync(join(FIXTURE, 'Test Artist - Test Song'), dir, { recursive: true })
+    const db = openCatalog(join(tmpDir('stamp-folder-db'), 'catalog.db'))
+    await scanLibrary(db, [root], () => {}, art())
+
+    const before = contentStamp({ path: dir, type: 'folder' })
+    expect(before).toBe(stored(db, dir))
+
+    writeFileSync(join(dir, 'album.png'), makePng(8, 8))
+    expect(contentStamp({ path: dir, type: 'folder' })).not.toBe(before)
+  })
+
+  it('is what scanChart stores for a .sng, which is its mtime', async () => {
+    const root = tmpDir('stamp-sng')
+    const path = join(root, 'fixture.sng')
+    writeFileSync(path, makeFixtureSng())
+    const db = openCatalog(join(tmpDir('stamp-sng-db'), 'catalog.db'))
+    await scanLibrary(db, [root], () => {}, art())
+
+    expect(contentStamp({ path, type: 'sng' })).toBe(stored(db, path))
+    expect(contentStamp({ path, type: 'sng' })).toBe(String(statSync(path).mtimeMs))
+  })
+
+  it('throws for a chart that is not there, as the scan of it would', () => {
+    const missing = join(tmpDir('stamp-missing'), 'never-existed')
+    expect(() => contentStamp({ path: missing, type: 'folder' })).toThrow()
+    expect(() => contentStamp({ path: `${missing}.sng`, type: 'sng' })).toThrow()
   })
 })

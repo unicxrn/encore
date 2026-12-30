@@ -32,22 +32,38 @@
   } from '../stores/preview-controller'
   import type { ChartTarget } from './Home.svelte'
   import type { PreviewSource } from '../preview/player'
+  import { LANE_CROP_STYLE, instrumentType } from '../preview/lane-skin'
   import Highway from './Highway.svelte'
+  import Icon from './Icon.svelte'
 
   /**
-   * `onOpenDetail` is the rail's way through to the chart page, and the only one Explore has.
+   * `target` is never null. The panel is drawn on demand: App mounts it when a chart is selected
+   * and unmounts it when the selection is cleared or the view is one that does not draw it, so
+   * there is no state of this component with nothing to show. It used to have one, a placeholder
+   * that filled the column until the first chart of a session, and the column it filled is the
+   * width the views have back.
    *
-   * Required rather than optional: the rail answers "is this the chart I want" and the page
+   * `onOpenDetail` is the panel's way through to the chart page, and the only one Explore has.
+   * Required rather than optional: the panel answers "is this the chart I want" and the page
    * answers everything else, and a callback with a no-op default is how the half of that pair
    * which nothing can reach gets shipped.
+   *
+   * `onClose` clears the selection, which is App's to hold. Required for the same reason: a
+   * panel that opens on demand and cannot be closed is a column the user is stuck with until
+   * they navigate somewhere that does not have one.
    */
   let {
     target,
-    onOpenDetail
-  }: { target: ChartTarget | null; onOpenDetail: (target: ChartTarget) => void } = $props()
+    onOpenDetail,
+    onClose
+  }: {
+    target: ChartTarget
+    onOpenDetail: (target: ChartTarget) => void
+    onClose: () => void
+  } = $props()
 
-  const chart = $derived(target?.kind === 'remote' ? target.chart : null)
-  const record = $derived(target?.kind === 'local' ? target.record : null)
+  const chart = $derived(target.kind === 'remote' ? target.chart : null)
+  const record = $derived(target.kind === 'local' ? target.record : null)
 
   const title = $derived.by(() => {
     if (chart) return stripRichText(chart.name)
@@ -386,7 +402,7 @@
    * renaming a folder would move it. Refusing is the smaller harm, and Encore's metadata editor
    * is the way out of it. See `isFavouritable`.
    */
-  const favouritable = $derived(target !== null && isFavouritable(favouriteKey(favSubject)))
+  const favouritable = $derived(isFavouritable(favouriteKey(favSubject)))
   /**
    * Why the heart is refused, said where the user pressed it rather than in a tooltip.
    *
@@ -411,7 +427,7 @@
    * the two controls have to be talking about the same chart or one could add what the other
    * cannot heart.
    */
-  const setlistable = $derived(target !== null && canJoinASetlist(setlistEntryKey(favSubject)))
+  const setlistable = $derived(canJoinASetlist(setlistEntryKey(favSubject)))
   const UNNAMED_FOR_SETLIST =
     'This chart sets no name of its own, so there is nothing for a setlist to hold on to. ' +
     'Give it one in the metadata editor and it can go in one.'
@@ -517,14 +533,15 @@
   /**
    * The rail claims the preview viewport only while it is actually previewing.
    *
-   * It cannot hold it permanently. `registerViewport` closes whatever preview is open, and
-   * `viewportMounted` is what the player bar reads to decide whether to cede its transport, so
-   * a rail that registered on mount would take the bar's play button away for the whole session
-   * and would close the chart page's preview the moment the rail re-rendered. Claiming on the
-   * first Play and letting go on close keeps both of those exactly as they were.
+   * It cannot hold it permanently. `registerViewport` closes whatever preview is open, so a
+   * rail that registered on mount would close the chart page's preview the moment the rail
+   * re-rendered, and would stop a queue playing in the player bar every time a chart was
+   * selected. Claiming on the first Play and letting go on close means selecting a chart costs
+   * nothing that was playing; only pressing Play here does.
    *
-   * `viewportOwner` is how the rail finds out it has been superseded: the chart page's pane
-   * registers over this one without the mounted flag ever going false.
+   * `viewportOwner` is how the rail finds out it has been superseded. The chart page's pane
+   * registers over this one without the mounted flag ever going false, and a queue entry
+   * starting in the player bar takes the preview the same way, leaving no surface as the owner.
    *
    * The limit step two left open is closed by `releaseIfHidden` below.
    */
@@ -536,23 +553,37 @@
   let openError = $state<string | null>(null)
 
   /**
+   * Give the preview back: the viewport, the player bar's transport, and the playback itself.
+   *
+   * The one place the panel lets go, called by both of the ways it can stop being on screen.
+   * `unregister` is the controller's, and it closes the preview as it goes (see
+   * `registerViewport`), so there is no state after this where a chart is still playing in an
+   * element nobody can see. A no-op when the panel holds nothing, and when the chart page's
+   * pane has taken the viewport over, in which case the stored handle was already dropped.
+   */
+  function handBack(): void {
+    unregister?.()
+    unregister = null
+  }
+
+  /**
    * A window dragged under the shell's breakpoint gives the viewport back.
    *
-   * Below it the rail is `display: none`, so without this a resize made while the rail is
-   * previewing leaves a chart playing with nothing on screen that can stop it: the element is
-   * hidden but alive, `viewportMounted` is still true, and the player bar is therefore still
-   * ceding its transport to a column the user can no longer see. Releasing hands the transport
-   * back and closes the preview, which is what every other way of leaving the rail already does.
+   * Below it the panel is `display: none`, so without this a resize made while the panel is
+   * previewing leaves a chart playing in a column the user can no longer see: the element is
+   * hidden but alive, and the panel still holds the viewport it was drawn in.
    *
-   * The breakpoint is not repeated here. The answer is read off the rail's own computed
+   * This is the one way the panel is hidden without being destroyed. Every other way goes
+   * through the teardown below.
+   *
+   * The breakpoint is not repeated here. The answer is read off the panel's own computed
    * `display`, so the number stays written down exactly once, in App.svelte's media query, and a
    * later change to it needs no matching edit in this file.
    */
   function releaseIfHidden(): void {
     if (!owns || railEl === null) return
     if (getComputedStyle(railEl).display !== 'none') return
-    unregister?.()
-    unregister = null
+    handBack()
   }
 
   onMount(() => {
@@ -563,11 +594,15 @@
       if (!owns && owner !== null) unregister = null
     })
     window.addEventListener('resize', releaseIfHidden)
+    // The teardown, and the reason nothing is left playing behind a panel that has gone. The
+    // panel is drawn on demand, so App destroys it whenever it stops being wanted: the close
+    // control clears the selection, and four views (`PANELLESS_VIEWS`) never draw it. Each of
+    // those is this function running. A hiding case added later is covered without knowing
+    // this exists, because the only way App has to hide the panel is to stop rendering it.
     return () => {
       window.removeEventListener('resize', releaseIfHidden)
       stop()
-      unregister?.()
-      unregister = null
+      handBack()
     }
   })
 
@@ -585,7 +620,7 @@
 
   async function play(): Promise<void> {
     const t = target
-    if (t === null || opening) return
+    if (opening) return
     if (owns && $nowPlaying !== null) {
       togglePlay()
       return
@@ -655,12 +690,14 @@
     if (openError !== null) return `ERROR: ${openError}`
     if (live && $playerError !== null) return `ERROR: ${$playerError}`
     if (opening) return 'OPENING…'
+    // Another surface, which is only ever the chart page. A queue playing in the player bar
+    // leaves no surface as the owner, and the bar under this column is saying so itself.
     if (!owns && $viewportOwner !== null) return 'PREVIEW IS ON THE CHART PAGE'
-    if (live) return $playerState.toUpperCase()
-    // Nothing to report. The line used to read READY, which is a word the Play button beside it
-    // already says, and it cost the column a row of its height on every chart to say it. Empty
-    // rather than removed: the element is the live region, so it has to outlive its own text for
-    // the next state to be announced into it.
+    // Nothing to report, playing or not. The line used to echo the player's state while a
+    // preview was live, PLAYING or PAUSED, which is what the button beside it is already drawn
+    // as, and before that it read READY with nothing playing at all. Each cost the column a row
+    // of its height to repeat a glyph. Empty rather than removed: the element is the live
+    // region, so it has to outlive its own text for the next state to be announced into it.
     return ''
   })
 </script>
@@ -668,16 +705,7 @@
 <!-- A complementary landmark, not a second `main`: the rail is about whatever the content pane
      is about, and a screen reader that offers it as its own region has said enough. -->
 <aside class="rail" aria-label="Chart detail" bind:this={railEl}>
-  {#if target === null}
-    <!-- The rail's only empty state, and it ends for good at the first chart of the session.
-         See App's `railChart` for why it is not re-entered by navigating to Settings. -->
-    <div class="empty">
-      <div class="empty-mark" aria-hidden="true"></div>
-      <p class="empty-line">Open a chart and it stays here.</p>
-      <p class="empty-note">Art, instruments, the highway and what the chart is missing.</p>
-    </div>
-  {:else}
-    <!-- Cover beside the name rather than above it, which is the design's arrangement and also
+  <!-- Cover beside the name rather than above it, which is the design's arrangement and also
          the only one that fits: a full-width square cover put the column's content at about
          920px against the 680 a 1280x800 window gives it.
 
@@ -688,24 +716,31 @@
          The order is what makes the overrun affordable: the head, the highway, the two selects
          and the action all sit in the first 419px, so nothing a user came here to press is ever
          the thing they have to scroll for. -->
-    <div class="head">
-      {#if coverUrl}
-        <img class="art" src={coverUrl} alt="Album art" onerror={() => (artFailed = true)} />
-      {:else}
-        <div class="art placeholder" aria-hidden="true">{monogram}</div>
-      {/if}
-      <div class="ident selectable">
-        <!-- Deliberately not a heading. The rail restates the chart the content pane is
+  <div class="head">
+    {#if coverUrl}
+      <img class="art" src={coverUrl} alt="Album art" onerror={() => (artFailed = true)} />
+    {:else}
+      <div class="art placeholder" aria-hidden="true">{monogram}</div>
+    {/if}
+    <div class="ident selectable">
+      <!-- Deliberately not a heading. The rail restates the chart the content pane is
              already headlining, and a second <h2> carrying the same words gives a screen reader
              two headings for one song. The landmark's own label is what names this column. -->
-        <p class="title" {title}>{title}</p>
-        <p class="artist" title={artist}>{artist || '—'}</p>
-        <p class="context" title={context}>{context}</p>
-        <p class="charter" title={charter}>{charter ? `Charted by ${charter}` : '—'}</p>
-      </div>
+      <p class="title" {title}>{title}</p>
+      <p class="artist" title={artist}>{artist || '—'}</p>
+      <p class="context" title={context}>{context}</p>
+      <p class="charter" title={charter}>{charter ? `Charted by ${charter}` : '—'}</p>
     </div>
+    <!-- Clears the selection, which is what takes the panel away and gives the view its width
+           back. Last in the head so it sits in the corner a close control is looked for in, and
+           so the name of the chart is read before the way out of it. Named in full: "Close" on
+           its own is also what the downloads panel and three dialogs call theirs. -->
+    <button class="close" aria-label="Close chart panel" title="Close" onclick={onClose}>
+      <Icon name="x" size={14} />
+    </button>
+  </div>
 
-    <!-- The highway, directly under the name, which is the order the design puts them in: the
+  <!-- The highway, directly under the name, which is the order the design puts them in: the
          cover says which chart and the highway says what playing it looks like, and everything
          below is detail on those two.
 
@@ -713,80 +748,92 @@
          and multiplier it draws in the opposite corner are not here and cannot be: Encore's
          preview renders notes and plays audio, and has no scoring engine behind it, so a
          figure in that corner would be a number nobody computed. -->
-    <section class="preview" aria-label="Preview">
-      <div class="hw">
-        <!-- The controller appends `<chart-preview-player>` here; Svelte never renders into it. -->
-        <div class="viewport" bind:this={viewportEl}></div>
-        <!-- The still lane, and the answer to what this box shows with nothing playing. It is
+  <section class="preview" aria-label="Preview">
+    <!-- `fixed-dark`: the highway is a screen showing a game, and it is dark in every theme.
+         The class gives everything in the frame Violet's tokens, so the badge over the lane
+         keeps its light ink on its dark plate in the Light theme, where the panel's own text
+         is near-black. -->
+    <div class="hw fixed-dark">
+      <!-- The controller appends `<chart-preview-player>` here; Svelte never renders into it.
+
+             Taller than the frame, on purpose, and hung so most of it is above the frame's top
+             edge: the frame clips it, and what is left is the lane filling the width instead of
+             standing in the middle of a black box. `LANE_CROP_STYLE` is that box, and the still
+             lane below is laid out in the same one, which is what keeps the two the same
+             picture. -->
+      <div class="viewport" style={LANE_CROP_STYLE} bind:this={viewportEl}></div>
+      <!-- The still lane, and the answer to what this box shows with nothing playing. It is
              drawn AFTER the viewport, which is to say over it: the player element that lands in
              there is opaque, and a picture underneath an opaque player is a picture nobody
              sees. -->
-        <div class="rest" class:gone={live}>
-          <Highway state={opening ? 'opening' : 'rest'} />
-        </div>
-        <span class="hwt mono" aria-hidden="true">{trackLabel}</span>
+      <div class="rest" class:gone={live} style={LANE_CROP_STYLE}>
+        <!-- The lane of the track the selects name, so a drum chart waits as four lanes and
+             arrives as four lanes. -->
+        <Highway state={opening ? 'opening' : 'rest'} type={instrumentType(instrument)} />
       </div>
-      <div class="transport">
-        <button
-          class="play"
-          onclick={() => void play()}
-          disabled={opening}
-          aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
-        >
-          {#if isPlaying}
-            <svg viewBox="0 0 24 24" aria-hidden="true"
-              ><rect x="8" y="7" width="3" height="10" /><rect
-                x="13"
-                y="7"
-                width="3"
-                height="10"
-              /></svg
-            >
-          {:else}
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6.5 17.5 12 9 17.5Z" /></svg>
-          {/if}
-        </button>
-        <span class="time mono">{msToTime(currentMs)}</span>
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <div class="seek" onclick={onSeekClick}>
-          <div class="track"><div class="fill" style:--p={percent / 100}></div></div>
-          <div class="knob" style:--p={percent / 100}></div>
-        </div>
-        <span class="time mono">{msToTime(totalMs)}</span>
+      <span class="hwt mono" aria-hidden="true">{trackLabel}</span>
+    </div>
+    <div class="transport">
+      <button
+        class="play"
+        onclick={() => void play()}
+        disabled={opening}
+        aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
+      >
+        {#if isPlaying}
+          <svg viewBox="0 0 24 24" aria-hidden="true"
+            ><rect x="8" y="7" width="3" height="10" /><rect
+              x="13"
+              y="7"
+              width="3"
+              height="10"
+            /></svg
+          >
+        {:else}
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6.5 17.5 12 9 17.5Z" /></svg>
+        {/if}
+      </button>
+      <span class="time mono">{msToTime(currentMs)}</span>
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <div class="seek" onclick={onSeekClick}>
+        <div class="track"><div class="fill" style:--p={percent / 100}></div></div>
+        <div class="knob" style:--p={percent / 100}></div>
       </div>
-      <p class="state mono" role="status">{stateLine}</p>
-    </section>
+      <span class="time mono">{msToTime(totalMs)}</span>
+    </div>
+    <p class="state mono" role="status">{stateLine}</p>
+  </section>
 
-    <section class="picks" aria-label="Preview track">
-      <label class="pick">
-        <span class="pick-label mono">
-          <!-- The part's colour, from the one mapping that owns it (instrumentColorVar). A
+  <section class="picks" aria-label="Preview track">
+    <label class="pick">
+      <span class="pick-label mono">
+        <!-- The part's colour, from the one mapping that owns it (instrumentColorVar). A
                swatch rather than a coloured label: the word has to stay readable at
                --fs-caption, and an instrument hue is chosen to be told apart from four other
                hues, not to carry 12px text. Decorative; the word beside it is the label. -->
-          {#if instrumentVar}
-            <span class="swatch" style="background: var({instrumentVar})" aria-hidden="true"></span>
-          {/if}
-          INST
-        </span>
-        <select bind:value={instrument} onchange={reopenIfPlaying}>
-          {#each instrumentList as opt (opt.value)}
-            <option value={opt.value}>{opt.label}</option>
-          {/each}
-        </select>
-      </label>
-      <label class="pick">
-        <span class="pick-label mono">DIFF</span>
-        <select bind:value={difficulty} onchange={reopenIfPlaying}>
-          {#each difficultyList as opt (opt.value)}
-            <option value={opt.value}>{opt.label}</option>
-          {/each}
-        </select>
-      </label>
-    </section>
+        {#if instrumentVar}
+          <span class="swatch" style="background: var({instrumentVar})" aria-hidden="true"></span>
+        {/if}
+        INST
+      </span>
+      <select bind:value={instrument} onchange={reopenIfPlaying}>
+        {#each instrumentList as opt (opt.value)}
+          <option value={opt.value}>{opt.label}</option>
+        {/each}
+      </select>
+    </label>
+    <label class="pick">
+      <span class="pick-label mono">DIFF</span>
+      <select bind:value={difficulty} onchange={reopenIfPlaying}>
+        {#each difficultyList as opt (opt.value)}
+          <option value={opt.value}>{opt.label}</option>
+        {/each}
+      </select>
+    </label>
+  </section>
 
-    <!-- One row: the action this kind of chart has, the heart, and the way through to its full
+  <!-- One row: the action this kind of chart has, the heart, and the way through to its full
          page. The action takes the width left over rather than being sized to its word, because a
          button floating at the left of a 374px column reads as the leftover of a row that lost its
          second control.
@@ -798,45 +845,45 @@
          43px and the column no height at all, the row being one flex line whose tallest control is
          still 36px. Nothing is clipped at 153px: "Show in folder" is the longest word this button
          carries, longer than the "Download" a chart from Chorus gets. -->
-    <div class="actions">
-      {#if chart}
-        <button class="act primary" onclick={() => void download()}>
-          <svg viewBox="0 0 24 24" aria-hidden="true"
-            ><path d="M12 4v10m0 0 3.5-3.5M12 14l-3.5-3.5M5 19h14" /></svg
-          >Download
-        </button>
-      {:else if record}
-        <button class="act" onclick={() => void reveal()}>
-          <svg viewBox="0 0 24 24" aria-hidden="true"
-            ><path
-              d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"
-            /></svg
-          >Show in folder
-        </button>
-      {/if}
-      <!-- The heart. Drawn for both kinds of subject, unlike the action above it, because that
+  <div class="actions">
+    {#if chart}
+      <button class="act primary" onclick={() => void download()}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"
+          ><path d="M12 4v10m0 0 3.5-3.5M12 14l-3.5-3.5M5 19h14" /></svg
+        >Download
+      </button>
+    {:else if record}
+      <button class="act" onclick={() => void reveal()}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"
+          ><path
+            d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"
+          /></svg
+        >Show in folder
+      </button>
+    {/if}
+    <!-- The heart. Drawn for both kinds of subject, unlike the action above it, because that
            is what a favourite keyed on the chart rather than on a path buys: hearting a chart on
            Chorus and finding it already hearted once it is downloaded is one row, not two.
 
            `aria-pressed` rather than two labels, so the state is announced as the state of one
            control instead of as a button whose name changes under the reader. -->
-      <button
-        class="act icon fav"
-        aria-pressed={favourited}
-        aria-label="Favourite"
-        aria-disabled={!favouritable}
-        title={favouritable
-          ? favourited
-            ? 'Remove from favourites'
-            : 'Add to favourites'
-          : UNNAMED_CHART}
-        onclick={() => void favourite()}
+    <button
+      class="act icon fav"
+      aria-pressed={favourited}
+      aria-label="Favourite"
+      aria-disabled={!favouritable}
+      title={favouritable
+        ? favourited
+          ? 'Remove from favourites'
+          : 'Add to favourites'
+        : UNNAMED_CHART}
+      onclick={() => void favourite()}
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true"
+        ><path d="M12 20s-7-4.4-7-9.3A4 4 0 0 1 12 8a4 4 0 0 1 7 2.7C19 15.6 12 20 12 20z" /></svg
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true"
-          ><path d="M12 20s-7-4.4-7-9.3A4 4 0 0 1 12 8a4 4 0 0 1 7 2.7C19 15.6 12 20 12 20z" /></svg
-        >
-      </button>
-      <!-- The third action, beside the heart. An icon button and not a word, because it opens a
+    </button>
+    <!-- The third action, beside the heart. An icon button and not a word, because it opens a
            choice rather than doing one thing: which setlist is the question, and a button that
            read "Add to setlist" would still have to ask it.
 
@@ -844,179 +891,176 @@
            way the heart does, it shows and hides the list under the row. `aria-disabled` and not
            `disabled`, for the reason the heart records: Chromium suppresses every event on a
            disabled control, tooltip included, so the refusal would be unreadable. -->
-      <button
-        class="act icon setlist"
-        aria-expanded={setlistPanelOpen}
-        aria-label="Add to setlist"
-        aria-disabled={!setlistable}
-        class:on={inSetlists.size > 0}
-        title={setlistable
-          ? inSetlists.size > 0
-            ? `In ${inSetlists.size} of your setlists`
-            : 'Add to a setlist'
-          : UNNAMED_FOR_SETLIST}
-        onclick={openSetlistPanel}
+    <button
+      class="act icon setlist"
+      aria-expanded={setlistPanelOpen}
+      aria-label="Add to setlist"
+      aria-disabled={!setlistable}
+      class:on={inSetlists.size > 0}
+      title={setlistable
+        ? inSetlists.size > 0
+          ? `In ${inSetlists.size} of your setlists`
+          : 'Add to a setlist'
+        : UNNAMED_FOR_SETLIST}
+      onclick={openSetlistPanel}
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true"
+        ><path d="M4 6h11M4 12h8M4 18h8M17 11v8M13 15h8" /></svg
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true"
-          ><path d="M4 6h11M4 12h8M4 18h8M17 11v8M13 15h8" /></svg
-        >
-      </button>
-      <!-- Sized to its own word and quiet, which is the whole of its design. This column is
+    </button>
+    <!-- Sized to its own word and quiet, which is the whole of its design. This column is
            where a chart is judged; the page carries the things it cannot, the full difficulty
            matrix, the version check, the ABOUT table and the chips that search on a charter or
            an album. A route that looked like the action beside it would put the page back as
            the place every chart goes, and Explore already left that arrangement. -->
-      <button
-        class="act to-detail"
-        title="Everything else about this chart: every difficulty, where it came from, and whether Chorus has a newer version"
-        onclick={() => {
-          if (target !== null) onOpenDetail(target)
-        }}>All details</button
-      >
-    </div>
-    <!-- Only the failure. A download that was accepted says so in the player bar directly under
+    <button
+      class="act to-detail"
+      title="Everything else about this chart: every difficulty, where it came from, and whether Chorus has a newer version"
+      onclick={() => onOpenDetail(target)}>All details</button
+    >
+  </div>
+  <!-- Only the failure. A download that was accepted says so in the player bar directly under
          this column, where the percent, the failure and the retry already are; a second line here
          would be the rail reporting on a queue it does not own. A refused reveal has no such
          second place, and silence there reads as a button that does nothing. -->
-    {#if setlistPanelOpen}
-      <!-- One toggle per setlist, and the way to make another. A chart can be in several at once,
+  {#if setlistPanelOpen}
+    <!-- One toggle per setlist, and the way to make another. A chart can be in several at once,
            which is why these are toggles rather than a radio group: the table's key carries the
            setlist's id, so two setlists holding one chart is two rows and not a contradiction. -->
-      <div class="setlist-panel">
-        {#if $setlists.length === 0}
-          <p class="setlist-empty">You have no setlists yet. Name one and this chart goes in it.</p>
-        {:else}
-          <ul class="setlist-list">
-            {#each $setlists as list (list.id)}
-              {@const held = inSetlists.has(list.id)}
-              <li>
-                <button
-                  class="setlist-row"
-                  aria-pressed={held}
-                  onclick={() => void toggleSetlist(list.id, !held)}
-                >
-                  <span class="setlist-tick" aria-hidden="true">
-                    {#if held}
-                      <svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7" /></svg>
-                    {/if}
-                  </span>
-                  <span class="setlist-name">{list.name}</span>
-                </button>
-              </li>
-            {/each}
-          </ul>
-        {/if}
-        <form class="setlist-new" onsubmit={(e) => void addToNewSetlist(e)}>
-          <input
-            class="setlist-input"
-            type="text"
-            bind:value={newSetlistName}
-            maxlength={SETLIST_NAME_MAX}
-            aria-label="New setlist name"
-            placeholder="New setlist"
-          />
-          <button class="setlist-add" type="submit" disabled={newSetlistName.trim() === ''}
-            >Add</button
-          >
-        </form>
-      </div>
-    {/if}
-    {#if actionError !== null}
-      <p class="act-error" role="alert">{actionError}</p>
-    {/if}
-
-    <!-- Eight cells in two columns, the shape the design gives this card. The left column is
-         the track the two selects name and moves with them; the right column is the chart and
-         does not. Four of the design's own eight are not here and say so in `statCells`. -->
-    <section class="card stats" aria-label="Chart statistics">
-      <h2 class="card-head">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h10M4 17h13" /></svg>
-        Chart statistics
-        {#if doubleKick}
-          <!-- Beside the heading rather than in a ninth cell: the grid is eight and stays
-               eight, and a flag that appears only on a drum chart would otherwise make a drum
-               chart taller than every other chart. -->
-          <span class="chip mono" title="The drum chart uses a double pedal.">2X KICK</span>
-        {/if}
-      </h2>
-      <div class="kv">
-        {#each statCells as cell (cell.label)}
-          <div class="stat">
-            <span class="stat-label">{cell.label}</span>
-            <span class="stat-value mono">{cell.value}</span>
-          </div>
-        {/each}
-      </div>
-    </section>
-
-    <section class="card health" aria-label="Chart health">
-      <h2 class="card-head">
-        <svg viewBox="0 0 24 24" aria-hidden="true"
-          ><path d="M12 2 4 5.4v6.1c0 4.7 3.4 9.1 8 10.5 4.6-1.4 8-5.8 8-10.5V5.4z" /></svg
-        >
-        Chart health
-        {#if summary}
-          <!-- The denominator, next to the heading rather than inside the ring. A ring reading
-               67 with nothing to say what it is 67 of invites the reader to assume five checks
-               and a third of a check missing, which is not what happened. -->
-          <span class="count mono">{summary.present} of {summary.known} checks</span>
-        {/if}
-      </h2>
-      <div class="hl">
-        {#if score !== null}
-          <div
-            class="ring"
-            role="img"
-            aria-label="{score} out of 100: {summary?.present} of {summary?.known} checks passed"
-          >
-            <svg width="56" height="56" viewBox="0 0 56 56" aria-hidden="true">
-              <circle
-                cx="28"
-                cy="28"
-                r={RING_R}
-                fill="none"
-                stroke="var(--ground-4)"
-                stroke-width="6"
-              />
-              <circle
-                cx="28"
-                cy="28"
-                r={RING_R}
-                fill="none"
-                stroke={ringColor}
-                stroke-width="6"
-                stroke-linecap="round"
-                stroke-dasharray={RING_C}
-                stroke-dashoffset={ringOffset}
-              />
-            </svg>
-            <span class="ring-value mono" aria-hidden="true">{score}</span>
-          </div>
-        {/if}
-        <ul class="hlc">
-          {#each health as item (item.key)}
-            <!-- The claim, not the noun: "No lyrics" and "Lyrics unknown" and "Lyrics" are three
-                 different sentences, so the glyph's colour beside them is the second signal and
-                 never the only one. -->
-            <li class="health-row" data-state={item.state} data-key={item.key}>
-              {#if item.state === 'present'}
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7" /></svg>
-              {:else if item.state === 'missing'}
-                <svg viewBox="0 0 24 24" aria-hidden="true"
-                  ><circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16.2v.01" /></svg
-                >
-              {:else}
-                <svg viewBox="0 0 24 24" aria-hidden="true"
-                  ><circle cx="12" cy="12" r="9" /><path d="M8.5 12h7" /></svg
-                >
-              {/if}
-              <span class="health-label">{healthPhrase(item)}</span>
+    <div class="setlist-panel">
+      {#if $setlists.length === 0}
+        <p class="setlist-empty">You have no setlists yet. Name one and this chart goes in it.</p>
+      {:else}
+        <ul class="setlist-list">
+          {#each $setlists as list (list.id)}
+            {@const held = inSetlists.has(list.id)}
+            <li>
+              <button
+                class="setlist-row"
+                aria-pressed={held}
+                onclick={() => void toggleSetlist(list.id, !held)}
+              >
+                <span class="setlist-tick" aria-hidden="true">
+                  {#if held}
+                    <svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7" /></svg>
+                  {/if}
+                </span>
+                <span class="setlist-name">{list.name}</span>
+              </button>
             </li>
           {/each}
         </ul>
-      </div>
-    </section>
+      {/if}
+      <form class="setlist-new" onsubmit={(e) => void addToNewSetlist(e)}>
+        <input
+          class="setlist-input"
+          type="text"
+          bind:value={newSetlistName}
+          maxlength={SETLIST_NAME_MAX}
+          aria-label="New setlist name"
+          placeholder="New setlist"
+        />
+        <button class="setlist-add" type="submit" disabled={newSetlistName.trim() === ''}
+          >Add</button
+        >
+      </form>
+    </div>
   {/if}
+  {#if actionError !== null}
+    <p class="act-error" role="alert">{actionError}</p>
+  {/if}
+
+  <!-- Eight cells in two columns, the shape the design gives this card. The left column is
+         the track the two selects name and moves with them; the right column is the chart and
+         does not. Four of the design's own eight are not here and say so in `statCells`. -->
+  <section class="card stats" aria-label="Chart statistics">
+    <h2 class="card-head">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h10M4 17h13" /></svg>
+      Chart statistics
+      {#if doubleKick}
+        <!-- Beside the heading rather than in a ninth cell: the grid is eight and stays
+               eight, and a flag that appears only on a drum chart would otherwise make a drum
+               chart taller than every other chart. -->
+        <span class="chip mono" title="The drum chart uses a double pedal.">2X KICK</span>
+      {/if}
+    </h2>
+    <div class="kv">
+      {#each statCells as cell (cell.label)}
+        <div class="stat">
+          <span class="stat-label">{cell.label}</span>
+          <span class="stat-value mono">{cell.value}</span>
+        </div>
+      {/each}
+    </div>
+  </section>
+
+  <section class="card health" aria-label="Chart health">
+    <h2 class="card-head">
+      <svg viewBox="0 0 24 24" aria-hidden="true"
+        ><path d="M12 2 4 5.4v6.1c0 4.7 3.4 9.1 8 10.5 4.6-1.4 8-5.8 8-10.5V5.4z" /></svg
+      >
+      Chart health
+      {#if summary}
+        <!-- The denominator, next to the heading rather than inside the ring. A ring reading
+               67 with nothing to say what it is 67 of invites the reader to assume five checks
+               and a third of a check missing, which is not what happened. -->
+        <span class="count mono">{summary.present} of {summary.known} checks</span>
+      {/if}
+    </h2>
+    <div class="hl">
+      {#if score !== null}
+        <div
+          class="ring"
+          role="img"
+          aria-label="{score} out of 100: {summary?.present} of {summary?.known} checks passed"
+        >
+          <svg width="56" height="56" viewBox="0 0 56 56" aria-hidden="true">
+            <circle
+              cx="28"
+              cy="28"
+              r={RING_R}
+              fill="none"
+              stroke="var(--ground-4)"
+              stroke-width="6"
+            />
+            <circle
+              cx="28"
+              cy="28"
+              r={RING_R}
+              fill="none"
+              stroke={ringColor}
+              stroke-width="6"
+              stroke-linecap="round"
+              stroke-dasharray={RING_C}
+              stroke-dashoffset={ringOffset}
+            />
+          </svg>
+          <span class="ring-value mono" aria-hidden="true">{score}</span>
+        </div>
+      {/if}
+      <ul class="hlc">
+        {#each health as item (item.key)}
+          <!-- The claim, not the noun: "No lyrics" and "Lyrics unknown" and "Lyrics" are three
+                 different sentences, so the glyph's colour beside them is the second signal and
+                 never the only one. -->
+          <li class="health-row" data-state={item.state} data-key={item.key}>
+            {#if item.state === 'present'}
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7" /></svg>
+            {:else if item.state === 'missing'}
+              <svg viewBox="0 0 24 24" aria-hidden="true"
+                ><circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16.2v.01" /></svg
+              >
+            {:else}
+              <svg viewBox="0 0 24 24" aria-hidden="true"
+                ><circle cx="12" cy="12" r="9" /><path d="M8.5 12h7" /></svg
+              >
+            {/if}
+            <span class="health-label">{healthPhrase(item)}</span>
+          </li>
+        {/each}
+      </ul>
+    </div>
+  </section>
 </aside>
 
 <style>
@@ -1033,34 +1077,33 @@
     background: var(--ground-2);
     overflow-y: auto;
   }
-  .empty {
-    margin: auto 0;
-    text-align: center;
-    padding: 0 8px;
-  }
-  .empty-mark {
-    width: 64px;
-    height: 64px;
-    margin: 0 auto 14px;
-    border-radius: var(--radius-lg);
-    border: 1px dashed var(--border-2);
-    background: var(--ground-0);
-  }
-  .empty-line {
-    font-size: var(--fs-secondary);
-    color: var(--text-2);
-    line-height: var(--lh-prose);
-  }
-  .empty-note {
-    margin-top: 4px;
-    font-size: var(--fs-caption);
-    color: var(--text-3);
-    line-height: var(--lh-prose);
-  }
   .head {
     display: flex;
     gap: 12px;
     align-items: flex-start;
+  }
+  /* 28px, quiet until it is pointed at, and pulled 4px into the column's padding so the glyph
+     and not the box lines up with the right edge of everything below it. It takes its width
+     from the four lines naming the chart, which already ellipsise. */
+  .close {
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+    margin: -4px -6px 0 -4px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-3);
+    cursor: pointer;
+    transition:
+      background var(--t-fast) var(--ease),
+      color var(--t-fast) var(--ease);
+  }
+  .close:hover {
+    background: var(--ground-4);
+    color: var(--text-1);
   }
   /* 76px, the design's number. The head's height is then set by the four lines naming the chart
      rather than by the cover beside them, which is the right way round for a block whose job is
@@ -1140,24 +1183,35 @@
     flex-direction: column;
     gap: 6px;
   }
-  /* The frame the badge is positioned against. The player is appended into `.viewport` inside
-     it, so nothing Svelte owns is ever a child of the element the controller writes into. */
+  /* The frame the badge is positioned against, and what crops the lane. The player is appended
+     into `.viewport` inside it, so nothing Svelte owns is ever a child of the element the
+     controller writes into.
+
+     16/9 and not the design's 16/10. The two are 21px apart in a 374px column and this panel
+     has no 21px to spare; it is also the aspect the chart page's pane uses, so one highway is
+     drawn at two sizes rather than at two shapes. `scripts/measure-rail-panel.mjs` prints what
+     the column costs with this number in it.
+
+     `content-box`, so the 16:9 is the picture's and the border sits outside it: the crop is
+     worked out for a 16:9 frame, and the two boxes below are sized against this one's inside. */
   .hw {
     position: relative;
+    box-sizing: content-box;
+    aspect-ratio: 16 / 9;
     border-radius: var(--radius);
     border: 1px solid var(--border-2);
     background: var(--ground-0);
     overflow: hidden;
     box-shadow: var(--elev-2);
   }
-  /* 16/9 and not the design's 16/10. The two are 21px apart in a 374px column and this panel
-     has no 21px to spare; it is also the aspect the chart page's pane uses, so one highway is
-     drawn at two sizes rather than at two shapes. `scripts/measure-rail-panel.mjs` prints what
-     the column costs with this number in it. */
-  .viewport {
+  /* The box the lane is projected in, which is not the frame: its height and how far it hangs
+     below the frame are `LANE_CROP_STYLE`, set inline on both of the elements that share it,
+     because they are numbers `highway.ts` works out and a stylesheet cannot import one. */
+  .viewport,
+  .rest {
+    position: absolute;
+    left: 0;
     width: 100%;
-    aspect-ratio: 16 / 9;
-    display: block;
   }
   .viewport :global(chart-preview-player) {
     width: 100%;
@@ -1169,8 +1223,6 @@
      the real highway arrives. Inert to the pointer throughout, so the player element's own
      clicks and shortcuts land on it and not on a picture lying over it. */
   .rest {
-    position: absolute;
-    inset: 0;
     pointer-events: none;
     transition:
       opacity var(--t-med) var(--ease),
@@ -1191,7 +1243,7 @@
     letter-spacing: var(--ls-caps);
     text-transform: uppercase;
     color: var(--text-2);
-    background: rgba(7, 6, 16, 0.75);
+    background: color-mix(in srgb, var(--ground-0) 75%, transparent);
     border: 1px solid var(--border-1);
     border-radius: var(--radius-sm);
     padding: 1px 7px;
@@ -1281,7 +1333,7 @@
     width: 10px;
     height: 10px;
     border-radius: 50%;
-    background: #fff;
+    background: var(--on-accent);
     box-shadow: var(--elev-1);
   }
   .time {
@@ -1403,7 +1455,7 @@
   .act.primary {
     border-color: transparent;
     background: var(--accent-grad);
-    color: #fff;
+    color: var(--on-accent);
     box-shadow: var(--elev-2);
   }
   .act.primary:hover {

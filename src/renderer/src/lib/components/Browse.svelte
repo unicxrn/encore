@@ -35,33 +35,53 @@
     type FilterOption
   } from '../api/enchor'
   import {
+    ADVANCED_FLAGS,
     ADVANCED_RANGES,
+    ADVANCED_SINGLES,
+    ADVANCED_TEXT_FIELDS,
     INTENSITY_CEILINGS,
     INTENSITY_FLOORS,
-    type AdvancedNumberField,
-    type AdvancedTextField
+    advancedBody,
+    type AdvancedQuery,
+    type AdvancedTextField,
+    type IntensityBound,
+    type RangeSpec,
+    type TextFilter
   } from '../api/advanced'
   import { msToTime, stripRichText } from '../../../../shared/format'
+  import { instrumentColorVar } from '../matrix'
   import { issueSummary, issueTitle } from '../issue-summary'
   import { encore } from '../stores/bridge'
   import { surprise } from '../stores/surprise'
   import AdvancedSearch from './AdvancedSearch.svelte'
   import DiffPips from './DiffPips.svelte'
+  import Icon from './Icon.svelte'
   import type { ChartTarget } from './Home.svelte'
 
   /**
-   * A row hands its chart to the preview rail beside the list, and the list stays where it is.
+   * A row hands its chart to the chart panel beside the list, and the list stays where it is.
    *
-   * Explore is where 95,000 charts are scanned, and the rail is what answers the question that
-   * scanning asks: the pips, the health dot, the statistics and the highway all say whether this
-   * is the version to take. A page swap per row is the wrong weight for a question asked that
-   * often, and it costs the filters, the sort and the scroll position every time.
+   * Explore is where 95,000 charts are scanned, and the panel is what answers the question that
+   * scanning asks: the instruments, the health mark, the statistics and the highway all say
+   * whether this is the version to take. A page swap per row is the wrong weight for a question
+   * asked that often, and it costs the filters, the sort and the scroll position every time.
    *
    * There is deliberately nothing here that opens the chart page. The route to it is one control
-   * in the rail, beside the chart it would open; the caller is what decides where a chart goes
-   * when the rail is too narrow to be drawn at all.
+   * in the panel, beside the chart it would open; the caller is what decides where a chart goes
+   * when the window is too narrow for the panel to be drawn at all.
+   *
+   * `openChartId` is the other direction: which chart the panel is showing, so the row it came
+   * from can say so. Null whenever the panel is shut, which is the resting state. The caller owns
+   * it because the caller owns the panel; a copy kept here would go on marking a row after the
+   * panel had been closed from its own control.
    */
-  let { onSelectChart }: { onSelectChart: (target: ChartTarget) => void } = $props()
+  let {
+    onSelectChart,
+    openChartId = null
+  }: {
+    onSelectChart: (target: ChartTarget) => void
+    openChartId?: number | null
+  } = $props()
 
   // Shared module-scoped store: this view is remounted by every navigation and
   // by opening a chart Detail, and a per-instance store would re-query the API
@@ -70,13 +90,14 @@
   const { results, groups, found, loading, error, searched, expanded, mode, selected } = search
   const { advancedCount, advancedOpen, hasMore, atAutoCap, presented } = search
   const { advancedDropped, advancedDraftCount } = search
-  // The applied query, not the draft: the band on screen has to be the band the rows came back
-  // for. `advancedDraft` is what the panel is holding, which may never have been asked.
-  const { advanced, sort: sortKey } = search
-  let inputEl = $state<HTMLInputElement | null>(null)
-  // Seeded from the shared store so a remount restores the chips the user set.
-  let instrument = $state<string | null>(get(search.filters).instrument)
-  let difficulty = $state<string | null>(get(search.filters).difficulty)
+  // The applied query, not the draft: a filter drawn in the header has to be one the rows came
+  // back for. `advancedDraft` is what the panel is holding, which may never have been asked.
+  const { advanced, sort: sortKey, filters } = search
+  // Read from the store on every paint rather than copied once on mount. Explore is remounted
+  // by every navigation and the store is what survives that, so a copy held here was a second
+  // record of one choice, and the segments are drawn from the first.
+  const instrument = $derived($filters.instrument)
+  const difficulty = $derived($filters.difficulty)
 
   // Which songId groups show their alternate versions also lives in the shared
   // store; see its comment. It used to be a per-instance SvelteSet, which
@@ -288,17 +309,60 @@
     search.setQuery($globalQuery)
   })
 
-  function onQueryInput(value: string): void {
-    // Sync the local input back to the global store; the $effect above applies
-    // it to the search.
-    globalQuery.set(value)
+  const named = (opt: FilterOption): opt is FilterOption & { value: string } => opt.value !== null
+
+  /**
+   * The instruments drawn as segments, and the six kept in a list at the end of them.
+   *
+   * The endpoint takes ten (`INSTRUMENTS`, measured), and ten segments do not fit a row that
+   * also has to hold difficulty, the filters, the order and the layout. These four are the band
+   * Clone Hero is played in and the four a row draws a chip for; the others are a second guitar
+   * part and the six-fret controller's versions of the same parts, asked for far less often and
+   * kept one press away under More, in the same group and writing the same filter.
+   *
+   * There is no Vocals segment, which the approved drawing has. The endpoint has no such
+   * instrument: sending it answers 400 and names these ten back (measured 2026-09-15), so a
+   * segment for it would be a filter that can only fail. A chart's vocals are drawn on its row,
+   * from the lyric flag, and "has vocals" is askable under Filter, in the advanced search.
+   */
+  const SEGMENT_KEYS: readonly string[] = ['guitar', 'bass', 'drums', 'keys']
+  const SEGMENT_INSTRUMENTS = INSTRUMENTS.filter(named).filter((opt) =>
+    SEGMENT_KEYS.includes(opt.value)
+  )
+  const MORE_INSTRUMENTS = INSTRUMENTS.filter(named).filter(
+    (opt) => !SEGMENT_KEYS.includes(opt.value)
+  )
+  const ANY_INSTRUMENT = INSTRUMENTS.find((opt) => opt.value === null)?.label ?? 'Any instrument'
+  const ANY_DIFFICULTY = DIFFICULTIES.find((opt) => opt.value === null)?.label ?? 'Any difficulty'
+
+  /** Whether the chosen instrument is one of the six under More, so that control is the lit one. */
+  const moreChosen = $derived(MORE_INSTRUMENTS.some((opt) => opt.value === instrument))
+
+  /**
+   * The chosen segment is lit in its instrument's own colour, the one its chip on a row is
+   * drawn in. `--pip` is the handle `DiffPips` uses for the same thing: one element pointing at
+   * one of the instrument colours, which stay in tokens.css.
+   */
+  function litStyle(value: string): string | undefined {
+    const colorVar = instrumentColorVar(value)
+    return colorVar ? `--pip: var(${colorVar})` : undefined
   }
 
-  function onFilterChange(kind: 'instrument' | 'difficulty', value: string): void {
-    const next = value || null
-    if (kind === 'instrument') instrument = next
-    else difficulty = next
-    search.setFilters(instrument, difficulty)
+  /**
+   * Pressing the segment that is already lit asks nothing.
+   *
+   * A select only fires when its value changes, which is what this control used to be. A button
+   * fires on every press, and each press that reached the store was one of the 50 requests a
+   * minute the API allows, spent on the rows already on screen.
+   */
+  function chooseInstrument(next: string | null): void {
+    if (next === instrument) return
+    search.setFilters(next, difficulty)
+  }
+
+  function chooseDifficulty(next: string | null): void {
+    if (next === difficulty) return
+    search.setFilters(instrument, next)
   }
 
   /** What to call the chosen instrument out loud, so the band can say what it is a band of. */
@@ -307,105 +371,85 @@
   )
 
   /**
-   * Why the band is off, and what it would mean if it were on.
+   * The difficulties as a scale, easy on the left.
    *
-   * A disabled control with no reason beside it is a dead end. This is the reason, and it is the
-   * measurement: with no instrument the endpoint reads the band against every instrument at once
-   * and an uncharted one carries -1, so every chart clears any maximum. See ADVANCED_RANGES.
-   */
-  const bandName = $derived.by(
-    () => (end: string) =>
-      instrument === null
-        ? `${end} intensity. Choose an instrument first: a chart is rated one instrument at a time.`
-        : `${end} intensity for ${instrumentLabel}`
-  )
-
-  function onIntensityChange(end: 'min' | 'max', value: string): void {
-    const numbers = get(search.advanced).numbers
-    search.setIntensity(
-      end === 'min' ? value : numbers.minIntensity,
-      end === 'max' ? value : numbers.maxIntensity
-    )
-  }
-
-  /**
-   * The difficulties as a scale, which is what a row of dots is.
-   *
-   * Four dots, because there are four difficulties. The endpoint names its whole enum back in
-   * the 400 it answers a bad value with: `'expert' | 'hard' | 'medium' | 'easy'`, and an array
-   * of two comes back as `received: array` from the same check (measured against the live
-   * service on 2026-09-16). So the control is single-select, and `DIFFICULTIES` was already the
-   * same four. The approved design draws six dots here; six is the intensity scale its own rows
-   * draw six pips of, and two of six toggles over four difficulties would filter nothing.
+   * One at a time, because that is what the endpoint takes. It names its whole enum back in the
+   * 400 it answers a bad value with: `'expert' | 'hard' | 'medium' | 'easy'`, and an array of
+   * two comes back as `received: array` from the same check (measured against the live service
+   * on 2026-09-16). So this is a segmented control with one segment lit and not a set of
+   * toggles, and Any is a segment of its own rather than a second press on the lit one.
    *
    * Reversed out of `DIFFICULTIES` rather than written out again, so the list stays in one
-   * place. A select puts the most-asked-for option first, which is why that one starts at
-   * expert; a row of dots is read left to right as a scale, and a scale runs upwards.
+   * place. That list starts at expert because a select puts the most-asked-for option first; a
+   * row of segments is read left to right as a scale, and a scale runs upwards.
+   *
+   * The letter is what the segment draws when the view is at its narrowest, the same four
+   * letters the chart panel's own difficulty control uses. The name stays on the control.
    */
-  const named = (opt: FilterOption): opt is FilterOption & { value: string } => opt.value !== null
-  const DIFFICULTY_DOTS = DIFFICULTIES.filter(named).reverse()
+  const DIFFICULTY_LETTERS: Record<string, string> = {
+    easy: 'E',
+    medium: 'M',
+    hard: 'H',
+    expert: 'X'
+  }
+  const DIFFICULTY_SEGMENTS = DIFFICULTIES.filter(named).reverse()
 
   /**
-   * Pressing the lit dot is how "any difficulty" is asked for, now that no option says it.
+   * A field with an editor small enough to hang off the filter row.
    *
-   * `aria-pressed` rather than a radio group: a radio group cannot express none-chosen, and
-   * none-chosen is the state this control is in nearly all the time. The same idiom the List and
-   * Grid pair beside it uses, and the pressed dot is the only lit thing in the group.
+   * Every one names a field the advanced panel already holds, by the key the panel holds it
+   * under, and is written through `setAdvancedField`, which sets the applied query and the
+   * panel's draft in one act. An editor here is therefore a second way into one filter and
+   * never a second filter.
+   *
+   * Text fields and ranges only. A text editor is one box, and deliberately carries no Exact or
+   * Exclude: those change what the word means rather than what it is, and the panel is where a
+   * modifier belongs. The feature flags, the two hashes and the date have no editor here at
+   * all: a flag has nothing to edit, and the other three are the panel's.
    */
-  function onDifficultyDot(value: string): void {
-    onFilterChange('difficulty', difficulty === value ? '' : value)
-  }
+  type Editor =
+    | { kind: 'text'; id: string; label: string; field: AdvancedTextField }
+    | { kind: 'range'; id: string; label: string; range: RangeSpec }
 
-  const difficultyName = $derived(
-    DIFFICULTY_DOTS.find((opt) => opt.value === difficulty)?.label.toLowerCase() ?? ''
+  /**
+   * `year` is a text field as well as a range, because the endpoint takes both (see
+   * `ADVANCED_TEXT_FIELDS`). The range is the one people mean by Year, so it keeps the name and
+   * the text field is told apart from it: two filters called Year in one row are two controls a
+   * screen reader cannot point at.
+   */
+  const TEXT_EDITORS = ADVANCED_TEXT_FIELDS.map((field): Extract<Editor, { kind: 'text' }> => ({
+    kind: 'text',
+    id: field.key === 'year' ? 'year-text' : field.key,
+    label: field.key === 'year' ? 'Year text' : field.label,
+    field: field.key
+  }))
+  const RANGE_EDITORS = ADVANCED_RANGES.map((range): Extract<Editor, { kind: 'range' }> => ({
+    kind: 'range',
+    id: range.label.toLowerCase().replace(/ /g, '-'),
+    label: range.label,
+    range
+  }))
+
+  /**
+   * What the Filter button offers by name, in the order people reach for them.
+   *
+   * The five the header used to draw as a row of chips reading "Any", and intensity, which had
+   * a pair of selects of its own. Everything else the endpoint takes is under the last entry of
+   * the same menu, which opens the whole form: exact and exclude matching, the two notes per
+   * second ranges, the eleven chart features, the two hashes and the date.
+   *
+   * Read out of the two lists above by id rather than declared again, so a label or a unit is
+   * written down once and this is only an order.
+   */
+  const QUICK_IDS: readonly string[] = ['genre', 'year', 'length', 'intensity', 'charter', 'album']
+  const QUICK = QUICK_IDS.flatMap((id) =>
+    [...TEXT_EDITORS, ...RANGE_EDITORS].filter((editor) => editor.id === id)
   )
 
-  /**
-   * The chips under the search row: the advanced fields the approved design asks in the header.
-   *
-   * Every one names a field the panel already holds, by the key the panel holds it under, and
-   * writes it through `setAdvancedField`, which sets the applied query and the panel's draft in
-   * one act. A chip is therefore a second view of one filter and never a second filter; the
-   * intensity band beside them has worked that way since it shipped.
-   *
-   * Two of the design's seven are not here. There is no decade field to chip: the endpoint takes
-   * `minYear` and `maxYear` and nothing else, so a Decade chip would be the Year range wearing a
-   * different name, which is exactly the second copy this header may not have. The decades are
-   * inside the Year chip instead, as presets that fill the range they mean. Sort is not here
-   * either: eleven orders already live at the end of the filter row above, and one order needs
-   * one control.
-   */
-  type Chip =
-    | { kind: 'text'; field: AdvancedTextField; label: string }
-    | {
-        kind: 'range'
-        field: string
-        label: string
-        min: AdvancedNumberField
-        max: AdvancedNumberField
-      }
+  const isIntensity = (editor: Editor): boolean =>
+    editor.kind === 'range' && editor.range.min === 'minIntensity'
 
-  const CHIPS: readonly Chip[] = [
-    { kind: 'text', field: 'genre', label: 'Genre' },
-    { kind: 'range', field: 'year', label: 'Year', min: 'minYear', max: 'maxYear' },
-    { kind: 'range', field: 'length', label: 'Length', min: 'minLength', max: 'maxLength' },
-    { kind: 'text', field: 'charter', label: 'Charter' },
-    { kind: 'text', field: 'album', label: 'Album' }
-  ]
-
-  /**
-   * The unit the panel labels a range in, read off the panel's own list rather than written here.
-   *
-   * Length is MINUTES. That is the measurement `ADVANCED_RANGES` records and the reason this
-   * reads it rather than restating it: the last time this number was restated it was restated as
-   * seconds, a 60x conversion was built on it, and a 3 to 6 minute search answered with charts 3
-   * to 6 hours long. The chip converts nothing and sends what was typed, as the panel does.
-   */
-  function unitOf(min: AdvancedNumberField): string {
-    return ADVANCED_RANGES.find((range) => range.min === min)?.unit ?? ''
-  }
-
-  /** The decades the Year chip offers, ending at the one we are in. */
+  /** The decades the Year editor offers, ending at the one we are in. */
   const DECADES = (() => {
     const newest = Math.floor(new Date().getFullYear() / 10) * 10
     const decades: number[] = []
@@ -413,117 +457,342 @@
     return decades.reverse()
   })()
 
-  /** Which end of a range a chip is bounded at, as three cases rather than four. */
-  function rangeText(min: AdvancedNumberField, max: AdvancedNumberField): string {
-    const lo = $advanced.numbers[min].trim()
-    const hi = $advanced.numbers[max].trim()
-    const unit = unitOf(min)
-    const tail = unit ? ` ${unit}` : ''
-    if (!lo && !hi) return 'Any'
-    if (lo && hi) return lo === hi ? `${lo}${tail}` : `${lo} to ${hi}${tail}`
-    if (lo) return `${lo}${tail} and up`
+  /**
+   * A range as a filter reads it, or nothing when neither end is bounded.
+   *
+   * The unit is the panel's own, read off `ADVANCED_RANGES` rather than written here. Length is
+   * MINUTES: the last time that was restated it was restated as seconds, a 60x conversion was
+   * built on it, and a 3 to 6 minute search answered with charts 3 to 6 hours long. Nothing here
+   * converts anything.
+   *
+   * A year range that is exactly one decade is named as that decade, which is the only decade
+   * this API can answer for: there is no decade field, only `minYear` and `maxYear`.
+   *
+   * Nothing is clamped and no end is assumed. A floor of 7 with no ceiling reads "7 and up",
+   * because ratings run past the top of the scale Clone Hero draws.
+   */
+  function rangeText(range: RangeSpec, lo: number | undefined, hi: number | undefined): string {
+    if (lo === undefined && hi === undefined) return ''
+    const tail = range.unit ? ` ${range.unit}` : ''
+    if (lo !== undefined && hi !== undefined) {
+      if (range.min === 'minYear' && lo % 10 === 0 && hi === lo + 9) return `${lo}s`
+      return lo === hi ? `${lo}${tail}` : `${lo} to ${hi}${tail}`
+    }
+    if (lo !== undefined) return `${lo}${tail} and up`
     return `up to ${hi}${tail}`
   }
 
+  /** One filter that is narrowing the answer right now, as the row draws it. */
+  interface Applied {
+    /** What the list keys on and what an open editor is anchored to. */
+    key: string
+    /** What the filter is called out loud: the name on its remove control. */
+    name: string
+    /** The chip itself out loud: the field and what it is held to, as one phrase. */
+    reads: string
+    /** The quiet half of the chip, which is the field. */
+    label: string
+    /** The half that is read: what the field is being held to. */
+    value: string
+    /** The whole claim as a sentence, for the tooltip, with the modifiers the chip leaves out. */
+    says: string
+    /** The editor a press opens, or null where only the panel can edit the field. */
+    editor: Editor | null
+    /** Takes this filter, and only this one, out of a query. */
+    clear: (query: AdvancedQuery) => void
+  }
+
   /**
-   * What a chip reads, which has to be what the request says and not what the box holds.
+   * The filters in force, read off the request and not off the form.
+   *
+   * `advancedBody` is what goes on the wire, so a chip exists exactly when the endpoint is told
+   * about the field: a blank box, a half-typed `1e` and an Exact tick beside an empty value are
+   * in the form and not in the request, and none of them draws anything. An unset filter draws
+   * nothing at all, which is the point of this row. It used to carry five chips reading "Any".
+   *
+   * Nothing is stored here. Each chip is derived from the applied query on every change of it,
+   * so the row cannot hold a filter the panel does not, and whatever applies one (an editor
+   * here, the panel's Search, a tag on a chart page) draws the same chip.
    *
    * An excluded text field is named as an exclusion, because Exclude inverts what the value
    * means and a chip reading "Rock" over a search that is refusing Rock would be the one lie
-   * this row can tell. Exact does not change what the word is, so it does not show here; it
-   * stays in the panel with the rest of the per-field modifiers.
-   *
-   * A year range that is exactly one decade is named as that decade, which is the only honest
-   * decade this API can answer for: it is the same two fields either way.
+   * this row can tell. Exact does not change what the word is, so it is in the tooltip and not
+   * on the chip.
    */
-  function chipText(chip: Chip): string {
-    if (chip.kind === 'text') {
-      const filter = $advanced.text[chip.field]
-      const value = filter.value.trim()
-      if (!value) return 'Any'
-      return filter.exclude ? `not ${value}` : value
+  const appliedFilters = $derived.by((): Applied[] => {
+    const body = advancedBody($advanced)
+    const out: Applied[] = []
+    for (const editor of TEXT_EDITORS) {
+      const sent = body[editor.field] as TextFilter | undefined
+      if (sent === undefined) continue
+      const verb = sent.exclude
+        ? sent.exact
+          ? 'is not exactly'
+          : 'does not contain'
+        : sent.exact
+          ? 'is exactly'
+          : 'contains'
+      // Worked out once, so what the chip draws and what it is called cannot come apart.
+      const value = sent.exclude ? `not ${sent.value}` : sent.value
+      out.push({
+        key: `text:${editor.field}`,
+        name: editor.label,
+        reads: `${editor.label}: ${value}`,
+        label: editor.label,
+        value,
+        says: `${editor.label} ${verb} "${sent.value}"`,
+        editor,
+        clear: (query) => {
+          query.text[editor.field] = { value: '', exact: false, exclude: false }
+        }
+      })
     }
-    if (chip.field === 'year') {
-      const lo = Number($advanced.numbers.minYear.trim())
-      const hi = Number($advanced.numbers.maxYear.trim())
-      if ($advanced.numbers.minYear.trim() && lo % 10 === 0 && hi === lo + 9) return `${lo}s`
+    for (const editor of RANGE_EDITORS) {
+      const { range } = editor
+      const text = rangeText(
+        range,
+        body[range.min] as number | undefined,
+        body[range.max] as number | undefined
+      )
+      if (!text) continue
+      out.push({
+        key: `range:${range.min}`,
+        name: editor.label,
+        reads: `${editor.label}: ${text}`,
+        label: editor.label,
+        value: text,
+        says: isIntensity(editor)
+          ? `Intensity ${text}, rated for ${instrumentLabel}`
+          : `${editor.label} ${text}`,
+        editor,
+        clear: (query) => {
+          query.numbers[range.min] = ''
+          query.numbers[range.max] = ''
+        }
+      })
     }
-    return rangeText(chip.min, chip.max)
+    for (const flag of ADVANCED_FLAGS) {
+      if (body[flag.key] !== true) continue
+      // "Has issues" is already a sentence; the rest are the thing the chart has to have.
+      const thing = flag.label.replace(/^Has /, '')
+      const value = thing.charAt(0).toLowerCase() + thing.slice(1)
+      out.push({
+        key: `flag:${flag.key}`,
+        name: flag.label,
+        reads: `Has ${value}`,
+        label: 'Has',
+        value,
+        says: `Only charts that have ${value}`,
+        editor: null,
+        clear: (query) => {
+          query.flags[flag.key] = false
+        }
+      })
+    }
+    for (const single of ADVANCED_SINGLES) {
+      const sent = body[single.key] as string | undefined
+      if (sent === undefined) continue
+      out.push({
+        key: `single:${single.key}`,
+        name: single.label,
+        reads: `${single.label}: ${sent}`,
+        label: single.label,
+        value: sent,
+        says: `${single.label} ${sent}`,
+        editor: null,
+        clear: (query) => {
+          query.singles[single.key] = ''
+        }
+      })
+    }
+    return out
+  })
+
+  /** What the Filter menu shows beside a field that is already set, so the list is also a summary. */
+  function appliedValue(editor: Editor): string {
+    const key = editor.kind === 'text' ? `text:${editor.field}` : `range:${editor.range.min}`
+    return appliedFilters.find((chip) => chip.key === key)?.value ?? ''
   }
 
-  const chipSet = (chip: Chip): boolean => chipText(chip) !== 'Any'
+  /** The anchor the Filter button's own menu and editors hang off; a chip's is its key. */
+  const FILTER_ANCHOR = 'filter'
 
-  /** Which chip has its editor open, by field. One at a time, and none is the resting state. */
-  let openChip = $state<string | null>(null)
+  /** Whether the Filter menu is open. One floating thing at a time, and none is the resting state. */
+  let menuOpen = $state(false)
+  /** The editor that is open and the control it hangs off, or null. */
+  let editing = $state<{ editor: Editor; anchor: string } | null>(null)
   let pendingText = $state('')
   let pendingLow = $state('')
   let pendingHigh = $state('')
 
-  function toggleChip(chip: Chip): void {
-    if (openChip === chip.field) {
-      openChip = null
-      return
-    }
-    // Seeded from the applied query, so the editor opens on what the rows on screen came back
-    // for rather than on whatever the last chip left in these three variables.
-    const applied = get(search.advanced)
-    if (chip.kind === 'text') pendingText = applied.text[chip.field].value
-    else {
-      pendingLow = applied.numbers[chip.min]
-      pendingHigh = applied.numbers[chip.max]
-    }
-    openChip = chip.field
+  function closeFloating(): void {
+    menuOpen = false
+    editing = null
   }
 
-  function applyChip(chip: Chip): void {
-    if (chip.kind === 'text') {
+  /** The filter row, and the Filter button in it, for handing the keyboard back. */
+  let filtersEl = $state<HTMLDivElement | null>(null)
+  let filterButtonEl = $state<HTMLButtonElement | null>(null)
+
+  /**
+   * Shut the open menu or editor from inside it, and give the keyboard back to what opened it.
+   *
+   * Opening one moves focus into it (see `floating`), so shutting it destroys the element that
+   * has focus, and focus then falls back to the document: a keyboard user who pressed Escape,
+   * or Apply, would be at the top of the window with the filter row to find again. The control
+   * that opened it is where they were. A chip that the edit just took away is not there to go
+   * back to, so the Filter button stands in for it.
+   *
+   * Not used for a press somewhere else on the page. That press has already said where the
+   * user is going, and pulling focus back here would be taking it off them.
+   */
+  function shut(): void {
+    const opener = filtersEl?.querySelector<HTMLElement>(
+      '.anchor.open .fchip-body, .anchor.open > .ghost'
+    )
+    closeFloating()
+    void tick().then(() => (opener?.isConnected ? opener : filterButtonEl)?.focus())
+  }
+
+  /** The Filter button: shuts whatever it has open, and otherwise opens the menu. */
+  function toggleMenu(): void {
+    const wasOpen = menuOpen || editing?.anchor === FILTER_ANCHOR
+    closeFloating()
+    menuOpen = !wasOpen
+  }
+
+  function openEditor(editor: Editor, anchor: string): void {
+    // Seeded from the applied query, so the editor opens on what the rows on screen came back
+    // for rather than on whatever the last editor left in these three variables.
+    const applied = get(search.advanced)
+    if (editor.kind === 'text') pendingText = applied.text[editor.field].value
+    else {
+      pendingLow = applied.numbers[editor.range.min]
+      pendingHigh = applied.numbers[editor.range.max]
+    }
+    menuOpen = false
+    editing = { editor, anchor }
+  }
+
+  /**
+   * A press on a chip: its editor, or the panel for a field only the panel can edit.
+   *
+   * A second press on the chip whose editor is open shuts it, the way the Filter button does.
+   */
+  function pressChip(chip: Applied): void {
+    if (editing?.anchor === chip.key) {
+      editing = null
+      return
+    }
+    if (chip.editor === null) {
+      closeFloating()
+      search.setAdvancedOpen(true)
+      return
+    }
+    openEditor(chip.editor, chip.key)
+  }
+
+  function applyEditor(editor: Editor): void {
+    if (editor.kind === 'text') {
       const value = pendingText.trim()
       search.setAdvancedField((query) => {
-        query.text[chip.field].value = value
+        // An emptied box takes the field's two modifiers with it. Left behind, an Exclude with
+        // no word beside it would invert the next word typed here without anything on this
+        // editor saying so.
+        if (value) query.text[editor.field].value = value
+        else query.text[editor.field] = { value: '', exact: false, exclude: false }
       })
     } else {
       const low = pendingLow.trim()
       const high = pendingHigh.trim()
       search.setAdvancedField((query) => {
-        query.numbers[chip.min] = low
-        query.numbers[chip.max] = high
+        query.numbers[editor.range.min] = low
+        query.numbers[editor.range.max] = high
       })
     }
-    openChip = null
+    shut()
   }
 
-  function clearChip(chip: Chip): void {
+  function clearEditor(editor: Editor): void {
     pendingText = ''
     pendingLow = ''
     pendingHigh = ''
-    applyChip(chip)
+    applyEditor(editor)
   }
 
-  function pickDecade(chip: Chip, start: number): void {
+  function pickDecade(editor: Editor, start: number): void {
     pendingLow = String(start)
     pendingHigh = String(start + 9)
-    applyChip(chip)
+    applyEditor(editor)
+  }
+
+  /** The x on a chip. One filter out of the applied query and out of the panel's draft, together. */
+  function removeFilter(chip: Applied): void {
+    if (editing?.anchor === chip.key) editing = null
+    search.setAdvancedField(chip.clear)
   }
 
   /**
-   * A press anywhere else shuts the open editor.
+   * One end of the intensity band, as the editor offers it.
    *
-   * Without it the only ways out are Apply, Escape and another chip, and an editor left hanging
-   * over the first rows of the list is a popover the user has to work out how to dismiss.
-   * `pointerdown` rather than `click` so it does not race the chip's own press.
+   * The two lists are the measured ones: a floor that ends in an open 7+, because charters rate
+   * past the top of the scale Clone Hero draws, and a ceiling that stops at 6 because an open
+   * top is what Any already is. The panel's two boxes take any integer, so the applied band can
+   * hold a number neither list has. It is added rather than dropped: a select with no option
+   * for its own value draws a blank, and Apply would then send whatever the blank fell back to.
+   */
+  function boundsFor(list: readonly IntensityBound[], held: string): readonly IntensityBound[] {
+    const value = held.trim()
+    return list.some((bound) => bound.value === value) ? list : [...list, { value, label: value }]
+  }
+
+  /**
+   * A press anywhere else shuts the open menu or editor.
+   *
+   * Without it the only ways out are Apply, Escape and the control that opened it, and an
+   * editor left hanging over the first rows of the list is a popover the user has to work out
+   * how to dismiss. `pointerdown` rather than `click` so it does not race the press that opens
+   * the next one.
    */
   $effect(() => {
-    if (openChip === null) return undefined
+    if (!menuOpen && editing === null) return undefined
     const onDown = (e: PointerEvent): void => {
-      if (e.target instanceof Element && e.target.closest('.fdrops')) return
-      openChip = null
+      if (e.target instanceof Element && e.target.closest('.anchor.open')) return
+      closeFloating()
     }
     document.addEventListener('pointerdown', onDown)
     return () => document.removeEventListener('pointerdown', onDown)
   })
 
-  export function focusSearch(): void {
-    inputEl?.focus()
+  /**
+   * Keep an opened menu or editor inside the view, and put the keyboard in it.
+   *
+   * It hangs from the left edge of the control that opened it, which is right for a control at
+   * the start of the row and pushes it off the edge for one at the end: the view is 535px wide
+   * at its narrowest and an editor is about 250px. Measured on the way in, because where the
+   * control sits depends on how the row wrapped, and again whenever the view changes width,
+   * because the row wraps again under an editor that is still open: measured at a 1280px
+   * window with the chart panel open, an editor placed once reached 7px past the edge after
+   * the window was narrowed around it.
+   *
+   * jsdom computes no layout, reports every box as zero wide and has no ResizeObserver, so no
+   * test can see any of this; `scripts/measure-explore-header.mjs` does, with `OPEN=` naming
+   * the editor to leave open while it sweeps the widths.
+   */
+  function floating(node: HTMLElement): { destroy: () => void } | undefined {
+    const view = node.closest('.main')
+    const place = (): void => {
+      node.classList.remove('flip')
+      if (view && node.getBoundingClientRect().right > view.getBoundingClientRect().right - 8) {
+        node.classList.add('flip')
+      }
+    }
+    place()
+    node.querySelector<HTMLElement>('input, select, button')?.focus()
+    if (!view || typeof ResizeObserver === 'undefined') return undefined
+    const watching = new ResizeObserver(place)
+    watching.observe(view)
+    return { destroy: () => watching.disconnect() }
   }
 
   function selectChart(chart: ChartData): void {
@@ -555,7 +824,7 @@
   // Widening it that far means clicks a control inside has already answered
   // arrive here too, so this is the single place that stands aside for them.
   // Without it the title button would hand the same chart over twice, and the
-  // version toggle would expand a group and then replace the rail's subject
+  // version toggle would expand a group and then replace the panel's subject
   // with the group's primary.
   function onRowClick(chart: ChartData, e: MouseEvent): void {
     if (e.target instanceof Element && e.target.closest('button, input, a, select')) return
@@ -698,19 +967,15 @@
   }
 
   /**
-   * The five parts a row draws, and the only five.
+   * The five parts a row can draw a chip for, in the order it draws them.
    *
-   * Chorus returns thirteen `diff_*` fields and the matrix can list ten instruments, but a row
-   * is read by scanning down a column and a column only exists if every row has it. Thirteen
-   * would be a wall. These five are the band Clone Hero is played in and the five the approved
-   * design draws: the six-fret variants and the co-op parts are controller and seating
-   * arrangements rather than instruments, and they stay in the chart page's matrix, which has a
-   * column per row and room to be complete.
+   * Chorus returns thirteen `diff_*` fields and the matrix can list ten instruments. These five
+   * are the band Clone Hero is played in and the five the approved design draws: the six-fret
+   * variants and the co-op parts are controller and seating arrangements rather than
+   * instruments, and they stay in the chart page's matrix, which has room to be complete.
    *
-   * Installed still shows three. That is not this list disagreeing with it: Explore's row folds
-   * the difficulty onto a line of its own below 800px and Installed's does not, so the two have
-   * different room, and Installed is the list of charts you already chose rather than the one
-   * you are choosing from.
+   * A row draws a chip only for the ones the chart has. It used to draw all five on every row,
+   * with a dash for each part that was not there, and most of that column was dashes.
    */
   const ROW_PARTS: readonly { key: string; label: string }[] = [
     { key: 'guitar', label: 'Guitar' },
@@ -734,52 +999,12 @@
    * Vocals is appended rather than read out of the list, because it is never in the list: the
    * scan counts playable note tracks and a lyric track is not one, which is why the chart page's
    * matrix has no vocals row either. `hasVocals` is the same scan's answer to the same question
-   * for that one track, so a chart with lyrics reports vocals present and one without reports it
-   * absent, which is what the ring beside the pips is for.
+   * for that one track, so a chart with lyrics draws a vocals chip and one without draws none.
    */
   function partsOf(chart: ChartData): readonly string[] {
     const scanned = chart.notesData?.instruments ?? []
     if (!chart.notesData?.hasVocals) return scanned
     return scanned.includes('vocals') ? scanned : [...scanned, 'vocals']
-  }
-
-  /**
-   * Which difficulties the chart was written at, across every instrument it has.
-   *
-   * The union rather than one row per instrument: the chart page's matrix answers per part, and
-   * what a row has space for is the one question someone scanning a list asks, which is whether
-   * there is anything here below expert. Read off `noteCounts`, which is scan-chart's own count
-   * of notes on each track, so a difficulty declared in the metadata but empty of notes does not
-   * count as charted.
-   *
-   * Null when the chart was never scanned. A chart with no note data is not a chart with no
-   * difficulties, and a badge cannot say "unknown" in four characters.
-   */
-  const DIFF_LETTERS: readonly { key: string; letter: string; word: string }[] = [
-    { key: 'easy', letter: 'E', word: 'easy' },
-    { key: 'medium', letter: 'M', word: 'medium' },
-    { key: 'hard', letter: 'H', word: 'hard' },
-    { key: 'expert', letter: 'X', word: 'expert' }
-  ]
-
-  function spreadOf(chart: ChartData): { text: string; title: string } | null {
-    const counts = chart.notesData?.noteCounts ?? []
-    const present = DIFF_LETTERS.filter((d) =>
-      counts.some((c) => c.difficulty === d.key && c.count > 0)
-    )
-    if (present.length === 0) return null
-    const words = present.map((d) => d.word)
-    const listed =
-      words.length === 1 ? words[0] : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`
-    return {
-      // The one-difficulty case named in words, because "X" alone is the thing a beginner most
-      // needs to be told and a single letter is the least legible way to tell them.
-      text:
-        present.length === 1
-          ? `${present[0].word.toUpperCase()} ONLY`
-          : present.map((d) => d.letter).join('/'),
-      title: `Charted at ${listed}.`
-    }
   }
 
   /**
@@ -824,11 +1049,26 @@
   // and a portability note everywhere else. Read once: it cannot change while the app runs.
   const platform = encore().platform
 
-  function healthOf(chart: ChartData): { summary: ReturnType<typeof issueSummary>; title: string } {
+  /**
+   * What Chorus found wrong with a chart, as a mark that can be read without a legend.
+   *
+   * `short` is the words the mark draws: how many, and of which kind. It used to be a bare ring
+   * or disc at the end of the row, which said that something was being claimed and not what. A
+   * count and a noun is the least that says it, and the full sentence is still the tooltip and
+   * the accessible name.
+   *
+   * Null for a chart with nothing broken, which is most of them and draws no mark.
+   */
+  function healthOf(chart: ChartData): { title: string; short: string } | null {
     const summary = issueSummary(chart, platform)
     // Chorus Encore is who looked: these issues arrived with the search result, and nothing
     // local has read the chart.
-    return { summary, title: issueTitle(summary, 'Chorus') ?? '' }
+    const title = issueTitle(summary, 'Chorus')
+    if (title === null) return null
+    return {
+      title,
+      short: `${summary.blocking} ${summary.blocking === 1 ? 'problem' : 'problems'}`
+    }
   }
 
   /** Artist, album and year on one line, with the separators of the empty fields dropped. */
@@ -848,7 +1088,7 @@
    *
    * The set is what the button reads, so a row that has been queued says so for the rest of
    * the visit. It is not persistence: the download panel is where a queue actually lives, and
-   * a chart that finishes downloading turns up as IN LIBRARY on the next visit anyway.
+   * a chart that finishes downloading turns up as In library on the next visit anyway.
    */
   const queued = new SvelteSet<number>()
   let rowError = $state<string | null>(null)
@@ -890,21 +1130,376 @@
 
 <div class="browse">
   <div class="main">
-    <div class="searchbar">
-      <input
-        bind:this={inputEl}
-        value={$globalQuery}
-        placeholder="Search charts…"
-        aria-label="Search charts"
-        oninput={(e) => onQueryInput(e.currentTarget.value)}
-      />
+    <!-- No search box here. The field in the title bar is the search: choosing its Chorus row
+         writes `globalQuery`, and the effect above hands that to the store. Explore used to draw a second box of the
+         same name directly under it, bound to the same store, which was one question asked in
+         two places a centimetre apart.
+
+         One row holds everything that shapes the answer, and it wraps: the view is 535px wide at
+         its narrowest (a 1121px window with the chart panel open) and 1708px at its widest.
+         Measured rather than guessed, by scripts/measure-explore-header.mjs. -->
+    <div class="filters" bind:this={filtersEl}>
+      <!-- Segments rather than a select, with the chosen one lit in its own colour: which
+           instrument is being asked for is the first thing this view is read for, and a closed
+           select shows it as grey text among five other grey controls. -->
+      <div class="seg" role="group" aria-label="Filter by instrument">
+        <button
+          class="seg-btn"
+          aria-label={ANY_INSTRUMENT}
+          aria-pressed={instrument === null}
+          onclick={() => chooseInstrument(null)}>Any</button
+        >
+        {#each SEGMENT_INSTRUMENTS as opt (opt.value)}
+          <button
+            class="seg-btn inst"
+            style={litStyle(opt.value)}
+            aria-pressed={instrument === opt.value}
+            onclick={() => chooseInstrument(opt.value)}>{opt.label}</button
+          >
+        {/each}
+        <!-- The other six the endpoint takes, as the last segment. A select, because six more
+             words do not fit and a list is what a select is; it reads More until one of its own
+             is chosen and then reads that one, lit like any other segment. The placeholder
+             option is hidden so it names the control without being something to pick. -->
+        <select
+          class="seg-btn others inst"
+          class:lit={moreChosen}
+          style={moreChosen && instrument !== null ? litStyle(instrument) : undefined}
+          aria-label="More instruments"
+          value={moreChosen ? instrument : ''}
+          onchange={(e) => chooseInstrument(e.currentTarget.value || null)}
+        >
+          <option value="" hidden>More</option>
+          {#each MORE_INSTRUMENTS as opt (opt.value)}
+            <option value={opt.value}>{opt.label}</option>
+          {/each}
+        </select>
+      </div>
+      <!-- One at a time, easy on the left; see `DIFFICULTY_SEGMENTS` for why it cannot be a set
+           of toggles. This is which difficulties a chart was written at. How hard it is to play
+           is intensity, which is a filter of its own under the button beside this. -->
+      <div class="seg" role="group" aria-label="Filter by difficulty">
+        <button
+          class="seg-btn"
+          aria-label={ANY_DIFFICULTY}
+          aria-pressed={difficulty === null}
+          onclick={() => chooseDifficulty(null)}>Any</button
+        >
+        {#each DIFFICULTY_SEGMENTS as opt (opt.value)}
+          <button
+            class="seg-btn"
+            aria-label={opt.label}
+            aria-pressed={difficulty === opt.value}
+            title="Charts written at {opt.label.toLowerCase()}"
+            onclick={() => chooseDifficulty(opt.value)}
+          >
+            <span class="long">{opt.label}</span>
+            <span class="short" aria-hidden="true">{DIFFICULTY_LETTERS[opt.value]}</span>
+          </button>
+        {/each}
+      </div>
+      <!-- The editor a filter is set in, hanging off whichever control opened it. Defined once
+           and rendered in two places, under a chip and under the Filter button, so editing a
+           filter and adding one are the same form. -->
+      {#snippet editorPop(editor: Editor)}
+        <!-- svelte-ignore a11y_no_static_element_interactions
+             (Escape on the container, because the key has to work from every control inside it
+             and a handler per input is four copies of one rule.) -->
+        <div
+          class="pop"
+          id="filter-{editor.id}"
+          use:floating
+          onkeydown={(e) => {
+            if (e.key === 'Escape') shut()
+          }}
+        >
+          {#if editor.kind === 'text'}
+            <input
+              class="text-input"
+              type="text"
+              autocomplete="off"
+              aria-label="{editor.label} contains"
+              value={pendingText}
+              oninput={(e) => (pendingText = e.currentTarget.value)}
+              onkeydown={(e) => {
+                if (e.key === 'Enter') applyEditor(editor)
+              }}
+            />
+          {:else if isIntensity(editor)}
+            <!-- Two lists rather than two boxes, and one request for the pair. The floor ends in
+                 an open 7+ and the ceiling at 6, which is the honest asymmetry: ratings run past
+                 where Clone Hero's scale is drawn, so the open end says the scale carries on,
+                 while a maximum is a bound the user picked and Any is already the open top.
+                 Nothing is clamped: 7+ sends 7, and a chart rated 20 still reads 20 on its row.
+
+                 It used to be two selects in the header that each searched on change, so a band
+                 of 4 to 6 cost two requests and a moment between them showing neither. -->
+            <div class="pop-range">
+              <select
+                class="num"
+                aria-label="Lowest intensity for {instrumentLabel}"
+                title="7+ is every rating above 6. Charters rate past the top of the drawn scale."
+                value={pendingLow}
+                onchange={(e) => (pendingLow = e.currentTarget.value)}
+              >
+                {#each boundsFor(INTENSITY_FLOORS, pendingLow) as bound (bound.value)}
+                  <option value={bound.value}>{bound.label}</option>
+                {/each}
+              </select>
+              <span class="pop-to">to</span>
+              <select
+                class="num"
+                aria-label="Highest intensity for {instrumentLabel}"
+                value={pendingHigh}
+                onchange={(e) => (pendingHigh = e.currentTarget.value)}
+              >
+                {#each boundsFor(INTENSITY_CEILINGS, pendingHigh) as bound (bound.value)}
+                  <option value={bound.value}>{bound.label}</option>
+                {/each}
+              </select>
+            </div>
+            <p class="pop-note">Rated for {instrumentLabel}, the instrument chosen above.</p>
+          {:else}
+            {@const unit = editor.range.unit}
+            <div class="pop-range">
+              <!-- Named "from" and "to" rather than "lowest" and "highest", which is what the
+                   panel's own boxes are called: two controls with one accessible name is one
+                   control a screen reader cannot point at, and the panel can be open while
+                   this is. No max on either end, for the reason the panel has none. -->
+              <input
+                class="num"
+                type="number"
+                step={editor.range.step}
+                inputmode="decimal"
+                placeholder="any"
+                aria-label="{editor.label} from{unit ? `, in ${unit}` : ''}"
+                value={pendingLow}
+                oninput={(e) => (pendingLow = e.currentTarget.value)}
+                onkeydown={(e) => {
+                  if (e.key === 'Enter') applyEditor(editor)
+                }}
+              />
+              <span class="pop-to">to</span>
+              <input
+                class="num"
+                type="number"
+                step={editor.range.step}
+                inputmode="decimal"
+                placeholder="any"
+                aria-label="{editor.label} to{unit ? `, in ${unit}` : ''}"
+                value={pendingHigh}
+                oninput={(e) => (pendingHigh = e.currentTarget.value)}
+                onkeydown={(e) => {
+                  if (e.key === 'Enter') applyEditor(editor)
+                }}
+              />
+              {#if unit}<span class="pop-to">{unit}</span>{/if}
+            </div>
+            {#if editor.range.min === 'minYear'}
+              <!-- The decades, as the two fields they actually are. The endpoint has `minYear`
+                   and `maxYear` and nothing else, so a decade is a way to fill the range in one
+                   press, and the chip reads back "2000s" when the range is exactly one. -->
+              <div class="pop-presets">
+                {#each DECADES as start (start)}
+                  <button class="preset" onclick={() => pickDecade(editor, start)}>{start}s</button>
+                {/each}
+              </div>
+            {/if}
+          {/if}
+          <div class="pop-actions">
+            <button class="pop-apply" onclick={() => applyEditor(editor)}>Apply</button>
+            <button class="pop-clear" onclick={() => clearEditor(editor)}>Clear</button>
+          </div>
+        </div>
+      {/snippet}
+      <!-- The filters in force, each one saying what it is and each with its own way out. An
+           unset filter draws nothing here. A chip is two controls, because it does two things:
+           the words open the field to change it, and the x takes the filter off.
+
+           None of these is a filter of its own. `appliedFilters` is derived from the applied
+           query, and both controls write through `setAdvancedField`, which sets the applied
+           query and the panel's draft together, so opening the panel shows what a chip set and
+           a keystroke in the panel cannot quietly undo it. -->
+      <!-- The term, first among them. The field in the title bar empties when its list closes,
+           so without this the words being searched for would be on screen nowhere, and there
+           would be no way to stop searching for them short of typing nothing and pressing
+           Enter. Its words are not a control: the term is changed where it was typed. -->
+      {#if activeQuery}
+        <span class="fchip term" title="Searching Chorus Encore for {activeQuery}">
+          <span class="fchip-body"
+            ><em>Search</em><span class="fchip-value">{activeQuery}</span></span
+          >
+          <button
+            class="fchip-x"
+            aria-label="Clear the search for {activeQuery}"
+            onclick={() => globalQuery.set('')}><Icon name="x" size={12} /></button
+          >
+        </span>
+      {/if}
+      {#each appliedFilters as chip (chip.key)}
+        <span class="anchor" class:open={editing?.anchor === chip.key}>
+          <span class="fchip" title={chip.says}>
+            <button
+              class="fchip-body"
+              aria-label={chip.reads}
+              aria-expanded={chip.editor === null ? undefined : editing?.anchor === chip.key}
+              onclick={() => pressChip(chip)}
+            >
+              <em>{chip.label}</em><span class="fchip-value">{chip.value}</span>
+            </button>
+            <button
+              class="fchip-x"
+              aria-label="Remove the {chip.name} filter"
+              onclick={() => removeFilter(chip)}><Icon name="x" size={12} /></button
+            >
+          </span>
+          {#if editing !== null && editing.anchor === chip.key}
+            {@render editorPop(editing.editor)}
+          {/if}
+        </span>
+      {/each}
+      <!-- One button adds a filter, whichever filter it is. It opens a short list of the fields
+           people reach for, and the last entry of that list is the whole form. -->
+      <span class="anchor" class:open={menuOpen || editing?.anchor === FILTER_ANCHOR}>
+        <button
+          class="ghost"
+          bind:this={filterButtonEl}
+          aria-expanded={menuOpen}
+          aria-controls="filter-menu"
+          onclick={toggleMenu}
+        >
+          <Icon name="plus" size={14} />Filter
+        </button>
+        {#if menuOpen}
+          <!-- svelte-ignore a11y_no_noninteractive_element_interactions
+               (Escape on the container, as on the editor above.) -->
+          <div
+            class="pop menu"
+            id="filter-menu"
+            role="group"
+            aria-label="Add a filter"
+            use:floating
+            onkeydown={(e) => {
+              if (e.key === 'Escape') shut()
+            }}
+          >
+            {#each QUICK as editor (editor.id)}
+              {@const held = appliedValue(editor)}
+              {#if isIntensity(editor) && instrument === null}
+                <!-- Off until an instrument is chosen, and it says why: a disabled control with
+                     no reason beside it is a dead end. Intensity is rated one instrument at a
+                     time, and with none named the endpoint reads the band against all of them
+                     at once: an uncharted instrument carries -1, so a maximum of 1 matches
+                     95,093 of the 95,299 charts there are. See ADVANCED_RANGES.
+
+                     `aria-disabled` rather than `disabled`, so the reason is reachable by
+                     keyboard and read out, where a disabled button is skipped altogether. -->
+                <button
+                  class="menu-item"
+                  aria-disabled="true"
+                  title="A chart is rated one instrument at a time, so intensity means nothing until one is chosen."
+                >
+                  {editor.label}<span class="menu-note">Pick an instrument first</span>
+                </button>
+              {:else}
+                <button class="menu-item" onclick={() => openEditor(editor, FILTER_ANCHOR)}>
+                  {editor.label}{#if held}<span class="menu-note">{held}</span>{/if}
+                </button>
+              {/if}
+            {/each}
+            <!-- The whole form, for everything the list above does not name and for the two
+                 modifiers on a text field. It opens under this row, as part of the header, and
+                 this entry is also how it is shut again from here. -->
+            <button
+              class="menu-item all"
+              aria-expanded={$advancedOpen}
+              aria-controls="advanced-panel"
+              onclick={() => {
+                menuOpen = false
+                search.setAdvancedOpen(!$advancedOpen)
+              }}
+            >
+              {$advancedOpen ? 'Hide advanced search' : 'Advanced search'}<span class="menu-note"
+                >Exact and exclude, notes per second, chart features, hashes</span
+              >
+            </button>
+          </div>
+        {:else if editing !== null && editing.anchor === FILTER_ANCHOR}
+          {@render editorPop(editing.editor)}
+        {/if}
+      </span>
+      <!-- Only with two or more on: with one, its own x is the same press. The panel's draft is
+           emptied with them, which is what Clear filters in the panel does. -->
+      {#if appliedFilters.length > 1}
+        <button class="ghost" onclick={() => search.clearAdvanced()}>Clear all</button>
+      {/if}
+      <!-- At the far end and grouped: none of these narrows the results. Two arrange what came
+           back, and one replaces it with five charts nobody asked for by name. Everything to
+           their left is a filter. -->
+      <div class="arrange">
+        <!-- Surprise me, in the view it fills. It was a glyph in the title bar, on every view,
+             and pressing it from anywhere else replaced the screen with this one. Quiet, because
+             it is the one control in this row that is not about the question being asked. The
+             word is dropped when the row is short of room; the name stays on the control. -->
+        <button
+          class="ghost surprise"
+          aria-label="Surprise me"
+          title="Five charts you do not have, drawn at random from Chorus Encore."
+          onclick={() => void surprise.roll()}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="14"
+            height="14"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="m18 14 4 4-4 4m0-20 4 4-4 4M2 18h1.97a4 4 0 0 0 3.3-1.7l5.46-8.6a4 4 0 0 1 3.3-1.7H22M2 6h1.97a4 4 0 0 1 3.6 2.2M22 18h-6.04a4 4 0 0 1-3.3-1.8l-.36-.45"
+            />
+          </svg>
+          <span class="long" aria-hidden="true">Surprise me</span>
+        </button>
+        <select
+          class="order"
+          aria-label="Order results"
+          value={$sortKey}
+          onchange={(e) => search.setSort(e.currentTarget.value)}
+        >
+          {#each SORT_OPTIONS as opt (opt.value)}
+            <option value={opt.value}>{opt.label}</option>
+          {/each}
+        </select>
+        <!-- Two buttons rather than one that toggles: the label of a toggle names
+             the state you are leaving or the one you are going to, and which of
+             those it means is a coin flip. Here each button names a layout and
+             says whether it is the one you are in. -->
+        <div class="seg" role="group" aria-label="Result layout">
+          <button
+            class="seg-btn"
+            aria-pressed={$mode === 'list'}
+            onclick={() => search.setMode('list')}>List</button
+          >
+          <button
+            class="seg-btn"
+            aria-pressed={$mode === 'grid'}
+            onclick={() => search.setMode('grid')}>Grid</button
+          >
+        </div>
+      </div>
     </div>
-    <!-- The box used to be disabled while filters were applied, with a paragraph here explaining
-         the takeover. It is not any more: typing drops the filters instead (see `setQuery`), so
-         both search boxes now do what they look like they do. What that owes the user is this
-         note. Results changing under someone for a reason they did not ask for is the failure
-         this whole rule exists to avoid, and a filter count falling quietly to zero is not a
-         reason anyone can see.
+    {#if $advancedOpen}
+      <AdvancedSearch {search} />
+    {/if}
+    <!-- The term in the title bar and the filters above cannot both narrow one query (see
+         `setQuery`), so typing drops the filters, and what that owes the user is this note.
+         Results changing under someone for a reason they did not ask for is the failure the
+         whole rule exists to avoid, and chips vanishing from the row above is not a reason
+         anyone can see.
 
          role="status" rather than "alert": it follows something the user just did and is not an
          interruption, and Restore is the way back rather than a warning to heed. -->
@@ -927,246 +1522,6 @@
         </button>
       </p>
     {/if}
-    <div class="filters">
-      <select
-        class="chip"
-        aria-label="Filter by instrument"
-        value={instrument ?? ''}
-        onchange={(e) => onFilterChange('instrument', e.currentTarget.value)}
-      >
-        {#each INSTRUMENTS as opt (opt.label)}
-          <option value={opt.value ?? ''}>{opt.label}</option>
-        {/each}
-      </select>
-      <!-- Four dots rather than a list, which is the shape the approved design draws and the
-           count the endpoint has: a bad difficulty comes back as a 400 naming the whole enum,
-           `'expert' | 'hard' | 'medium' | 'easy'`, and an array of two is refused by the same
-           check as `received: array` (measured 2026-09-16). So one at a time, easy on the left,
-           and the design's six dots are the intensity scale its rows draw pips of, not this. -->
-      <div class="dots" role="group" aria-label="Filter by difficulty">
-        <span class="band-label">Difficulty</span>
-        {#each DIFFICULTY_DOTS as opt (opt.value)}
-          <button
-            class="dot"
-            aria-label={opt.label}
-            aria-pressed={difficulty === opt.value}
-            title={difficulty === opt.value
-              ? `Charts written at ${opt.label.toLowerCase()}. Press again for any difficulty.`
-              : `Charts written at ${opt.label.toLowerCase()}`}
-            onclick={() => onDifficultyDot(opt.value)}
-          ></button>
-        {/each}
-        <!-- The dots carry no visible word, so the chosen one is named here: reading a row of
-             dots and knowing which difficulty the third one is otherwise means counting. Only
-             while one is chosen. Nothing lit under a label reading Difficulty already says no
-             difficulty is being asked for, and this row is at three lines at its narrowest, so a
-             word that says what the control already shows is one the header cannot afford. -->
-        {#if difficulty !== null}
-          <span class="band-to">{difficultyName}</span>
-        {/if}
-      </div>
-      <!-- The third control, and a different question from the two above it. Difficulty is which
-           charted difficulties exist; intensity is how hard the chart is, the same number the
-           row's pips draw. Without it "expert, but not brutal" cannot be asked, which is the
-           question someone learning an instrument has.
-
-           Its two ends are the panel's own `minIntensity` and `maxIntensity`, written through
-           the store; see `setIntensity`. Off until an instrument is chosen, because the endpoint
-           reads the band against whichever instrument was named and against all of them at once
-           when none was; see ADVANCED_RANGES for what that measures out as.
-
-           The lowest list ends in 7+ and the highest at 6. That asymmetry is the honest one:
-           ratings run past where Clone Hero's scale is drawn, so the open end says the scale
-           carries on, while a maximum is a bound the user picked and Any is already the open
-           top. Nothing is clamped: 7+ sends 7, and a chart rated 20 still reads 20 in its pips. -->
-      <div class="band" role="group" aria-label="Filter by intensity">
-        <span class="band-label">Intensity</span>
-        <select
-          class="chip tier"
-          disabled={instrument === null}
-          aria-label={bandName('Lowest')}
-          title="7+ is every rating above 6. Charters rate past the top of the drawn scale."
-          value={$advanced.numbers.minIntensity}
-          onchange={(e) => onIntensityChange('min', e.currentTarget.value)}
-        >
-          {#each INTENSITY_FLOORS as bound (bound.value)}
-            <option value={bound.value}>{bound.label}</option>
-          {/each}
-        </select>
-        <span class="band-to">to</span>
-        <select
-          class="chip tier"
-          disabled={instrument === null}
-          aria-label={bandName('Highest')}
-          value={$advanced.numbers.maxIntensity}
-          onchange={(e) => onIntensityChange('max', e.currentTarget.value)}
-        >
-          {#each INTENSITY_CEILINGS as bound (bound.value)}
-            <option value={bound.value}>{bound.label}</option>
-          {/each}
-        </select>
-        {#if instrument === null}
-          <span class="band-why">pick an instrument</span>
-        {/if}
-      </div>
-      <!-- The count is on the button, not only inside the panel, because the panel is shut most
-           of the time and a list narrowed by filters nobody can see is a list that looks wrong.
-           Clear sits beside it for the same reason: the way out has to be where the evidence is. -->
-      <button
-        class="adv"
-        class:on={$advancedCount > 0}
-        aria-expanded={$advancedOpen}
-        aria-controls="advanced-panel"
-        aria-label={$advancedCount > 0
-          ? `Advanced search, ${$advancedCount} ${$advancedCount === 1 ? 'filter' : 'filters'} applied`
-          : 'Advanced search'}
-        onclick={() => search.setAdvancedOpen(!$advancedOpen)}
-      >
-        Advanced{#if $advancedCount > 0}<span class="adv-count">{$advancedCount}</span>{/if}
-      </button>
-      {#if $advancedCount > 0}
-        <button class="adv-clear" onclick={() => search.clearAdvanced()}>Clear filters</button>
-      {/if}
-      <!-- Order and layout, at the far end and grouped: neither one narrows the results, they
-           arrange what came back. Everything to their left is a filter. -->
-      <div class="arrange">
-        <select
-          class="chip"
-          aria-label="Order results"
-          value={$sortKey}
-          onchange={(e) => search.setSort(e.currentTarget.value)}
-        >
-          {#each SORT_OPTIONS as opt (opt.value)}
-            <option value={opt.value}>{opt.label}</option>
-          {/each}
-        </select>
-        <!-- Two buttons rather than one that toggles: the label of a toggle names
-             the state you are leaving or the one you are going to, and which of
-             those it means is a coin flip. Here each button names a layout and
-             says whether it is the one you are in. -->
-        <div class="modes" role="group" aria-label="Result layout">
-          <button
-            class="mode"
-            aria-pressed={$mode === 'list'}
-            onclick={() => search.setMode('list')}>List</button
-          >
-          <button
-            class="mode"
-            aria-pressed={$mode === 'grid'}
-            onclick={() => search.setMode('grid')}>Grid</button
-          >
-        </div>
-      </div>
-    </div>
-    <!-- The chip row, which is what the approved design puts under the search row: the advanced
-         fields people actually reach for, each carrying its current value and lit when it is
-         set, so a narrowed list says what narrowed it without the panel being open.
-
-         None of these is a filter of its own. Each writes the panel's own field through
-         `setAdvancedField`, which sets the applied query and the draft together, so opening the
-         panel shows what a chip set and a keystroke in the panel cannot quietly undo it. -->
-    <div class="fdrops">
-      {#each CHIPS as chip (chip.field)}
-        <div class="fd-wrap">
-          <button
-            class="fd"
-            class:set={chipSet(chip)}
-            aria-expanded={openChip === chip.field}
-            aria-controls="chip-{chip.field}"
-            aria-label="{chip.label}: {chipText(chip)}"
-            onclick={() => toggleChip(chip)}
-          >
-            <em>{chip.label}</em>{chipText(chip)}
-          </button>
-          {#if openChip === chip.field}
-            <!-- svelte-ignore a11y_no_static_element_interactions
-                 (Escape on the container, because the key has to work from every control inside
-                 it and a handler per input is four copies of one rule.) -->
-            <div
-              class="pop"
-              id="chip-{chip.field}"
-              onkeydown={(e) => {
-                if (e.key === 'Escape') openChip = null
-              }}
-            >
-              {#if chip.kind === 'text'}
-                <!-- One box, and no Exact or Exclude beside it. Those two change what the word
-                     means rather than what it is, and the panel is where a modifier belongs;
-                     a chip standing over an excluded field says "not Rock" instead. -->
-                <input
-                  class="text-input"
-                  type="text"
-                  autocomplete="off"
-                  aria-label="{chip.label} contains"
-                  value={pendingText}
-                  oninput={(e) => (pendingText = e.currentTarget.value)}
-                  onkeydown={(e) => {
-                    if (e.key === 'Enter') applyChip(chip)
-                  }}
-                />
-              {:else}
-                {@const unit = unitOf(chip.min)}
-                <div class="pop-range">
-                  <!-- Named "from" and "to" rather than "lowest" and "highest", which is what the
-                       panel's own boxes are called: two controls with one accessible name is one
-                       control a screen reader cannot point at, and the panel can be open while
-                       this is. No max on either end, for the reason the panel has none. -->
-                  <input
-                    class="num"
-                    type="number"
-                    step="1"
-                    inputmode="decimal"
-                    placeholder="any"
-                    aria-label="{chip.label} from{unit ? `, in ${unit}` : ''}"
-                    value={pendingLow}
-                    oninput={(e) => (pendingLow = e.currentTarget.value)}
-                    onkeydown={(e) => {
-                      if (e.key === 'Enter') applyChip(chip)
-                    }}
-                  />
-                  <span class="pop-to">to</span>
-                  <input
-                    class="num"
-                    type="number"
-                    step="1"
-                    inputmode="decimal"
-                    placeholder="any"
-                    aria-label="{chip.label} to{unit ? `, in ${unit}` : ''}"
-                    value={pendingHigh}
-                    oninput={(e) => (pendingHigh = e.currentTarget.value)}
-                    onkeydown={(e) => {
-                      if (e.key === 'Enter') applyChip(chip)
-                    }}
-                  />
-                  {#if unit}<span class="pop-to">{unit}</span>{/if}
-                </div>
-                {#if chip.field === 'year'}
-                  <!-- The decades, as the two fields they actually are. The design has a Decade
-                       chip beside Year; the endpoint has `minYear` and `maxYear` and nothing
-                       else, so a second chip over the same pair would be the one thing this
-                       header may not have. Here they are a way to fill the range in one press,
-                       and the chip reads back "2000s" when the range is exactly a decade. -->
-                  <div class="pop-presets">
-                    {#each DECADES as start (start)}
-                      <button class="preset" onclick={() => pickDecade(chip, start)}
-                        >{start}s</button
-                      >
-                    {/each}
-                  </div>
-                {/if}
-              {/if}
-              <div class="pop-actions">
-                <button class="pop-apply" onclick={() => applyChip(chip)}>Apply</button>
-                <button class="pop-clear" onclick={() => clearChip(chip)}>Clear</button>
-              </div>
-            </div>
-          {/if}
-        </div>
-      {/each}
-    </div>
-    {#if $advancedOpen}
-      <AdvancedSearch {search} />
-    {/if}
     <!-- Where the rows came from, when they did not come from the header above.
          `SearchStore.presented` is what decides: it holds the sentence while a handed-over set is
          on screen and is emptied by the next real search, so this band cannot outlive the rows it
@@ -1185,16 +1540,18 @@
          and what to do with the ones that are ticked. It is about the answer, where everything
          above it is about the question.
 
-         There is no "direct downloads only" here, which the design has. Every one of the 66
-         fields a search result carries was dumped on 2026-09-16 and none of them distinguishes
+         There is no "direct downloads only" here, which an earlier design had. Every one of the
+         66 fields a search result carries was dumped on 2026-09-16 and none of them distinguishes
          one kind of download from another: Encore fetches every chart from the same
          files.enchor.us address, by md5, so on this source the toggle would be on or off over
-         the same list. It is a RhythmVerse idea, where an entry can point at somebody else's
-         file host, and Encore does not query RhythmVerse. A control that cannot change the
-         answer is worse than a missing one. -->
+         the same list. A control that cannot change the answer is worse than a missing one. -->
     <div class="rbar">
       <!-- Not a live region: the list already has one, off screen at the end of it, and two that
-           announce the same number is one of them read out twice. -->
+           announce the same number is one of them read out twice.
+
+           "results" and not "charts", which is the word the approved drawing uses. The number is
+           the service's `found`, and that counts songs: a page carries every version of each
+           song it lists (see `hasMore` in the store), so the charts on screen outnumber it. -->
       <span class="found">
         {#if $loading && $results.length === 0}
           Searching…
@@ -1211,7 +1568,7 @@
         onclick={() => hideOwned.update((on) => !on)}
         title="Leaves out the charts whose song, artist and charter match one already installed."
       >
-        <i aria-hidden="true"></i>Hide owned
+        <i aria-hidden="true"></i>Hide what I own
       </button>
       {#if hiddenCount > 0}
         <!-- Counted over the rows that are loaded, not over the answer: Chorus was not asked
@@ -1238,6 +1595,10 @@
             onclick={() => search.clearSelected()}>Clear</button
           >
         </div>
+      {:else if $results.length > 0}
+        <!-- The tick box on a chart is drawn only under the pointer, on focus or once ticked, so
+             that it is not a mark on every cover. This is what says it is there. -->
+        <span class="sel-hint">Select charts to download several at once</span>
       {/if}
       {#if alreadyOwned > 0}
         <!-- Named rather than quietly dropped: a batch that downloads fewer charts than were
@@ -1270,9 +1631,16 @@
         {$error} <button onclick={() => search.retry()}>Retry</button>
       </div>
     {/if}
-    <!-- One definition for the row's checkbox and the card's: the two differ
-         only in where they sit, and a second copy is how the accessible name on
-         one drifts from the other. -->
+    <!-- One definition for the row's tick box and the card's: the two differ only in the size
+         of the cover they sit on, and a second copy is how the accessible name on one drifts
+         from the other.
+
+         It sits over the corner of the cover and is drawn only under the pointer, on keyboard
+         focus, or once ticked. It was permanent, a white box on every piece of album art in the
+         grid and a column of its own in the list, for an action most visits never take. Hidden
+         by opacity and not by `display`, so it is still in the tab order and focus is what
+         reveals it. jsdom applies no CSS, so what the tests pin is that the rules are declared;
+         scripts/measure-explore-row.mjs reads the opacity a real engine computes. -->
     {#snippet pick(c: ChartData)}
       <input
         class="pick"
@@ -1282,85 +1650,96 @@
         onchange={() => search.toggleSelected(c.chartId)}
       />
     {/snippet}
-    <!-- The four things a result says about a chart, each defined once. The row, the row an
-         expanded group adds under it and the grid card all render these, and a second copy of
-         any of them is how one layout comes to claim something the other does not. -->
+    <!-- The things a result says about a chart, each defined once. The row, the row an expanded
+         group adds under it and the grid card all render these, and a second copy of any of
+         them is how one layout comes to claim something the other does not. -->
     {#snippet badges(c: ChartData)}
       {#each badgesFor(c) as badge (badge.key)}
         <span class="badge mono" title={badge.title}>{badge.text}</span>
       {/each}
     {/snippet}
-    <!-- `icon` is the row's, not the card's. A row draws the group as a ring with the pips under
-         it, five across, which is the shape the approved design has and the shape five instruments
-         need: five letters in a line read as a word. A card is 148px wide and has no line to give
-         a 19px ring, so it keeps the letters. Both draw the same five parts, so switching layout
-         changes the shape and not the subject. -->
-    {#snippet pips(c: ChartData, icon: boolean)}
+    <!-- A chip for each instrument the chart has, and nothing for one it lacks. `DiffPips`
+         decides which of the five are drawn; this only hands it each part in order. Both
+         layouts render it, so switching between them changes the shape and not the subject. -->
+    {#snippet parts(c: ChartData)}
       {#each ROW_PARTS as part (part.key)}
         <DiffPips
           instrument={part.key}
           label={part.label}
           instruments={partsOf(c)}
           tier={tierOf(c, part.key)}
-          {icon}
         />
       {/each}
     {/snippet}
-    <!-- The band under the subtitle: what the chart is, rather than what it is called.
-         Length, the difficulties it was written at, the flags that survived the cut above, and
-         the charter.
-         Two of the design's six are missing and cannot be drawn. The chart format (a Rock Band
-         conversion against a native Clone Hero chart) and the download count are not in the
-         answer: all 66 fields of a search result were dumped on 2026-09-16 and neither is among
-         them, nor is a file size or a rating. Chart Manager has them because it also queries
-         RhythmVerse. Encore does not, so a badge for either would be empty on every row.
-         "In library" is not here either, and that one is a choice: the row already says it,
-         once, where the Download button would otherwise be, which is where the question it
-         answers gets asked. -->
-    {#snippet band(c: ChartData)}
-      {@const spread = spreadOf(c)}
-      <span class="badges">
-        {#if c.song_length != null && c.song_length >= 0}
-          <span class="badge mono length">{msToTime(c.song_length)}</span>
-        {/if}
-        {#if spread}
-          <span class="badge mono" title={spread.title}>{spread.text}</span>
-        {/if}
-        {@render badges(c)}
-        <span class="badge mono charter">{stripRichText(c.charter)}</span>
-      </span>
-    {/snippet}
-    <!-- Nothing at all for a clean chart, which is 60 charts in 100. A mark on every row is a
-         mark that means nothing; this one only appears where there is something to say, so the
-         eye lands on the rows that have it. Chorus runs scan-chart over everything it ingests
-         and sends the findings with the search result, so this costs no request. -->
+    <!-- Nothing at all for a clean chart. A mark on every row is a mark that means nothing;
+         this one only appears where there is something to say. Chorus runs scan-chart over
+         everything it ingests and sends the findings with the search result, so this costs no
+         request.
+
+         Breakage only. Of the 25 charts the default order led with on 2026-12-30, twenty carried
+         some finding and seventeen of those the same one, that the album art is the wrong size:
+         a mark for that is on most rows, about charts that play, with nothing to do about it.
+
+         A glyph and a count. role="img" with the whole sentence as its name, so the count is not
+         read out on its own. -->
     {#snippet health(c: ChartData)}
       {@const found = healthOf(c)}
-      {#if found.summary.worst !== null}
-        <span
-          class="dot"
-          class:broken={found.summary.worst === 'blocking'}
-          role="img"
-          aria-label={found.title}
-          title={found.title}
-        ></span>
+      {#if found !== null}
+        <span class="health mono" role="img" aria-label={found.title} title={found.title}>
+          <svg
+            viewBox="0 0 24 24"
+            width="12"
+            height="12"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4M12 17h.01"
+            />
+          </svg>
+          {found.short}
+        </span>
       {/if}
     {/snippet}
-    <!-- Owned is a statement and downloading is an action, so one is text and one is a button.
-         The metadata match behind "IN LIBRARY" means this song by this charter is installed,
-         which is why the button is gone rather than merely dimmed: there is nothing useful to
-         press. -->
+    <!-- One action, and it says which of the two is true: Download for a chart that is not
+         installed, and a statement in the same place for one that is. The metadata match behind
+         "In library" means this song by this charter is installed, which is why there is no
+         button: there is nothing useful to press.
+
+         A third state belongs here, ahead of the statement: Update, for an installed chart that
+         Chorus now holds a newer version of. Nothing in a search result or in `existsByMeta`
+         says so, so nothing draws it. The column is as wide as the widest of the three so that
+         adding it moves nothing. -->
     {#snippet action(c: ChartData)}
       {#if inLibraryIds.has(c.chartId)}
-        <span class="lib-badge">IN LIBRARY</span>
+        <span class="owned"><Icon name="check" size={14} />In library</span>
       {:else if queued.has(c.chartId)}
-        <span class="queued mono">QUEUED</span>
+        <span class="owned">Queued</span>
       {:else}
         <button
           class="get"
           aria-label="Download {chartLabel(c)}"
-          onclick={() => void downloadOne(c)}>Download</button
+          onclick={() => void downloadOne(c)}
         >
+          <svg
+            viewBox="0 0 24 24"
+            width="14"
+            height="14"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 4v11M7 11l5 5 5-5M5 20h14" />
+          </svg>
+          Download
+        </button>
       {/if}
     {/snippet}
     <!-- Primary and alternate cards differ only in the version chip and the
@@ -1371,22 +1750,32 @@
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions
            (As on .row: this widens the mouse target to the whole card, and the
            keyboard path is the .name button inside it.) -->
-      <div class="card" class:alt={isAlt} onclick={(e) => onRowClick(c, e)}>
-        {@render pick(c)}
-        {#if art}
-          <img
-            class="art"
-            src={art}
-            alt=""
-            loading="lazy"
-            onerror={() => c.albumArtMd5 && artFailed.add(c.albumArtMd5)}
-          />
-        {:else}
-          <div class="art placeholder"></div>
-        {/if}
+      <div
+        class="card"
+        class:alt={isAlt}
+        class:current={c.chartId === openChartId}
+        onclick={(e) => onRowClick(c, e)}
+      >
+        <span class="art-cell">
+          {#if art}
+            <img
+              class="art"
+              src={art}
+              alt=""
+              loading="lazy"
+              onerror={() => c.albumArtMd5 && artFailed.add(c.albumArtMd5)}
+            />
+          {:else}
+            <div class="art placeholder"></div>
+          {/if}
+          {@render pick(c)}
+        </span>
         <span class="c-title">
-          <button class="name" aria-label={chartLabel(c)} onclick={() => selectChart(c)}
-            >{stripRichText(c.name)}</button
+          <button
+            class="name"
+            aria-label={chartLabel(c)}
+            aria-current={c.chartId === openChartId ? 'true' : undefined}
+            onclick={() => selectChart(c)}>{stripRichText(c.name)}</button
           >
           {#if alternates > 0 && c.songId !== null}
             <button
@@ -1399,21 +1788,97 @@
           {#if isAlt}
             <span class="alt-badge">OTHER VERSION</span>
           {/if}
-          {@render health(c)}
         </span>
         <span class="c-artist">{stripRichText(c.artist)}</span>
-        <span class="c-charter">{stripRichText(c.charter)}</span>
-        <!-- The pips and the badges are the same two the row draws, so a chart says the same
-             thing in both layouts and switching between them is a change of shape, not of
-             subject. They wrap, because a card is 148px wide and a row is not. -->
-        <span class="c-diffs">{@render pips(c, false)}</span>
-        <!-- No badges here, unlike the row. A card is 150px wide at the default window, and a
-             badge beside the button either wraps the button onto a line of its own or is clipped
-             by the card's edge; measured, the wrap made cards 21px taller than the ones with no
-             badge, and card heights in a gallery are what the eye lines up on. The grid is for
-             browsing by cover, the list is for comparing charts, and the flags belong with the
-             layout that has room to put them in a column. -->
+        <!-- The charter and the health mark share a line, and the name is what gives way: a
+             card is 160px wide at its narrowest, and a count of problems is worth more of it
+             than the end of a long name. -->
+        <span class="c-by">
+          <span class="c-charter">{stripRichText(c.charter)}</span>
+          {@render health(c)}
+        </span>
+        <!-- The same chips the row draws. They wrap, because a card is narrower than five of
+             them; a chart with five parts is rare, and cards on one line of the grid are
+             stretched to one height either way. No flag badges here, unlike the row: the grid
+             is for browsing by cover and the list is for comparing charts. -->
+        <span class="c-parts">{@render parts(c)}</span>
         <span class="c-foot">{@render action(c)}</span>
+      </div>
+    {/snippet}
+    <!-- One row, drawn for a song's first version and again, quieter, for each alternate an
+         expanded group adds under it. What it says is what the chart has: the cover, the title
+         with the artist, album and year under it, who charted it, a chip per instrument that is
+         actually there, how long it is, and the one thing to do about it.
+
+         The row is a plain container, not a button, so it can hold controls of its own. Enter
+         and Space come from the real <button> around the title; `onRowClick` only widens the
+         mouse target back out to the whole row. -->
+    {#snippet row(c: ChartData, alternates: number, isExpanded: boolean, isAlt: boolean)}
+      {@const art = artFor(c)}
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions
+           (This handler only widens the mouse target; the keyboard path is the .name
+           button inside, and giving the container a widget role would put that button
+           inside a widget again.) -->
+      <div
+        class="row"
+        class:sub-row={isAlt}
+        class:current={c.chartId === openChartId}
+        onclick={(e) => onRowClick(c, e)}
+      >
+        <span class="cover-cell">
+          {#if art}
+            <img
+              class="cover"
+              src={art}
+              alt=""
+              loading="lazy"
+              onerror={() => c.albumArtMd5 && artFailed.add(c.albumArtMd5)}
+            />
+          {:else}
+            <div class="cover placeholder"></div>
+          {/if}
+          {@render pick(c)}
+        </span>
+        <span class="song">
+          <span class="title">
+            <button
+              class="name"
+              aria-label={chartLabel(c)}
+              aria-current={c.chartId === openChartId ? 'true' : undefined}
+              onclick={() => selectChart(c)}>{stripRichText(c.name)}</button
+            >
+            {#if alternates > 0 && c.songId !== null}
+              <button
+                class="ver-chip"
+                onclick={() => search.toggleExpanded(c.songId as number)}
+                aria-expanded={isExpanded}
+                aria-label="{alternates + 1} versions">+{alternates}</button
+              >
+            {/if}
+            <!-- What is wrong with the chart ahead of what is unusual about it, because this
+                 group is what gives way when the line is short and it is cut from its far end. -->
+            <span class="marks">
+              {@render health(c)}
+              {@render badges(c)}
+            </span>
+          </span>
+          <span class="artist">{metaOf(c)}</span>
+        </span>
+        <!-- What the chart is, on one line beside the song and under it when the view is too
+             narrow for both. The charter is the one that gives way: a name has no bound on its
+             length, and everything after it is a few fixed characters. -->
+        <span class="facts">
+          {#if stripRichText(c.charter)}
+            <span class="charter mono" title="Charted by {stripRichText(c.charter)}"
+              >{stripRichText(c.charter)}</span
+            >
+          {/if}
+          <span class="parts">{@render parts(c)}</span>
+          <span class="length mono">
+            {#if c.song_length != null && c.song_length >= 0}{msToTime(c.song_length)}{/if}
+          </span>
+        </span>
+        <span class="act">{@render action(c)}</span>
       </div>
     {/snippet}
     <!-- No `onscroll` here: the listener is attached to the element that actually scrolls, which
@@ -1438,86 +1903,13 @@
           {/each}
         </div>
       {:else}
-        {#each shownGroups as group, i (group.primary.songId !== null ? group.primary.songId : `c:${group.primary.chartId}`)}
+        {#each shownGroups as group (group.primary.songId !== null ? group.primary.songId : `c:${group.primary.chartId}`)}
           {@const chart = group.primary}
-          {@const hasVersions = group.others.length > 0}
           {@const isExpanded = chart.songId !== null && $expanded.has(chart.songId)}
-          {@const rowArt = artFor(chart)}
-          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions
-             (This handler only widens the mouse target; the keyboard path is the .name
-             button inside, and giving the container a widget role would put that button
-             inside a widget again, which is what this task exists to undo.) -->
-          <div class="row" onclick={(e) => onRowClick(chart, e)}>
-            {@render pick(chart)}
-            <span class="num">{String(i + 1).padStart(2, '0')}</span>
-            {#if rowArt}
-              <img
-                class="cover"
-                src={rowArt}
-                alt=""
-                loading="lazy"
-                onerror={() => chart.albumArtMd5 && artFailed.add(chart.albumArtMd5)}
-              />
-            {:else}
-              <div class="cover placeholder"></div>
-            {/if}
-            <span class="song">
-              <span class="title">
-                <button
-                  class="name"
-                  aria-label={chartLabel(chart)}
-                  onclick={() => selectChart(chart)}>{stripRichText(chart.name)}</button
-                >
-                {#if hasVersions && chart.songId !== null}
-                  <button
-                    class="ver-chip"
-                    onclick={() => search.toggleExpanded(chart.songId as number)}
-                    aria-expanded={isExpanded}
-                    aria-label="{group.others.length + 1} versions">+{group.others.length}</button
-                  >
-                {/if}
-              </span>
-              <span class="artist">{metaOf(chart)}</span>
-              {@render band(chart)}
-            </span>
-            <span class="diffs">{@render pips(chart, true)}</span>
-            <span class="health">{@render health(chart)}</span>
-            <span class="act">{@render action(chart)}</span>
-          </div>
+          {@render row(chart, group.others.length, isExpanded, false)}
           {#if isExpanded}
             {#each group.others as alt (alt.chartId)}
-              {@const altArt = artFor(alt)}
-              <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions
-                 (Same as the primary row above.) -->
-              <div class="row sub-row" onclick={(e) => onRowClick(alt, e)}>
-                {@render pick(alt)}
-                <span class="num"></span>
-                {#if altArt}
-                  <img
-                    class="cover"
-                    src={altArt}
-                    alt=""
-                    loading="lazy"
-                    onerror={() => alt.albumArtMd5 && artFailed.add(alt.albumArtMd5)}
-                  />
-                {:else}
-                  <div class="cover placeholder"></div>
-                {/if}
-                <span class="song song-indented">
-                  <span class="title text-2"
-                    ><button
-                      class="name"
-                      aria-label={chartLabel(alt)}
-                      onclick={() => selectChart(alt)}>{stripRichText(alt.name)}</button
-                    ></span
-                  >
-                  <span class="artist">{metaOf(alt)}</span>
-                  {@render band(alt)}
-                </span>
-                <span class="diffs">{@render pips(alt, true)}</span>
-                <span class="health">{@render health(alt)}</span>
-                <span class="act">{@render action(alt)}</span>
-              </div>
+              {@render row(alt, 0, false, true)}
             {/each}
           {/if}
         {/each}
@@ -1582,11 +1974,11 @@
       {/if}
       <!-- Charts came back and every one of them is already installed. Without this the list is
            blank with a result count over it, which reads as a bug rather than as an answer, and
-           the way out is not the search box but the toggle that emptied it. -->
+           the way out is not the search field but the toggle that emptied it. -->
       {#if allHidden}
         <p class="empty">
-          Every chart loaded here is already in your library. Turn off Hide owned to see them, or
-          load more.
+          Every chart loaded here is already in your library. Turn off Hide what I own to see them,
+          or load more.
         </p>
       {/if}
     </div>
@@ -1598,16 +1990,17 @@
     display: flex;
     height: 100%;
   }
-  /* The width the results row lays itself out against. On `.main` and not on `.table`, which
-     is the element that scrolls: `container-type` brings layout containment with it, and the
-     scroller carries the restore, the scroll listener and the observer root that auto-append
-     depends on. `.main` is a flex item with `min-width: 0`, so its inline size already comes
-     from the frame around it and containing it changes nothing.
+  /* The width the header and the results row lay themselves out against. On `.main` and not on
+     `.table`, which is the element that scrolls: `container-type` brings layout containment
+     with it, and the scroller carries the restore, the scroll listener and the observer root
+     that auto-append depends on. `.main` is a flex item with `min-width: 0`, so its inline size
+     already comes from the frame around it and containing it changes nothing.
 
      A container query rather than a media query because window width does not tell you how
-     wide this column is. The rail is 374px and shows only above 1120px, so the view is 882px
-     at a 1120px window and 509px at a 1121px one. A media query would have to encode that
-     backwards step; the container just measures. */
+     wide this column is. The chart panel is 374px and is drawn only while a chart is selected
+     and only above 1120px, so the view is 908px at a 1120px window and, with the panel open,
+     535px at a 1121px one. A media query would have to encode that backwards step and whether
+     the panel is open; the container just measures. */
   .main {
     flex: 1;
     display: flex;
@@ -1616,147 +2009,187 @@
     container-type: inline-size;
     container-name: results;
   }
-  .searchbar {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 12px 16px 10px;
-  }
-  input {
-    flex: 0 1 380px;
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
-    border-radius: 7px;
-    padding: 7px 11px;
-    color: var(--text-1);
-    font-size: var(--fs-secondary);
-    font-family: var(--font-ui);
-    transition: border-color var(--t-fast) var(--ease);
-  }
-  input:focus {
-    border-color: rgba(255, 255, 255, 0.2);
-  }
-  /* Wraps, because the header now carries four filters, an order and a layout pair, and the
-     column they sit in is 509px at its narrowest (a 1121px window, where the rail takes its
-     374px back). A row that could not wrap would either scroll sideways or squeeze the selects
-     until their longest option ellipsised, and jsdom can see neither. `row-gap` matches the
-     column gap so a wrapped second line is not a different rhythm from the first. */
+  /* One row, which wraps. It holds two segmented controls, however many filters are on, the
+     button that adds one, and at the far end the order and the layout, and the column it sits
+     in is 535px at its narrowest and 1708px at its widest. Measured by
+     scripts/measure-explore-header.mjs with nothing set: one line from 1068px of view up, which
+     is a 1280px window with the panel shut, and two below that, down to the narrowest. Every
+     filter that is on is a chip in this row, so a narrowed search can take a line more.
+     `row-gap` matches the column gap so a wrapped second line is not a different rhythm from
+     the first. */
   .filters {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
-    padding: 0 16px 10px;
+    padding: 20px 24px 12px;
   }
-  /* The two ends of one filter, so they are one group with one visible label rather than two
-     loose selects that happen to be adjacent. The same idiom the panel's Intensity row uses,
-     which is the point: they edit the same two fields. */
-  .band {
+  /* A segmented control: a recessed well with one raised segment in it. The same drawing for
+     the instrument, the difficulty and the layout, because all three are one choice out of a
+     few and should read as the same kind of control. */
+  .seg {
     display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
+    flex: none;
+    gap: 2px;
+    padding: 3px;
+    border-radius: var(--radius);
+    background: var(--ground-0);
+    border: 1px solid var(--border-1);
   }
-  .band-label {
-    font-size: var(--fs-secondary);
-    color: var(--text-2);
-  }
-  .band-to,
-  .band-why {
-    font-size: var(--fs-caption);
+  .seg-btn {
+    appearance: none;
+    height: 26px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
     color: var(--text-3);
+    font-family: var(--font-ui);
+    font-size: var(--fs-caption);
+    font-weight: 600;
     white-space: nowrap;
-  }
-  /* The difficulty scale, drawn as the approved design draws it: a label, four round toggles
-     and the word for whichever one is lit. */
-  .dots {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
-  }
-  .dot {
-    width: 15px;
-    height: 15px;
-    padding: 0;
-    border-radius: 50%;
-    border: 1.5px solid var(--hairline);
-    background: var(--surface-1);
     cursor: pointer;
     transition:
       background var(--t-fast) var(--ease),
-      border-color var(--t-fast) var(--ease);
+      color var(--t-fast) var(--ease);
   }
-  .dot:hover,
-  .dot:focus-visible {
-    border-color: var(--accent);
+  .seg-btn:hover {
+    color: var(--text-1);
   }
-  .dot[aria-pressed='true'] {
-    background: var(--accent);
-    border-color: var(--accent);
+  /* The lit segment is the only raised thing in its well, which is what makes the group
+     readable as "you are here" rather than as a row of buttons. */
+  .seg-btn[aria-pressed='true'],
+  .seg-btn.lit {
+    background: var(--ground-5);
+    color: var(--text-1);
   }
-  /* The chip row, under the filter row rather than inside it: these are the same kind of thing
-     as each other and a different kind from the instrument, difficulty and intensity controls
-     above, which are the two the endpoint takes outside the advanced body. It wraps for the
-     reason the row above it does, and at the 509px view it is measured at two lines. */
-  .fdrops {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: 0 16px 10px;
+  /* An instrument is lit in its own colour, the one its chip on a row is drawn in. `--pip` is
+     set inline to whichever instrument colour the segment stands for; the fallback is for a key
+     this app has no colour for, which is drawn like any other lit segment. */
+  .seg-btn.inst[aria-pressed='true'],
+  .seg-btn.inst.lit {
+    color: var(--pip, var(--text-1));
   }
-  /* The anchor the editor hangs off, so the popover is positioned against its own chip rather
-     than against the row. */
-  .fd-wrap {
+  /* The last segment is a select. `field-sizing` makes it as wide as the word it is showing and
+     not as wide as its longest option, which is "Guitar co-op" and would cost the row 40px on
+     every visit for an instrument almost nobody picks. The arrow is drawn in the padding.
+     `.others` and not `.more`, which is the button at the end of the list. */
+  .seg-btn.others {
+    field-sizing: content;
+    padding-right: 22px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10' fill='none'%3E%3Cpath d='M2 3.5L5 6.5L8 3.5' stroke='%23948dab' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 7px center;
+  }
+  /* The word a control draws while there is room, and the one it draws when there is not. Only
+     one of the pair is ever on screen; the container queries at the end of this block are what
+     swap them. The control's name is on the control, so neither span is what a screen reader
+     reads. */
+  .short {
+    display: none;
+  }
+  /* What a control with something hanging off it is positioned against: a chip with its editor,
+     the Filter button with its menu. */
+  .anchor {
     position: relative;
+    display: inline-flex;
+    min-width: 0;
   }
-  .fd {
+  /* A filter that is on. Lit, because it is narrowing the answer, and in two halves: the words
+     open it and the x takes it off. */
+  .fchip {
+    display: inline-flex;
+    align-items: stretch;
+    height: 30px;
+    min-width: 0;
+    border-radius: 8px;
+    background: var(--accent-dim);
+    border: 1px solid var(--accent);
+    color: var(--accent-tint);
+  }
+  .fchip-body,
+  .fchip-x {
+    appearance: none;
+    border: 0;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+  }
+  .fchip-body {
     display: flex;
     align-items: center;
     gap: 7px;
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
-    border-radius: 999px;
+    min-width: 0;
+    padding: 0 3px 0 11px;
+    border-radius: 7px 0 0 7px;
     font-family: var(--font-ui);
     font-size: var(--fs-secondary);
-    color: var(--text-2);
-    padding: 4px 12px;
-    cursor: pointer;
-    max-width: 240px;
+    font-weight: 500;
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    transition:
-      color var(--t-fast) var(--ease),
-      border-color var(--t-fast) var(--ease),
-      background var(--t-fast) var(--ease);
   }
-  .fd:hover,
-  .fd:focus-visible {
-    color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+  /* The term's words open nothing, so they do not take the pointer a control takes. */
+  .fchip.term .fchip-body {
+    cursor: default;
   }
   /* The field name, quieter than the value: the value is what changes and what is being read. */
-  .fd em {
+  .fchip-body em {
     font-style: normal;
-    font-size: var(--fs-caption);
-    color: var(--text-3);
+    color: var(--accent-hi);
   }
-  /* Lit only when the chip is actually narrowing the answer, which is what `chipText` decides. */
-  .fd.set {
-    background: var(--accent-dim);
-    border-color: var(--accent);
+  /* The value is the half with no bound on its length: a charter's name is whatever the charter
+     called themselves, and a chart hash is 32 characters. It ellipsises at this cap, and the
+     whole of it is in the chip's tooltip and its name. */
+  .fchip-value {
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .fchip-x {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    border-radius: 0 7px 7px 0;
+    color: var(--accent-hi);
+    transition: color var(--t-fast) var(--ease);
+  }
+  .fchip-body:hover,
+  .fchip-x:hover {
     color: var(--text-1);
   }
-  .fd.set em {
+  /* A button that does not look like one until it is reached for: Filter, Clear all and
+     Surprise me. None of them is the state of anything, so none of them is drawn as a state. */
+  .ghost {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    flex: none;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
     color: var(--text-2);
+    font-family: var(--font-ui);
+    font-size: var(--fs-secondary);
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background var(--t-fast) var(--ease),
+      color var(--t-fast) var(--ease);
   }
-  /* Over the list rather than pushing it down: the header is already the tallest thing on this
-     view, and an editor that shifted every row under it would cost the list on every press
-     rather than only while it is open. */
+  .ghost:hover,
+  .ghost[aria-expanded='true'] {
+    background: var(--ground-4);
+    color: var(--text-1);
+  }
+  /* Over the list rather than pushing it down: an editor that shifted every row under it would
+     cost the list on every press rather than only while it is open. `--z-popover`, because the
+     rows under it have positioned children of their own. */
   .pop {
     position: absolute;
-    z-index: 5;
+    z-index: var(--z-popover);
     top: calc(100% + 6px);
     left: 0;
     display: flex;
@@ -1764,17 +2197,24 @@
     gap: 8px;
     padding: 10px;
     min-width: 232px;
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
+    background: var(--ground-4);
+    border: 1px solid var(--border-2);
     border-radius: var(--radius);
     box-shadow: var(--elev-3);
+  }
+  /* Hung from the right edge of its control instead, for one that would otherwise reach past
+     the edge of the view. The class is put on by `floating`, which is the only thing that can
+     know: where a control sits depends on how the row wrapped. */
+  .pop:global(.flip) {
+    left: auto;
+    right: 0;
   }
   .pop .text-input,
   .pop .num {
     flex: none;
-    background: var(--surface-2);
-    border: 1px solid var(--hairline);
-    border-radius: 6px;
+    background: var(--ground-0);
+    border: 1px solid var(--border-1);
+    border-radius: var(--radius-sm);
     padding: 5px 9px;
     color: var(--text-1);
     font-family: var(--font-ui);
@@ -1788,7 +2228,9 @@
     align-items: center;
     gap: 7px;
   }
-  .pop-to {
+  .pop-to,
+  .pop-note {
+    margin: 0;
     font-size: var(--fs-caption);
     color: var(--text-3);
   }
@@ -1800,8 +2242,8 @@
   }
   .preset {
     background: none;
-    border: 1px solid var(--hairline);
-    border-radius: 999px;
+    border: 1px solid var(--border-1);
+    border-radius: var(--radius-sm);
     color: var(--text-2);
     font-family: var(--font-mono);
     font-size: var(--fs-caption);
@@ -1822,12 +2264,13 @@
   }
   .pop-apply,
   .pop-clear {
-    border-radius: 6px;
-    border: 1px solid var(--hairline);
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-2);
     background: none;
     color: var(--text-2);
     font-family: var(--font-ui);
     font-size: var(--fs-secondary);
+    font-weight: 600;
     padding: 4px 12px;
     cursor: pointer;
     transition:
@@ -1842,84 +2285,111 @@
   .pop-clear:hover,
   .pop-clear:focus-visible {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
   }
-  /* A tier is one or two characters, so this select is sized for its contents rather than for
-     its longest label the way the instrument one is. */
-  .tier {
-    padding-right: 22px;
+  /* The Filter button's list. The same floating box as an editor, holding rows instead of a
+     form. */
+  .menu {
+    gap: 1px;
+    padding: 5px;
+    min-width: 252px;
   }
-  .chip:disabled {
-    cursor: default;
-    opacity: 0.5;
-  }
-  .chip:disabled:hover {
-    color: var(--text-2);
-    border-color: var(--hairline);
-  }
-  .chip {
+  .menu-item {
     appearance: none;
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
-    border-radius: 999px;
-    font-size: var(--fs-secondary);
-    font-family: var(--font-ui);
-    color: var(--text-2);
-    padding: 4px 24px 4px 11px;
-    cursor: pointer;
-    transition:
-      border-color var(--t-fast) var(--ease),
-      color var(--t-fast) var(--ease);
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10' fill='none'%3E%3Cpath d='M2 3.5L5 6.5L8 3.5' stroke='%238a8a99' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-    background-repeat: no-repeat;
-    background-position: right 8px center;
-  }
-  .chip:hover,
-  .chip:focus {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 6px 9px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    font-family: var(--font-ui);
+    font-size: var(--fs-secondary);
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    transition: background var(--t-fast) var(--ease);
   }
-  /* Sits at the far end of the filter row: these are controls about the results,
-     not more things to narrow them by. `margin-left: auto` on the group rather than on the
-     layout pair alone, so the order travels with it instead of being stranded among the
-     filters. When the row wraps this lands flush right on the line it wraps to. */
+  .menu-item:hover,
+  .menu-item:focus-visible {
+    background: var(--ground-5);
+  }
+  /* What a field is already set to, or why it cannot be set, at the end of its row. */
+  .menu-note {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--fs-caption);
+    font-weight: 400;
+    color: var(--text-3);
+  }
+  .menu-item[aria-disabled='true'] {
+    color: var(--text-3);
+    cursor: default;
+  }
+  .menu-item[aria-disabled='true']:hover {
+    background: none;
+  }
+  /* The last entry is a different kind of thing from the fields above it, so it is ruled off
+     and its note goes under the name rather than beside it: it is a sentence, not a value. */
+  .menu-item.all {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    margin-top: 4px;
+    padding-top: 9px;
+    border-top: 1px solid var(--border-1);
+    border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  }
+  .menu-item.all .menu-note {
+    white-space: normal;
+    line-height: var(--lh-snug);
+  }
+  /* Sits at the far end of the row. `margin-left: auto` on the group rather than on one of its
+     members, so the three travel together. When the row wraps this lands flush right on the
+     line it wraps to. */
   .arrange {
     display: flex;
     align-items: center;
     gap: 8px;
     margin-left: auto;
-    flex-shrink: 0;
+    flex: none;
   }
-  .modes {
-    display: flex;
-    gap: 4px;
+  /* Surprise me is a glyph until the view has room for the word. 1100px of view is where the
+     word stops costing the row its one line; see the query at the end of this block. */
+  .surprise {
+    padding: 0 7px;
   }
-  .mode {
+  .surprise .long {
+    display: none;
+  }
+  /* The order, drawn as the button it is in the approved design and still a select, because
+     there are eleven orders and a list is what a select is. `field-sizing` for the reason the
+     More segment has it: "Recently updated" is half as long again as "Best match". */
+  .order {
     appearance: none;
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
-    border-radius: 999px;
-    font-size: var(--fs-secondary);
+    field-sizing: content;
+    flex: none;
+    height: 28px;
+    padding: 0 26px 0 10px;
+    border: 1px solid var(--border-2);
+    border-radius: 8px;
+    background-color: var(--ground-4);
+    color: var(--text-1);
     font-family: var(--font-ui);
-    color: var(--text-2);
-    padding: 4px 12px;
+    font-size: var(--fs-secondary);
+    font-weight: 600;
     cursor: pointer;
-    transition:
-      border-color var(--t-fast) var(--ease),
-      color var(--t-fast) var(--ease),
-      background var(--t-fast) var(--ease);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10' fill='none'%3E%3Cpath d='M2 3.5L5 6.5L8 3.5' stroke='%23948dab' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 9px center;
+    transition: border-color var(--t-fast) var(--ease);
   }
-  .mode:hover,
-  .mode:focus {
-    color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
-  }
-  /* The pressed one is the only lit thing in the row, which is what makes the
-     pair readable as "you are here" rather than as two buttons. */
-  .mode[aria-pressed='true'] {
-    background: var(--accent-dim);
+  .order:hover,
+  .order:focus {
     border-color: var(--accent);
-    color: var(--text-1);
   }
   /* Error is a quiet card, not accent-coloured text: the accent budget is spent
      on primary actions and active states, not on status copy. */
@@ -1927,7 +2397,7 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    margin: 0 16px 10px;
+    margin: 0 24px 10px;
     padding: 9px 12px;
     background: var(--surface-1);
     border: 1px solid var(--hairline);
@@ -1941,8 +2411,8 @@
     margin-left: auto;
     flex-shrink: 0;
     background: none;
-    border: 1px solid var(--hairline);
-    border-radius: 6px;
+    border: 1px solid var(--border-2);
+    border-radius: var(--radius-sm);
     color: var(--text-2);
     font-family: var(--font-ui);
     font-size: var(--fs-secondary);
@@ -1954,11 +2424,11 @@
   }
   .error button:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--accent);
   }
   /* Matches Installed's and Asset Studio's empty line, so the three read as one idea. */
   .empty {
-    padding: 24px 16px;
+    padding: 24px 10px;
     color: var(--text-3);
     font-size: var(--fs-secondary);
     line-height: var(--lh-prose);
@@ -1967,8 +2437,8 @@
   .retry {
     margin-left: 8px;
     background: none;
-    border: 1px solid var(--hairline);
-    border-radius: 6px;
+    border: 1px solid var(--border-2);
+    border-radius: var(--radius-sm);
     color: var(--text-2);
     font-family: var(--font-ui);
     font-size: var(--fs-secondary);
@@ -1980,105 +2450,400 @@
   }
   .retry:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--accent);
   }
+  /* The gutter is padding on the scroller, so the scrollbar is at the edge of the view and the
+     rows are inset from it. */
   .table {
     flex: 1;
     overflow-y: auto;
-    border-top: 1px solid var(--hairline);
+    padding: 0 24px 26px;
   }
-  /* The wide row, which is one line of seven tracks: checkbox, index, cover, song, difficulty,
-     health, action. The index folds away below 900px and the difficulty onto a line of its own
-     below 800px; see the two container queries at the end of this block.
-
-     The charter and the length used to be tracks of their own. They are badges under the
-     subtitle now, which is where the approved design puts them, and dropping the two fixed
-     tracks is most of what paid for the difficulty column going from 136px to 210px.
+  /* The row: a cover, the song, what the chart is, and the one action. One line while the view
+     can afford it and two below that; see the container query at the end of this block.
 
      `minmax(0, 1fr)` on the song rather than a bare `1fr`: a grid track's automatic minimum is
      the widest thing in it, so a chart with a long title pushes the row wider than the box
      instead of ellipsising inside it, and the whole list then scrolls sideways. This is the
-     rule that keeps Explore from doing that. */
+     rule that keeps Explore from doing that.
+
+     The facts track is `auto`, so it is as wide as what the chart has and no wider: a chart
+     with one instrument gives the rest to its title. The action track is fixed at the width of
+     the widest state it can hold, so the three states line up down the list and the title does
+     not move when one row is owned and the next is not. */
   .row {
-    display: grid;
-    grid-template-columns: 22px 26px 52px minmax(0, 1fr) 210px 10px 92px;
-    gap: 10px;
-    align-items: center;
-    width: 100%;
-    padding: 7px 16px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.035);
-    cursor: pointer;
     position: relative;
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) auto 112px;
+    column-gap: 12px;
+    align-items: center;
+    padding: 9px 10px;
+    margin-bottom: 2px;
+    border-radius: var(--radius);
+    cursor: pointer;
     /* On the row, not on `:hover`: declared only under the hover rule, the fade played on the
        way in and snapped on the way out. */
     transition: background var(--t-fast) var(--ease);
   }
-  .row:hover {
-    background: var(--surface-1);
+  .row:hover,
+  .card:hover {
+    background: var(--ground-3);
+  }
+  /* The chart the panel beside the list is showing. A raised row and a bar down its leading
+     edge, which is two signals: the bar is what a row hovered at the same moment does not have.
+     Drawn as a pseudo-element and clipped by the row's own radius. */
+  .row.current,
+  .card.current {
+    background: var(--ground-4);
+    overflow: hidden;
+  }
+  .row.current::before,
+  .card.current::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 3px;
+    background: var(--accent);
+  }
+  /* An alternate version, under the row it is a version of. Indented by its cover rather than
+     tinted: the rows have no rule between them any more, and a tint on a rounded row reads as a
+     hover that got stuck. */
+  .sub-row {
+    padding-left: 34px;
+  }
+  .sub-row .name {
+    font-weight: 500;
+    color: var(--text-2);
+  }
+  /* What the tick box is positioned against, in both layouts. */
+  .cover-cell,
+  .art-cell {
+    position: relative;
+    display: block;
   }
   /* Fixed rather than aspect-ratio: a square that takes its height from its width is a square
      that changes the row's height when the column does, and rows of two heights are the thing
-     the eye trips over when scanning a list. 52px, which is the size in the approved design and
-     about what three lines of text beside it come to, so the cover no longer sets the height. */
+     the eye trips over when scanning a list. 44px, which is the size in the approved design. */
   .cover {
-    width: 52px;
-    height: 52px;
-    /* --radius-sm rather than the 5px this was: 5px is not a step in the scale, and the row
-       cover is drawn in three files that have to agree about it. */
+    width: 44px;
+    height: 44px;
     border-radius: var(--radius-sm);
     object-fit: cover;
     display: block;
-    background: var(--surface-2);
+    background: var(--ground-4);
   }
-  .sub-row {
-    background: rgba(255, 255, 255, 0.015);
-  }
-  /* auto-fill rather than a declared track count: the window is resizable, so a
-     fixed number of columns would either strand a gutter or overflow. None of
-     this has been seen: jsdom computes no layout, so the tests say nothing
-     about how it lands. */
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
-    gap: 12px;
-    padding: 14px 16px;
-  }
-  .card {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-    padding: 6px;
-    border-radius: var(--radius);
-    cursor: pointer;
-    transition: background var(--t-fast) var(--ease);
-    /* Anchors the checkbox, which is taken out of flow below. */
-    position: relative;
-  }
-  /* Always visible rather than revealed on hover: a card is 148px of album art
-     and there is nowhere in its flow to put a checkbox without pushing the
-     title down, so it sits over the art's corner. Revealing it on hover would
-     hide it from the keyboard and from anyone who does not think to hover, and
-     none of this layout has been seen; see the note on .grid. */
-  .card .pick {
-    position: absolute;
-    top: 12px;
-    left: 12px;
-    z-index: var(--z-raised);
-  }
-  /* 16px, not the UA's 13: the tick has to be readable over album art, and 13px was the
-     smallest target in the app. The row's track is 22px, which is the design's, so the box is
-     centred in it rather than left against the edge of the list. */
+  /* The tick box, over the corner of the cover and drawn only when it is wanted: under the
+     pointer, on keyboard focus, or once it is ticked. Hidden by opacity so it stays in the tab
+     order and focus is what brings it back; `display: none` would take it away from the
+     keyboard altogether.
+
+     16px, not the UA's 13: the tick has to be readable over album art. */
   .pick {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    z-index: var(--z-raised);
     margin: 0;
     width: 16px;
     height: 16px;
     cursor: pointer;
     accent-color: var(--accent);
+    opacity: 0;
+    transition: opacity var(--t-fast) var(--ease);
+  }
+  .card .pick {
+    top: 8px;
+    left: 8px;
+  }
+  .row:hover .pick,
+  .card:hover .pick,
+  .pick:focus-visible,
+  .pick:checked {
+    opacity: 1;
+  }
+  .song {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+  /* `overflow: hidden` so the chips on this line clip against the cell rather than painting
+     over the column beside it and dragging the whole list sideways, and a floor under the
+     title below so the thing that gives way is a badge and not the chart's name. */
+  .title,
+  .c-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+    font-size: var(--fs-body);
+    font-weight: 600;
+    line-height: var(--lh-tight);
+    color: var(--text-1);
+  }
+  /* The title is the row's own button, and the row around it is a plain container,
+     because a button cannot hold the version toggle beside it. Pressing it puts the
+     chart in the chart panel, which is what the row's own click does; the name is
+     what it is called because the name is what it says. Reset to look like the text
+     it replaced, and keep the ellipsis rules that were on that text: they are what
+     makes a long title truncate instead of pushing the version chip out of the flex
+     row. */
+  .name {
+    background: none;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+  /* The marks after the title: what Chorus found wrong, and the rare flags. They keep their
+     width while there is room and the title is what shortens, and they may never take more than
+     the line less 100px, which is the room a title of about eight characters and a version chip
+     need. Past that it is the marks that are cut, so a row always shows some of its title: a
+     row carrying a version chip and two badges once measured a 0px one.
+
+     A cap on this group rather than a floor under the name. The floor was `min-width: 64px`,
+     and a title shorter than that was padded out to it, which left a gap between a short name
+     and the marks that belong beside it. */
+  .marks {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    max-width: calc(100% - 100px);
+    overflow: hidden;
+  }
+  /* On a card the title shares its line with at most a version chip and the label of an
+     alternate, and the label is the one that gives way. */
+  .alt-badge {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .artist,
+  .c-artist {
+    font-size: var(--fs-secondary);
+    line-height: var(--lh-tight);
+    color: var(--text-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* What the chart is: who charted it, the instruments it has, how long it is. 14px between the
+     three and 5px between the instrument chips, so the chips read as one group. */
+  .facts {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-width: 0;
+  }
+  .mono {
+    font-family: var(--font-mono);
+    font-size: var(--fs-caption);
+  }
+  /* The one fact with no bound on its length, so the one that gives way: capped, and able to
+     shrink below the cap when the line is short. */
+  .charter {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 150px;
+    padding: 4px 7px;
+    border: 1px solid var(--border-1);
+    border-radius: 5px;
+    background: var(--ground-4);
+    color: var(--text-2);
+    line-height: var(--lh-flat);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .parts,
+  .c-parts {
+    display: flex;
+    flex: none;
+    gap: 5px;
+  }
+  /* Wide enough for a time under an hour and right-aligned, so the lengths line up down the
+     list. A minimum rather than a width: a chart over an hour long takes what it needs. */
+  .length {
+    flex: none;
+    min-width: 38px;
+    text-align: right;
+    line-height: var(--lh-flat);
+    color: var(--text-3);
+  }
+  .act,
+  .c-foot {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    min-width: 0;
+  }
+  /* One of these on every row that is not owned, so not the accent: ninety accent buttons down
+     a list is a list with no primary action at all. Raised one step off the row instead. */
+  .get {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--border-2);
+    border-radius: 8px;
+    background: var(--ground-4);
+    color: var(--text-1);
+    font-family: var(--font-ui);
+    font-size: var(--fs-secondary);
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background var(--t-fast) var(--ease),
+      border-color var(--t-fast) var(--ease);
+  }
+  .get:hover,
+  .get:focus-visible {
+    background: var(--ground-5);
+    border-color: var(--accent);
+  }
+  /* A statement where the button would be, because "you have this" is the answer to the
+     question that button asks. Text and a tick, with no box around it: nothing here is to be
+     pressed, and a box is what says press. */
+  .owned {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    font-size: var(--fs-secondary);
+    font-weight: 500;
+    color: var(--text-3);
+    white-space: nowrap;
+  }
+  /* Version chip: mono and quiet. A real <button> since the row stopped being one;
+     appearance:none so the platform does not draw its own control underneath, and
+     font-weight:inherit because the UA's `font: 400 …` shorthand would otherwise
+     lighten it off the weight it inherits from the title line. */
+  .ver-chip {
+    appearance: none;
+    display: inline-flex;
+    font-weight: inherit;
+    align-items: center;
+    background: none;
+    border: 1px solid var(--border-2);
+    border-radius: 4px;
+    padding: 0 4px;
+    font-family: var(--font-mono);
+    font-size: var(--fs-caption);
+    color: var(--text-3);
+    cursor: pointer;
+    line-height: var(--lh-tight);
     flex-shrink: 0;
   }
-  .row .pick {
-    justify-self: center;
+  .ver-chip:hover {
+    border-color: var(--accent);
+    color: var(--text-1);
+  }
+  /* The flags that survived the cut, drawn like the version chip beside them: they label the
+     chart, they are not something to press. `--lh-tight` and no vertical padding, so a chip on
+     the title line is no taller than the title and the line does not grow around it: rows with
+     a badge once measured 4px taller than rows without, which is a list that steps as you scan
+     it. */
+  .badge,
+  .alt-badge {
+    border: 1px solid var(--border-1);
+    border-radius: 4px;
+    padding: 0 4px;
+    color: var(--text-3);
+    font-weight: 400;
+    line-height: var(--lh-tight);
+    letter-spacing: var(--ls-caps);
+    white-space: nowrap;
+  }
+  .badge {
+    flex-shrink: 0;
+    cursor: help;
+  }
+  .alt-badge {
+    font-family: var(--font-mono);
+    font-size: var(--fs-caption);
+  }
+  /* What Chorus found broken, as a glyph and a count. */
+  .health {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    font-weight: 400;
+    line-height: var(--lh-tight);
+    white-space: nowrap;
+    color: var(--danger);
+    cursor: help;
+  }
+  /* auto-fill rather than a declared track count: the window is resizable, so a
+     fixed number of columns would either strand a gutter or overflow. */
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    gap: 10px 8px;
+  }
+  .card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    padding: 8px;
+    border-radius: var(--radius);
+    cursor: pointer;
+    transition: background var(--t-fast) var(--ease);
+  }
+  /* The background fills the box both for `.placeholder` (no art, or art that
+     failed) and for a lazy image that has not decoded yet, so a card never
+     flashes a transparent square as the grid scrolls. */
+  .art {
+    width: 100%;
+    aspect-ratio: 1;
+    border-radius: var(--radius-sm);
+    object-fit: cover;
+    display: block;
+    margin-bottom: 5px;
+    background: var(--ground-4);
+  }
+  .c-by {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+  }
+  .c-charter {
+    min-width: 0;
+    font-size: var(--fs-caption);
+    color: var(--text-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* The chips wrap on a card, which is narrower than five of them. Cards on one line of the
+     grid are stretched to one height, and `margin-top: auto` on the foot pins the action to
+     the bottom of each, so a line of cards has its buttons on one line whatever each one
+     carries above it. */
+  .c-parts {
+    flex-wrap: wrap;
+    margin-top: 4px;
+  }
+  .c-foot {
+    justify-content: flex-start;
+    margin-top: auto;
+    padding-top: 6px;
   }
   /* The bar over the list. One line of the things that are about the answer rather than about
      the question: the count, what is being hidden, and what to do with what is ticked. It wraps
@@ -2087,10 +2852,10 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px 13px;
-    padding: 8px 16px;
+    gap: 6px 14px;
+    min-height: 28px;
+    padding: 0 24px 8px;
     flex: none;
-    border-top: 1px solid var(--hairline);
   }
   .found {
     font-size: var(--fs-secondary);
@@ -2098,12 +2863,20 @@
   }
   .found b {
     font-family: var(--font-mono);
-    font-weight: 700;
+    font-weight: 500;
     color: var(--text-1);
   }
   .hidden-note {
     font-size: var(--fs-caption);
     color: var(--text-3);
+  }
+  /* What the far end of the bar says while nothing is ticked. It gives its place to the
+     selection bar the moment something is. */
+  .sel-hint {
+    margin-left: auto;
+    font-size: var(--fs-secondary);
+    color: var(--text-3);
+    white-space: nowrap;
   }
   /* A tick box drawn rather than an <input>, because this is a button: the control is 14px of
      mark with its word beside it, and the whole thing is the target. */
@@ -2149,8 +2922,8 @@
     content: '';
     width: 6px;
     height: 3px;
-    border-left: 1.8px solid #fff;
-    border-bottom: 1.8px solid #fff;
+    border-left: 1.8px solid var(--text-1);
+    border-bottom: 1.8px solid var(--text-1);
     transform: rotate(-45deg) translate(1px, -1px);
   }
   /* Pushed to the far end of the bar, and lit, because it is the one thing in the row that is
@@ -2160,15 +2933,14 @@
     align-items: center;
     gap: 8px;
     margin-left: auto;
-    padding: 3px 4px 3px 11px;
+    padding: 2px 3px 2px 11px;
     background: var(--accent-dim);
     border: 1px solid var(--accent);
-    border-radius: 9px;
+    border-radius: 8px;
   }
   .sel-count {
     font-family: var(--font-mono);
     font-size: var(--fs-caption);
-    letter-spacing: var(--ls-caps);
     color: var(--text-1);
   }
   /* Both of these are sentences rather than chips, so they take the whole line under the bar
@@ -2187,12 +2959,12 @@
   }
   .sel-btn {
     background: none;
-    border: 1px solid var(--hairline);
-    border-radius: 6px;
+    border: 1px solid var(--border-2);
+    border-radius: var(--radius-sm);
     color: var(--text-2);
     font-family: var(--font-ui);
     font-size: var(--fs-secondary);
-    padding: 4px 11px;
+    padding: 3px 11px;
     cursor: pointer;
     transition:
       color var(--t-fast) var(--ease),
@@ -2200,7 +2972,7 @@
   }
   .sel-btn:hover:not(:disabled) {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--accent);
   }
   .sel-btn:disabled {
     opacity: 0.5;
@@ -2211,403 +2983,12 @@
   .sel-btn.primary {
     border: 0;
     background: var(--accent-grad);
-    color: #fff;
+    color: var(--text-1);
     font-weight: 600;
   }
   .sel-btn.primary:hover:not(:disabled) {
-    color: #fff;
+    color: var(--text-1);
     filter: brightness(1.12);
-  }
-  .card:hover {
-    background: var(--surface-1);
-  }
-  /* The tint .sub-row gives an alternate row, so both layouts mark the same
-     thing the same way. */
-  .card.alt {
-    background: rgba(255, 255, 255, 0.015);
-  }
-  /* The background fills the box both for `.placeholder` (no art, or art that
-     failed) and for a lazy image that has not decoded yet, so a card never
-     flashes a transparent square as the grid scrolls. */
-  .art {
-    width: 100%;
-    aspect-ratio: 1;
-    border-radius: 7px;
-    object-fit: cover;
-    display: block;
-    margin-bottom: 6px;
-    background: var(--surface-2);
-  }
-  .c-title {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    min-width: 0;
-    font-size: var(--fs-body);
-    font-weight: 600;
-    line-height: var(--lh-tight);
-    color: var(--text-1);
-  }
-  .c-artist {
-    font-size: var(--fs-secondary);
-    color: var(--text-2);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .c-charter {
-    font-size: var(--fs-caption);
-    color: var(--text-3);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  /* Wraps, now that there are five groups and not three. The old rule was `nowrap`, to stop one
-     card standing taller than the ones beside it; what made that a risk was a badge that only
-     some charts carry. The difficulty groups are not that: every card draws five of them, so
-     every card wraps at the same point and the gallery still lines up.
-
-     `margin-top: auto` on the foot pins the action to the bottom of every card, so a column of
-     cards has its buttons on one line whatever length of title each one carries. */
-  .c-diffs {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 5px 6px;
-    overflow: hidden;
-    margin-top: 4px;
-  }
-  .c-foot {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    margin-top: auto;
-    padding-top: 6px;
-  }
-  /* Same quiet mono family as .lib-badge and .ver-chip: it labels the card, it
-     is not something to click. */
-  .alt-badge {
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    letter-spacing: var(--ls-caps);
-    color: var(--text-3);
-    border: 1px solid var(--hairline);
-    border-radius: 3px;
-    padding: 0 4px;
-    line-height: var(--lh-tight);
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-  .num {
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    color: var(--text-3);
-  }
-  .song {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
-  .song-indented {
-    padding-left: 14px;
-  }
-  /* `overflow: hidden` so the chips on this line clip against the cell rather than painting
-     over the column beside it and dragging the whole list sideways, and a floor under the
-     title below so the thing that gives way is a badge and not the chart's name. */
-  .title {
-    font-size: var(--fs-body);
-    font-weight: 600;
-    line-height: var(--lh-tight);
-    color: var(--text-1);
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    min-width: 0;
-    overflow: hidden;
-  }
-  /* The title is the row's own button, and the row around it is a plain container,
-     because a button cannot hold the version toggle beside it. Pressing it puts the
-     chart in the preview rail, which is what the row's own click does; the name is
-     what it is called because the name is what it says. Reset to look like the text
-     it replaced, and keep the ellipsis rules that were on that text: they are what
-     makes a long title truncate instead of pushing the version chip out of the flex
-     row. */
-  .name {
-    background: none;
-    border: 0;
-    padding: 0;
-    font: inherit;
-    color: inherit;
-    text-align: left;
-    cursor: pointer;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    /* Roughly eight characters, and the point at which the chips beside it start losing
-       instead. Everything else on this line is `flex-shrink: 0`, so without a floor the title
-       is the only thing that can give: measured at a 509px view before the layout below
-       existed, a row carrying a version chip and two badges gave its title a 0px box. A row
-       that shows no title at all has stopped being a result. */
-    min-width: 64px;
-    flex: 0 1 auto;
-  }
-  /* Sub-row title is slightly quieter */
-  .title.text-2 {
-    font-size: var(--fs-secondary);
-    font-weight: 400;
-    color: var(--text-2);
-  }
-  .artist {
-    font-size: var(--fs-secondary);
-    line-height: var(--lh-tight);
-    color: var(--text-2);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  /* The band under the subtitle. One line, and the charter is what gives.
-
-     It wrapped first, which is what the design does, and that was measured at the narrowest
-     column the shell has: at a 1121px window the band is 266px and fourteen rows of twenty-five
-     took two lines, so the list ran 102px, 123px, 102px, 123px down the screen. Rows of two
-     heights are the thing the eye trips over, and here the cause is a charter's name, which is
-     not a reason for a row to be taller than the one above it.
-
-     So the band does not wrap and the charter shrinks into whatever the fixed badges leave it,
-     which is 369px at a 960px window and 156px at a 1121px one. An ellipsis on a name is what
-     an ellipsis is for. `overflow: hidden` is the belt: a row carrying all three of the rare
-     flags at the narrowest width has more badges than 266px holds even with the charter at
-     nothing, and clipping that against the cell is better than painting it over the column
-     beside it. */
-  .badges {
-    display: flex;
-    flex-wrap: nowrap;
-    align-items: center;
-    gap: 6px;
-    margin-top: 5px;
-    min-width: 0;
-    overflow: hidden;
-  }
-  /* A badge like the others now, rather than a column of its own, and the only one in the band
-     that gives way. `.badge` holds every other badge at its natural width, so this override is
-     what decides which of them ellipsises when the column is narrow: a charter's name, rather
-     than the length or the difficulties, because those two are the same four characters on
-     every row and a name is the one field here with no bound on it.
-
-     Specificity on purpose: `.badge` is declared after this and sets `flex-shrink: 0`, so the
-     two-class selector is what lets this one shrink. */
-  .badges .charter {
-    flex: 0 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  /* Version chip: mono, quiet (text-3 + hairline), same family as lib-badge.
-     A real <button> since the row stopped being one; appearance:none so the
-     platform does not draw its own control underneath, as on .chip above, and
-     font-weight:inherit because the UA's `font: 400 …` shorthand would otherwise
-     lighten it off the 500 it inherited from .title as a <span>. */
-  .ver-chip {
-    appearance: none;
-    display: inline-flex;
-    font-weight: inherit;
-    align-items: center;
-    background: none;
-    border: 1px solid var(--hairline);
-    border-radius: 3px;
-    padding: 0 4px;
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    letter-spacing: var(--ls-caps);
-    color: var(--text-3);
-    cursor: pointer;
-    line-height: var(--lh-tight);
-    vertical-align: middle;
-    flex-shrink: 0;
-  }
-  .ver-chip:hover {
-    border-color: rgba(255, 255, 255, 0.2);
-    color: var(--text-2);
-  }
-  /* Deliberately quiet (text-3 + hairline, no accent): informational, not a call to action.
-     It sits where the Download button would be, because "you have this" is the answer to the
-     question that button asks and the two belong in the same place. */
-  .lib-badge {
-    display: inline-block;
-    white-space: nowrap;
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    letter-spacing: var(--ls-caps);
-    color: var(--text-3);
-    border: 1px solid var(--hairline);
-    border-radius: 3px;
-    padding: 0 4px;
-    vertical-align: middle;
-    line-height: var(--lh-tight);
-  }
-  /* 9px between the five groups, against the 2px between the pips inside one and the 4px that
-     separates a group's ring from its own pips. The gap inside a group has to read as smaller
-     than the gap between groups or the thirty pips read as one run.
-
-     5 groups of 34px plus 4 gaps of 9px is 206px drawn in a 210px track. The four spare pixels
-     are the margin for the subpixel width of a border-boxed circle: `DiffPips` does not shrink,
-     by design, so a track one pixel short would paint the fifth guitar over the health mark
-     rather than squeezing it. */
-  .diffs {
-    display: flex;
-    gap: 9px;
-    min-width: 0;
-  }
-  .health {
-    display: flex;
-    justify-content: center;
-  }
-  /* Hollow for a charting note, filled for breakage. A ring and a disc differ in shape and not
-     only in colour, which is what keeps the two apart for a red-green colour blind reader; the
-     colours are the second signal, not the only one. */
-  .dot {
-    display: block;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    border: 1.5px solid var(--text-3);
-    cursor: help;
-  }
-  .dot.broken {
-    border-color: var(--danger);
-    background: var(--danger);
-  }
-  .act {
-    display: flex;
-    justify-content: flex-end;
-    min-width: 0;
-  }
-  /* A ghost button, not the accent one the selection bar uses. There is one of these on every
-     row that is not owned, and ninety accent buttons down a list is a list with no primary
-     action at all. */
-  .get {
-    appearance: none;
-    background: none;
-    border: 1px solid var(--hairline);
-    border-radius: 6px;
-    color: var(--text-2);
-    font-family: var(--font-ui);
-    font-size: var(--fs-secondary);
-    padding: 3px 10px;
-    cursor: pointer;
-    white-space: nowrap;
-    transition:
-      color var(--t-fast) var(--ease),
-      border-color var(--t-fast) var(--ease);
-  }
-  .get:hover,
-  .get:focus {
-    color: var(--text-1);
-    border-color: var(--accent);
-  }
-  .queued {
-    color: var(--text-3);
-    white-space: nowrap;
-  }
-  /* The flags that survived the cut, drawn like the version chip beside them: they label the
-     chart, they are not something to press. */
-  /* `--lh-tight` and no vertical padding, so a chip on the title line is 17px against the
-     title's own 17.5px and the line does not grow around it. Measured at a 668px view with the
-     snug leading these had first: rows with a badge were 70px and rows without were 66px, which
-     is a list that steps as you scan it. `.ver-chip` below carries the same two values for the
-     same reason, and it is the one that has been making rows tall since 0.1.0. */
-  .badge {
-    border: 1px solid var(--hairline);
-    border-radius: 3px;
-    padding: 0 4px;
-    color: var(--text-3);
-    line-height: var(--lh-tight);
-    white-space: nowrap;
-    flex-shrink: 0;
-    cursor: help;
-  }
-  .mono {
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    letter-spacing: var(--ls-caps);
-  }
-  /* The first thing the row gives up when its column is narrow, and why it is this one: the
-     index is a position in a list the user is already looking at, and every other track is
-     either the chart's identity or a reason to download it. 900px is where the seven tracks
-     stop leaving the title a readable share.
-
-     `scripts/measure-explore-row.mjs` reports all of this at every width the shell supports. */
-  @container results (max-width: 899px) {
-    .row {
-      grid-template-columns: 22px 52px minmax(0, 1fr) 210px 10px 92px;
-    }
-    .row .num {
-      display: none;
-    }
-  }
-  /* Where the difficulty stops fitting beside the song and takes a line of its own.
-
-     800px is the measured crossing, not a guessed one: with the six-track layout the song track
-     is the column width less 468px, so at 800 the song is 332px against a difficulty column of
-     210, and below that the thing the row is a list OF is narrower than the decoration beside
-     it. The two widths this actually catches are 722px, which is this column at the 960px window
-     minimum, and 668px at 1280px.
-
-     The narrowest it ever gets is 509px: a 1121px window, the first width at which the 374px
-     rail appears and takes its share back from a column that had 882px at 1120px. Four tracks
-     and two lines hold there with 281px of song, where six tracks on one line would have left
-     it 41px. The health mark goes under the button and the difficulty under the song, so the
-     row keeps saying all of it and says it down instead of across. */
-  @container results (max-width: 799px) {
-    .row {
-      grid-template-columns: 22px 52px minmax(0, 1fr) 92px;
-      grid-template-rows: auto auto;
-      row-gap: 4px;
-    }
-    /* Every child placed by hand rather than two of them placed and the rest left to fall
-       where they may. Auto-placement runs in passes, and an item with a definite row and an
-       automatic column is resolved in a different pass from one with neither, so the first
-       version of this block put the song in a 92px track and the difficulty in a 40px one.
-       Seven children into four tracks has no reading that can be left to inference. */
-    .row .pick {
-      grid-area: 1 / 1 / 3 / 2;
-    }
-    .row .cover {
-      grid-area: 1 / 2 / 3 / 3;
-    }
-    .row .song {
-      grid-area: 1 / 3 / 2 / 4;
-    }
-    .row .diffs {
-      grid-area: 2 / 3 / 3 / 4;
-    }
-    .row .act {
-      grid-area: 1 / 4 / 2 / 5;
-    }
-    /* On the difficulty's line rather than the button's: the two are what the row says about
-       the chart itself, and the button is what the user does about it. */
-    .row .health {
-      grid-area: 2 / 4 / 3 / 5;
-    }
-    /* The cover no longer spans the whole row's height once the row is two lines tall, so it is
-       pinned to the top of its cell instead of floating in the middle of one. */
-    .row .cover,
-    .row .pick {
-      align-self: start;
-    }
-  }
-  /* The narrowest the column ever gets, 509px at a 1121px window, where the band has 266px and
-     the charter is what runs out of room. The length goes, and the 42px it was taking goes to
-     the name: measured at this width, keeping it left fourteen charters of twenty-five
-     ellipsised and the tightest at 36px.
-
-     The length rather than anything else in the band, and not grudgingly: it is the one field
-     here that is also in the rail this width exists to make room for, one click away and in
-     full. The row before this one hid it below 900px of column, so it is drawn over a wider
-     range now than it used to be, not a narrower one. */
-  @container results (max-width: 559px) {
-    .row .badges .length {
-      display: none;
-    }
   }
   .more-row {
     display: flex;
@@ -2617,13 +2998,14 @@
     padding: 12px 16px 20px;
   }
   .more {
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
-    border-radius: 7px;
+    background: var(--ground-4);
+    border: 1px solid var(--border-2);
+    border-radius: 8px;
     color: var(--text-2);
     padding: 7px 18px;
     font-size: var(--fs-secondary);
     font-family: var(--font-ui);
+    font-weight: 600;
     cursor: pointer;
     transition:
       color var(--t-fast) var(--ease),
@@ -2631,7 +3013,7 @@
   }
   .more:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--accent);
   }
   .more-note {
     margin: 0;
@@ -2641,76 +3023,17 @@
     line-height: var(--lh-prose);
     color: var(--text-3);
   }
-  /* Advanced sits with the filter chips because it is one, and lights the same way the mode
-     buttons and Installed's toggles do when it is on. */
-  .adv,
-  .adv-clear {
-    appearance: none;
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
-    border-radius: 999px;
-    font-size: var(--fs-secondary);
-    font-family: var(--font-ui);
-    color: var(--text-2);
-    padding: 4px 12px;
-    cursor: pointer;
-    white-space: nowrap;
-    transition:
-      border-color var(--t-fast) var(--ease),
-      color var(--t-fast) var(--ease),
-      background var(--t-fast) var(--ease);
-  }
-  .adv:hover,
-  .adv:focus,
-  .adv-clear:hover,
-  .adv-clear:focus {
-    color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
-  }
-  .adv.on {
-    background: var(--accent-dim);
-    border-color: var(--accent);
-    color: var(--text-1);
-  }
-  /* A number, not a dot: "filters are on" is useful, "three filters are on" is what tells someone
-     whether they have found all of them again. */
-  .adv-count {
-    display: inline-block;
-    margin-left: 6px;
-    min-width: 16px;
-    padding: 0 4px;
-    border-radius: 999px;
-    background: var(--accent);
-    color: #fff;
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    line-height: 16px;
-    text-align: center;
-  }
-  /* Under the search box, so it lands against the control it is about. A wrapping flex row rather
-     than a paragraph with buttons after it: measured offscreen at 1280x800, the sentence fills the
-     68ch cap over two lines and the two actions wrap onto a third, 20px tall and both on screen.
-     The row is what keeps them attached to the note at any width, since this note is the only
-     account the user gets of why the results changed. */
-  .dropped {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    margin: 0 16px 8px;
-    max-width: 68ch;
-    font-size: var(--fs-caption);
-    line-height: var(--lh-prose);
-    color: var(--text-3);
-  }
-  /* Same shape as `.dropped` above, which is the other line in this view that reports
-     something the user's last action caused. */
+  /* The two lines that report something the user's last action caused: filters dropped by a
+     search, and a row that could not be queued. A wrapping flex row rather than a paragraph with
+     buttons after it, so the actions stay attached to the sentence at any width: each is the
+     only account the user gets of why the list changed. */
+  .dropped,
   .row-error {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
-    margin: 0 16px 8px;
+    margin: 0 24px 10px;
     max-width: 68ch;
     font-size: var(--fs-caption);
     line-height: var(--lh-prose);
@@ -2718,9 +3041,9 @@
   }
   .dropped-action {
     appearance: none;
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
-    border-radius: 999px;
+    background: var(--ground-4);
+    border: 1px solid var(--border-2);
+    border-radius: var(--radius-sm);
     font-size: var(--fs-caption);
     font-family: var(--font-ui);
     color: var(--text-2);
@@ -2734,7 +3057,7 @@
   .dropped-action:hover,
   .dropped-action:focus {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--accent);
   }
   /* Off screen rather than `display: none`, which takes an element out of the accessibility tree
      along with the layout and would silence the live region entirely. */
@@ -2748,5 +3071,79 @@
     clip-path: inset(50%);
     white-space: nowrap;
     border: 0;
+  }
+  /* Room for the word beside Surprise me's glyph, from the width at which it no longer costs
+     the row its one line. */
+  @container results (min-width: 1100px) {
+    .surprise {
+      padding: 0 10px;
+    }
+    .surprise .long {
+      display: inline;
+    }
+  }
+  /* Where what the chart is stops fitting beside the song and takes a line of its own under
+     it. With five instruments and a long charter the facts and the action come to about 500px,
+     so below 840px of view the song would be left under 250px on the rows that carry the most.
+     Two lines hold from there down to the narrowest view the shell has.
+
+     Every child is placed by hand rather than left to fall where it may: auto-placement runs in
+     passes, and an item with a definite row and an automatic column is resolved in a different
+     pass from one with neither. */
+  @container results (max-width: 839px) {
+    .row {
+      grid-template-columns: 44px minmax(0, 1fr) 112px;
+      row-gap: 7px;
+    }
+    .row .cover-cell {
+      grid-area: 1 / 1 / 3 / 2;
+      align-self: start;
+    }
+    .row .song {
+      grid-area: 1 / 2 / 2 / 3;
+    }
+    .row .act {
+      grid-area: 1 / 3 / 2 / 4;
+    }
+    .row .facts {
+      grid-area: 2 / 2 / 3 / 4;
+    }
+  }
+  /* The narrowest the view gets: 535px, at a 1121px window with the chart panel open. The two
+     segmented controls alone are 606px at full size, so here the segments are tightened, the
+     difficulties are drawn as the four letters the panel beside them uses, and the gutter is
+     the 16px the rest of the app has. That is what keeps the header to two lines. The hint in
+     the results bar goes too: it is a sentence, and the bar is one line. */
+  @container results (max-width: 639px) {
+    .filters {
+      padding: 16px 16px 10px;
+    }
+    .rbar {
+      padding: 0 16px 8px;
+    }
+    .table {
+      padding: 0 16px 20px;
+    }
+    .dropped,
+    .row-error,
+    .error {
+      margin-left: 16px;
+      margin-right: 16px;
+    }
+    .seg-btn {
+      padding: 0 7px;
+    }
+    .seg-btn.others {
+      padding-right: 20px;
+    }
+    .seg-btn .long {
+      display: none;
+    }
+    .seg-btn .short {
+      display: inline;
+    }
+    .sel-hint {
+      display: none;
+    }
   }
 </style>

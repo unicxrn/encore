@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { yargSongFolders } from '../game/yarg-folders'
 import { findChartPaths } from './scanner'
 
 /**
@@ -13,9 +14,29 @@ import { findChartPaths } from './scanner'
  */
 export const CHART_COUNT_CAP = 1000
 
+/**
+ * The most folders from YARG's settings that are counted and offered.
+ *
+ * Each one is a bounded walk of its own, on the same first-run screen CHART_COUNT_CAP protects,
+ * and a list of song folders has no natural limit: somebody with a folder per pack has dozens.
+ * Three is what the welcome card has room to list beside Clone Hero's own, and anything past it
+ * is added from Settings the way every folder was before this existed.
+ */
+export const YARG_CANDIDATE_CAP = 3
+
 export interface LibraryCandidate {
   /** The songs folder itself: the path that would be added to `libraryFolders`. */
   path: string
+  /**
+   * How Encore knows about the folder, so the offer can say so.
+   *
+   * `cloneHero` is the game's default songs folder for this platform, found by looking where
+   * the game puts it. `yarg` is a folder YARG's own settings file lists, found by reading that
+   * file (game/yarg-folders.ts). The two are different kinds of evidence and the user is told
+   * which: a folder nobody recognises, offered with no word about where it came from, reads as
+   * Encore having gone looking through the disk.
+   */
+  source: 'cloneHero' | 'yarg'
   /** Charts found, counted no further than CHART_COUNT_CAP. */
   chartCount: number
   /**
@@ -60,10 +81,15 @@ function songsDir(home: string, platform: NodeJS.Platform, documents: string): s
 }
 
 /**
- * Candidate chart libraries for a first run. Today that is at most one, since only the
- * platform's default location is probed. An array rather than a single value because the obvious
- * next source is the `[directories]` list in Clone Hero's settings.ini, which holds the extra
- * song folders a user with a split library added in-game.
+ * Candidate chart libraries for a first run: Clone Hero's default songs folder when it exists,
+ * then the folders YARG's settings list, up to YARG_CANDIDATE_CAP of them. Clone Hero's leads
+ * because it is the one a first run has always offered. The `[directories]` list in Clone
+ * Hero's settings.ini, which holds the extra song folders a user with a split library added
+ * in-game, is still not read.
+ *
+ * A YARG folder is offered only if it exists now, and only once: a YARG pointed at Clone Hero's
+ * own songs folder, which is the ordinary way to share one library between the two, is that
+ * folder and not a second offer of it.
  *
  * `home`, `platform` and `exists` are parameters rather than reads of `os.homedir()` and
  * `process.platform` so tests can drive every platform's path without a real install of it.
@@ -79,16 +105,39 @@ function songsDir(home: string, platform: NodeJS.Platform, documents: string): s
  * Note `join` uses the separator of the platform the process is running on, not of `platform`.
  * That is correct in production, where the two are always the same, and it is why the tests
  * build their expected Windows paths with `join` too rather than with literal backslashes.
+ *
+ * `yargFolders` is what YARG's settings list, already read. It defaults to reading them for the
+ * same `home` and `platform`, so main passes nothing, and a test either names a home that is not
+ * the machine's or passes the list it means. Either way no test here depends on whatever YARG
+ * the machine running it has.
  */
 export function detectChartLibraries(
   home: string,
   platform: NodeJS.Platform,
   exists: (path: string) => boolean = existsSync,
-  documents: string = join(home, 'Documents')
+  documents: string = join(home, 'Documents'),
+  yargFolders: readonly string[] = yargSongFolders(home, platform)
 ): LibraryCandidate[] {
-  const path = songsDir(home, platform, documents)
-  if (!path) return []
-  if (!exists(path)) return []
-  const found = findChartPaths(path, CHART_COUNT_CAP)
-  return [{ path, chartCount: found.length, countCapped: found.length === CHART_COUNT_CAP }]
+  const candidates: LibraryCandidate[] = []
+  const counted = (path: string, source: LibraryCandidate['source']): LibraryCandidate => {
+    const found = findChartPaths(path, CHART_COUNT_CAP)
+    return { path, source, chartCount: found.length, countCapped: found.length === CHART_COUNT_CAP }
+  }
+
+  const cloneHero = songsDir(home, platform, documents)
+  if (cloneHero && exists(cloneHero)) candidates.push(counted(cloneHero, 'cloneHero'))
+
+  // Compared resolved, so a trailing separator in YARG's file does not make Clone Hero's folder
+  // look like a different one.
+  const offered = new Set(candidates.map((c) => resolve(c.path)))
+  let fromYarg = 0
+  for (const folder of yargFolders) {
+    if (fromYarg === YARG_CANDIDATE_CAP) break
+    const key = resolve(folder)
+    if (offered.has(key) || !exists(folder)) continue
+    offered.add(key)
+    candidates.push(counted(folder, 'yarg'))
+    fromYarg++
+  }
+  return candidates
 }

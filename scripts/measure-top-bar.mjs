@@ -10,14 +10,15 @@
  * nothing can overlap anything. This runs the built renderer in an offscreen window, which is
  * never shown on any desktop, and reads the geometry back out.
  *
- * The title bar is 50px tall and shares its row with the search field and the three window
- * controls. Adding two buttons to it is exactly the change that pushes something off the end, so
- * the five questions are:
+ * The title bar is 50px tall and shares its row with the search field, two labelled buttons and
+ * the three window controls. Surprise me was a fourth thing in it and is in Explore's filter row
+ * now. Adding a control to it is exactly the change that pushes something off the end, so the
+ * five questions are:
  *
  *   height     The row is 50px and must stay 50px. Anything in it that grows the row instead of
  *              fitting inside it takes the height from the view underneath.
- *   overlap    The search field's right edge against the buttons' left edge. This is the number
- *              the script was written for. The field used to be absolutely centred, which placed
+ *   overlap    The search field's right edge against the labelled buttons' left. This is the
+ *              number the script was written for. The field used to be absolutely centred, which placed
  *              it from the row's midpoint with no knowledge of what was to its right; measured
  *              with that rule and the buttons both in place, the two overlapped by 237px at a
  *              960px window, 175px at 1120 and at 1121, and 95px at 1280, clearing only at 1920.
@@ -34,10 +35,11 @@
  * the claim is that a message of any length costs the row nothing, and this is what checks it
  * rather than assuming it.
  *
- * The widths worth passing are the ones the shell supports: the window minimum is 960, the rail
- * is 374px wide and appears above 1120, so the bar is 722px at 960, 882px at 1120, and then
- * 883px at 1121 when it spans the view and the rail together. 1121 is where the layout changes
- * shape, which is why it is in the list beside 1120.
+ * The widths worth passing are the ones the shell supports. The window minimum is 960 and the
+ * sidebar is 212px, so the bar is 748px at 960, 908px at 1120 and 909px at 1121. It runs to the
+ * window's right edge whether or not the chart panel is drawn under it, so the breakpoint at
+ * 1120 no longer changes its width; 1120 and 1121 stay in the list because that is where the
+ * rest of the shell changes shape, and a bar that moved there would be the bug.
  *
  * What it touches: a throwaway user-data directory, and nothing else. No network, no catalogue,
  * no library, no settings: the preload it writes below answers every call from memory.
@@ -72,7 +74,9 @@ const settings = {
   tourSeen: true,
   lastSeenVersion: '9.9.9',
   scoreFolder: '',
-  gamePath: '/home/someone/Games/Clone Hero/Clone Hero'
+  gamePath: '/home/someone/Games/Clone Hero/Clone Hero',
+  // YARG=1 sets a second game, which is a second labelled button in the row this measures.
+  yargPath: process.env.YARG ? '/home/someone/Games/YARG/YARG' : ''
 }
 const answers = {
   settingsGet: () => settings,
@@ -127,9 +131,9 @@ exitOnFailure('measure-top-bar')
  */
 const SHAPE = `(() => {
   const bar = document.querySelector('.topbar')
-  const search = bar.querySelector('.search')
+  const search = bar.querySelector('.palette')
   const input = search.querySelector('input')
-  const kbd = search.querySelector('.kbd')
+  const kbd = search.querySelector('kbd.hint')
   const actions = bar.querySelector('.actions')
   const controls = bar.querySelector('.controls')
   const note = bar.querySelector('.topbar-note')
@@ -180,6 +184,8 @@ const SHAPE = `(() => {
     controls: box(controls),
     note: note === null ? null : box(note),
     viewTop: Math.round(box(view).top),
+    // Left to right: the field, then the two labelled buttons. Positive is the field drawn
+    // under them.
     overlap: s.right - a.left,
     corner: Math.round(window.innerWidth - box(controls).right),
     barSideways: Math.round(bar.scrollWidth - bar.clientWidth),
@@ -187,7 +193,8 @@ const SHAPE = `(() => {
   }
 })()`
 
-const LAUNCH = `[...document.querySelectorAll('.topbar .actions button')].find(b => b.textContent.trim() === 'Launch Clone Hero')`
+// By its name and not its text: with two games chosen the button reads only "Clone Hero".
+const LAUNCH = `document.querySelector('.topbar .actions button[aria-label="Launch Clone Hero"]')`
 
 function report(label, shape) {
   const verdict = (ok, bad) => (ok ? 'ok' : bad)
@@ -211,7 +218,7 @@ function report(label, shape) {
     `    controls      ${shape.controls.left}-${shape.controls.right}px, ${shape.corner}px from the window edge  ${verdict(shape.corner === 0, 'NOT FLUSH')}`
   )
   console.log(
-    `    overlap       search to buttons ${shape.overlap}px  ${verdict(shape.overlap <= 0, 'OVERLAPPING')}`
+    `    overlap       search to buttons, ${shape.overlap}px  ${verdict(shape.overlap <= 0, 'OVERLAPPING')}`
   )
   console.log(
     `    sideways      bar ${shape.barSideways}px, document ${shape.docSideways}px  ${verdict(shape.barSideways === 0 && shape.docSideways === 0, 'SCROLLS')}`

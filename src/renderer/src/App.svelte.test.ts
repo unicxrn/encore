@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { get, readable } from 'svelte/store'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defaultSettings } from '../../shared/settings-defaults'
@@ -10,6 +10,12 @@ import { browseSearch } from './lib/stores/search'
 import { globalQuery } from './lib/stores/global-search'
 import { emptyAdvanced } from './lib/api/advanced'
 import { runtimeError } from './lib/stores/runtime-errors'
+import {
+  closePreview,
+  nowPlaying,
+  viewportMounted,
+  viewportOwner
+} from './lib/stores/preview-controller'
 import { finishTour } from './lib/stores/tour'
 import { appUpdate } from './lib/stores/app-update'
 import { targetCapability, type AppUpdateStatus } from '../../shared/app-update'
@@ -57,8 +63,8 @@ vi.mock('./lib/api/enchor', async (importOriginal) => ({
   searchCharts: (...args: unknown[]) => searchCharts(...args) as Promise<unknown>
 }))
 
-// Home's latest-charts row fetches from the Enchor API on mount. Stubbed at the store, as
-// Home's own tests do, so the downloads-panel tests below can render Home without a network.
+// The latest-charts store fetches from the Enchor API, and Surprise me reads it. Stubbed at
+// the store so nothing below reaches the network.
 vi.mock('./lib/stores/latest-charts', () => ({
   latestCharts: readable({ charts: [], loading: false, error: null, total: null }),
   loadLatestCharts: (): Promise<void> => Promise.resolve()
@@ -92,6 +98,10 @@ function stubEncore(over: Record<string, unknown> = {}): Record<string, ReturnTy
     downloadList: vi.fn().mockResolvedValue([]),
     onDownloadUpdate: vi.fn(() => () => {}),
     onScanProgress: vi.fn(() => () => {}),
+    // The import surface is mounted beside the shortcut sheet for the whole life of the shell, so
+    // every App test subscribes to it. Nothing is ever imported here.
+    onImportUpdate: vi.fn(() => () => {}),
+    importList: vi.fn().mockResolvedValue({ sources: [], busy: false }),
     onAssetProgress: vi.fn(() => () => {}),
     // Subscribed for the life of the app, so that the startup check's result and any download
     // percent are not missed while Settings is closed.
@@ -105,7 +115,7 @@ function stubEncore(over: Record<string, unknown> = {}): Record<string, ReturnTy
     }),
     catalogQuery: vi.fn().mockResolvedValue([]),
     catalogCount: vi.fn().mockResolvedValue(0),
-    // Read once for the launch, for the sidebar's count and for the view: an empty report is the
+    // Read once for the launch, for Health's card and for the view: an empty report is the
     // right answer here, since a library with duplicates in it would put paths and buttons on
     // screen for every test below to step around.
     catalogDuplicates: vi.fn().mockResolvedValue({
@@ -167,6 +177,37 @@ async function navigate(name: string): Promise<void> {
   await fireEvent.click(screen.getByRole('button', { name }))
 }
 
+/** The chart panel's column, or null while it is not in the document. */
+const panel = (): HTMLElement | null => document.querySelector('.rail')
+
+/** The panel, for a test that has already established it is there. */
+function rail(): HTMLElement {
+  const found = panel()
+  if (found === null) throw new Error('no chart panel in the document')
+  return found
+}
+
+/**
+ * A window under the shell's breakpoint, as far as the code under test can tell.
+ *
+ * jsdom applies no component stylesheet, so App.svelte's media query never runs here and no
+ * width a test could set would change anything. What the query DOES is one declaration, and
+ * that is reproduced exactly: a stylesheet rule turning the panel's column off. It has to be a
+ * rule and cannot be an inline style, because the panel is drawn on demand: before a chart is
+ * selected there is no element to style, and the question App asks is put to the element in
+ * the same breath it is created. `railOnScreen` reads computed `display`, which is why one
+ * rule here stands in for the whole query.
+ *
+ * Removed after every test by the `afterEach` below, since a rule left in the document would
+ * hide the panel from every test that follows.
+ */
+function narrowWindow(): void {
+  const sheet = document.createElement('style')
+  sheet.dataset.narrow = ''
+  sheet.textContent = '.rail { display: none }'
+  document.head.append(sheet)
+}
+
 beforeEach(() => {
   boom.remaining = Infinity
   searchCharts.mockResolvedValue({ found: 0, out_of: 0, page: 1, data: [] })
@@ -185,6 +226,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  for (const sheet of document.head.querySelectorAll('style[data-narrow]')) sheet.remove()
   settingsError.set(null)
   // Before the unstub: the tour's request flag is module state, and a test that opened the tour
   // and stopped there would leave it open over the next test. Finishing writes through the still
@@ -197,7 +239,7 @@ afterEach(() => {
 describe('App error boundaries', () => {
   it('shows a fallback instead of a blank window when a view throws', async () => {
     render(App)
-    await navigate('Issues')
+    await navigate('Health')
 
     // The alert is the message itself: that is what a screen reader hears, not the stack beneath.
     expect((await screen.findByRole('alert')).textContent?.trim()).toBe('Tools exploded')
@@ -205,7 +247,7 @@ describe('App error boundaries', () => {
 
   it('keeps the sidebar alive, so a broken view is not a trap', async () => {
     render(App)
-    await navigate('Issues')
+    await navigate('Health')
     await screen.findByRole('alert')
 
     // The whole reason the boundary is around the pane and not the window.
@@ -217,7 +259,7 @@ describe('App error boundaries', () => {
     // A boundary that has failed keeps rendering its fallback until it is reset; without the
     // {#key} in App this navigation would leave the Tools crash on screen.
     render(App)
-    await navigate('Issues')
+    await navigate('Health')
     await screen.findByRole('alert')
 
     await navigate('Settings')
@@ -227,7 +269,7 @@ describe('App error boundaries', () => {
 
   it('Go to Home leaves the broken view without touching the sidebar', async () => {
     render(App)
-    await navigate('Issues')
+    await navigate('Health')
     await screen.findByRole('alert')
 
     await fireEvent.click(screen.getByRole('button', { name: 'Go to Home' }))
@@ -238,7 +280,7 @@ describe('App error boundaries', () => {
   it('Try again re-renders the view, and it comes back when the error was transient', async () => {
     boom.remaining = 1
     render(App)
-    await navigate('Issues')
+    await navigate('Health')
     await screen.findByRole('alert')
 
     await fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
@@ -248,7 +290,7 @@ describe('App error boundaries', () => {
 
   it('fails again on Try again when the error is deterministic, which is why Go to Home exists', async () => {
     render(App)
-    await navigate('Issues')
+    await navigate('Health')
     await screen.findByRole('alert')
 
     await fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
@@ -258,12 +300,12 @@ describe('App error boundaries', () => {
 
   it('names the broken view in the report, not just the stack', async () => {
     render(App)
-    await navigate('Issues')
+    await navigate('Health')
     await screen.findByRole('alert')
 
-    // "Issues view", the sidebar's own word for it. The view id "tools" appears nowhere on
+    // "Health view", the sidebar's own word for it. The view id "tools" appears nowhere on
     // screen and would not help whoever reads the report.
-    expect(screen.getByText(/Encore \d.*Issues view/)).toBeTruthy()
+    expect(screen.getByText(/Encore \d.*Health view/)).toBeTruthy()
   })
 })
 
@@ -297,7 +339,7 @@ describe('App when the settings cannot be read', () => {
     await screen.findByText('Encore could not read your settings')
 
     expect(screen.queryByRole('button', { name: 'Explore' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Installed' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Library' })).toBeNull()
   })
 
   it('says the same thing when the answer is not settings at all', async () => {
@@ -392,9 +434,25 @@ function navItem(name: string): HTMLElement {
   return screen.getByRole('button', { name })
 }
 
+/** The title bar's one field, which is a combobox over the library, Chorus and the commands. */
+function paletteField(): HTMLInputElement {
+  return screen.getByRole('combobox', { name: 'Search or run a command' })
+}
+
+/**
+ * Hand a term to Chorus the way a person does: type it, then choose the Chorus row.
+ *
+ * The row is clicked rather than reached with Enter because where it sits depends on the view
+ * and on what the library answered, and none of these tests is about that order.
+ */
+async function searchChorus(term: string): Promise<void> {
+  await fireEvent.input(paletteField(), { target: { value: term } })
+  await fireEvent.click(await screen.findByRole('option', { name: /Search Chorus Encore for/ }))
+}
+
 describe('App keyboard shortcuts', () => {
   beforeEach(() => {
-    // These tests navigate into Issues, which the mock at the top of this file
+    // These tests navigate into Health, which the mock at the top of this file
     // otherwise blows up on purpose.
     boom.remaining = 0
   })
@@ -408,40 +466,46 @@ describe('App keyboard shortcuts', () => {
   it.each([
     ['Digit1', 'Home'],
     ['Digit2', 'Explore'],
-    ['Digit3', 'Installed'],
+    ['Digit3', 'Library'],
     ['Digit4', 'Setlists'],
-    ['Digit5', 'Asset Studio'],
-    ['Digit6', 'Statistics'],
-    ['Digit7', 'Issues'],
-    ['Digit8', 'Duplicates'],
-    ['Digit9', 'Metadata editor']
+    ['Digit5', 'Insights'],
+    ['Digit6', 'Health'],
+    ['Digit7', 'Asset Studio'],
+    ['Digit8', 'Metadata'],
+    ['Digit9', 'Settings']
   ])('Ctrl+%s goes to %s', async (code, label) => {
     render(App)
     press(document.body, { key: 'x', code, ctrlKey: true })
     await waitFor(() => expect(navItem(label).getAttribute('aria-current')).toBe('page'))
   })
 
-  // Settings came off the digits when Setlists went in fourth, and is still one click away in two
-  // places. Pinned end to end rather than only in the matcher, because "reachable" is a claim
-  // about the app rather than about the decision table.
-  it('reaches Settings by its row, which is what losing the digit cost', async () => {
+  // Settings is in the footer and not in the list, and takes the ninth digit all the same. Pinned
+  // end to end rather than only in the matcher, because for two releases the sheet told users
+  // this view had no key, and "it has one again" is a claim about the app.
+  it('reaches Settings on Ctrl+9 from anywhere, and by its footer row', async () => {
     render(App)
+    press(document.body, { key: 'x', code: 'Digit8', ctrlKey: true })
+    await waitFor(() => expect(navItem('Metadata').getAttribute('aria-current')).toBe('page'))
+
     press(document.body, { key: 'x', code: 'Digit9', ctrlKey: true })
-    await waitFor(() =>
-      expect(navItem('Metadata editor').getAttribute('aria-current')).toBe('page')
-    )
+    await waitFor(() => expect(navItem('Settings').getAttribute('aria-current')).toBe('page'))
+
+    press(document.body, { key: 'x', code: 'Digit1', ctrlKey: true })
+    await waitFor(() => expect(navItem('Home').getAttribute('aria-current')).toBe('page'))
     await fireEvent.click(navItem('Settings'))
     await waitFor(() => expect(navItem('Settings').getAttribute('aria-current')).toBe('page'))
   })
 
-  it('focuses the search field on Ctrl+K', async () => {
+  it('opens the command palette on Ctrl+K, with the keyboard in its field', async () => {
     render(App)
-    const search = screen.getByRole('textbox', { name: 'Search charts' })
-    expect(document.activeElement).not.toBe(search)
+    const field = paletteField()
+    expect(document.activeElement).not.toBe(field)
+    expect(field.getAttribute('aria-expanded')).toBe('false')
 
     press(document.body, { key: 'k', code: 'KeyK', ctrlKey: true })
 
-    await waitFor(() => expect(document.activeElement).toBe(search))
+    await waitFor(() => expect(document.activeElement).toBe(field))
+    expect(field.getAttribute('aria-expanded')).toBe('true')
   })
 
   it('opens the shortcut sheet on ?', async () => {
@@ -478,7 +542,7 @@ describe('App keyboard shortcuts', () => {
 
   it('leaves a bare key alone while the user is typing, which is the whole point of the guard', async () => {
     render(App)
-    const search = screen.getByRole('textbox', { name: 'Search charts' })
+    const search = paletteField()
 
     press(search, { key: '?', shiftKey: true })
 
@@ -488,16 +552,20 @@ describe('App keyboard shortcuts', () => {
 
   it('still takes Ctrl+K from inside a field, which is the point of exempting combos', async () => {
     render(App)
-    const search = screen.getByRole('textbox', { name: 'Search charts' })
-    await fireEvent.click(navItem('Explore'))
+    // A field that is not the palette's own, which closes itself on the same key: what is under
+    // test is that App's guard lets a combination through from wherever the caret is.
+    const other = document.createElement('input')
+    document.body.append(other)
+    other.focus()
 
-    press(search, { key: 'k', code: 'KeyK', ctrlKey: true })
+    press(other, { key: 'k', code: 'KeyK', ctrlKey: true })
 
-    await waitFor(() => expect(document.activeElement).toBe(search))
+    await waitFor(() => expect(document.activeElement).toBe(paletteField()))
+    other.remove()
   })
 
   it('stands down entirely while a modal dialog owns the keyboard', async () => {
-    // The Issues repair confirmation is one of these and handles its own Escape.
+    // The Health repair confirmation is one of these and handles its own Escape.
     // Faked rather than driven through Tools, because what is under test is App's
     // guard, not that view.
     render(App)
@@ -528,8 +596,9 @@ describe('App keyboard shortcuts', () => {
  * away, so the results moved for reasons unrelated to what was typed.
  *
  * The rule it now obeys lives in the store rather than here, which is why this file needs no
- * change to `onSearchInput`: both boxes write `globalQuery`, and `setQuery` is where a plain term
- * and the applied filters are reconciled. These tests are that the title bar really does reach it.
+ * change to `onSearchInput`: the field's Chorus row writes `globalQuery`, and `setQuery` is where
+ * a plain term and the applied filters are reconciled. These tests are that the title bar really
+ * does reach it.
  */
 describe('App title bar search against advanced filters', () => {
   afterEach(async () => {
@@ -551,13 +620,10 @@ describe('App title bar search against advanced filters', () => {
 
   it('clears the applied filters, and runs the term that was typed', async () => {
     render(App)
-    // Held before typing: typing routes to Explore, which puts a second box of the same name on
-    // screen, and this test is about the one in the title bar.
-    const box = screen.getByRole('textbox', { name: 'Search charts' })
     applyCharterFilter()
     expect(get(browseSearch.advancedCount)).toBe(1)
 
-    await fireEvent.input(box, { target: { value: 'everlong' } })
+    await searchChorus('everlong')
 
     await waitFor(() => expect(get(browseSearch.advancedCount)).toBe(0))
     await waitFor(() =>
@@ -567,10 +633,9 @@ describe('App title bar search against advanced filters', () => {
 
   it('leaves the panel draft intact, so the filter set is not destroyed', async () => {
     render(App)
-    const box = screen.getByRole('textbox', { name: 'Search charts' })
     applyCharterFilter()
 
-    await fireEvent.input(box, { target: { value: 'yyz' } })
+    await searchChorus('yyz')
     await waitFor(() => expect(get(browseSearch.advancedCount)).toBe(0))
 
     // The whole safety property: what was applied is gone, what was typed into the panel is not.
@@ -725,13 +790,13 @@ describe('App downloads panel', () => {
 
   it('lights the panel row as expanded and leaves the page row the only aria-current', async () => {
     render(App)
-    await navigate('Issues')
+    await navigate('Health')
     await fireEvent.click(navItem('Downloads'))
     expect(await screen.findByText(PANEL)).toBeTruthy()
 
     // The page row: unchanged by the panel.
-    expect(navItem('Issues').getAttribute('aria-current')).toBe('page')
-    expect(navItem('Issues').classList.contains('active')).toBe(true)
+    expect(navItem('Health').getAttribute('aria-current')).toBe('page')
+    expect(navItem('Health').classList.contains('active')).toBe(true)
     // The panel row: expanded, and never wearing the page's marker.
     const downloads = navItem('Downloads')
     expect(downloads.getAttribute('aria-expanded')).toBe('true')
@@ -760,7 +825,7 @@ describe('App downloads panel', () => {
 
   it('closes when the sidebar navigates', async () => {
     render(App)
-    await navigate('Issues')
+    await navigate('Health')
     await fireEvent.click(navItem('Downloads'))
     await screen.findByText(PANEL)
 
@@ -787,7 +852,8 @@ describe('App downloads panel', () => {
   it('closes when a Home link navigates', async () => {
     stubEncore({ settingsGet: vi.fn().mockResolvedValue(homeSettings()) })
     render(App)
-    const explore = await screen.findByRole('button', { name: 'Explore charts' })
+    // The empty library's own way into Explore, which is a link on Home like any other.
+    const explore = await screen.findByRole('button', { name: /^Find charts/ })
     await fireEvent.click(navItem('Downloads'))
     await screen.findByText(PANEL)
 
@@ -810,7 +876,8 @@ describe('App downloads panel', () => {
   it('closes when a chart opens', async () => {
     stubEncore({
       settingsGet: vi.fn().mockResolvedValue(homeSettings()),
-      catalogQuery: vi.fn().mockResolvedValue([record])
+      catalogQuery: vi.fn().mockResolvedValue([record]),
+      catalogCount: vi.fn().mockResolvedValue(1)
     })
     render(App)
     await fireEvent.click(await screen.findByRole('button', { name: /YYZ/ }))
@@ -829,7 +896,7 @@ describe('App downloads panel', () => {
     // The closer keys on the view changing. Opening the panel does not change it, and
     // reopening on the same view must not be answered by an immediate close.
     render(App)
-    await navigate('Issues')
+    await navigate('Health')
     await fireEvent.click(navItem('Downloads'))
     await screen.findByText(PANEL)
     await fireEvent.click(navItem('Downloads'))
@@ -838,13 +905,14 @@ describe('App downloads panel', () => {
     await fireEvent.click(navItem('Downloads'))
 
     expect(await screen.findByText(PANEL)).toBeTruthy()
-    expect(navItem('Issues').getAttribute('aria-current')).toBe('page')
+    expect(navItem('Health').getAttribute('aria-current')).toBe('page')
   })
 
   it('still yields to Escape before the chart underneath, so the dismiss order holds', async () => {
     stubEncore({
       settingsGet: vi.fn().mockResolvedValue(homeSettings()),
-      catalogQuery: vi.fn().mockResolvedValue([record])
+      catalogQuery: vi.fn().mockResolvedValue([record]),
+      catalogCount: vi.fn().mockResolvedValue(1)
     })
     render(App)
     await fireEvent.click(await screen.findByRole('button', { name: /YYZ/ }))
@@ -1192,7 +1260,7 @@ describe('App update prompt, when the push was missed', () => {
  * here. The narrow case is reached the way `Rail.svelte.test.ts` reaches it, by setting the
  * column's display directly, because that is exactly what the query does and what the code reads.
  */
-describe('App: Explore fills the rail rather than leaving the list', () => {
+describe('App: Explore fills the panel rather than leaving the list', () => {
   const EVERLONG = {
     chartId: 1,
     songId: 42,
@@ -1241,17 +1309,10 @@ describe('App: Explore fills the rail rather than leaving the list', () => {
     await screen.findByRole('button', { name: ROW }, { timeout: 3000 })
   }
 
-  /** The rail's column, whatever it is currently showing. */
-  function rail(): HTMLElement {
-    const found = document.querySelector('.rail')
-    if (found === null) throw new Error('no rail in the document')
-    return found as HTMLElement
-  }
-
-  it('shows the chart in the rail and leaves Explore where it was', async () => {
+  it('opens the panel on the chart and leaves Explore where it was', async () => {
     await showExplore()
-    // The rail's empty state, which is what a session that has picked nothing shows.
-    expect(rail().textContent).toContain('Open a chart and it stays here')
+    // Nothing selected, so no panel: the list has the whole width and there is no placeholder.
+    expect(panel()).toBeNull()
 
     await fireEvent.click(screen.getByRole('button', { name: ROW }))
 
@@ -1287,27 +1348,26 @@ describe('App: Explore fills the rail rather than leaving the list', () => {
     expect(await screen.findByRole('button', { name: ROW })).toBeTruthy()
   })
 
-  // Below the shell's breakpoint the rail is not drawn, and a row click that only filled a
+  // Below the shell's breakpoint the panel is not drawn, and a row click that only filled a
   // hidden column would be a click with nothing to show for it. There the chart page is the
   // only place the answer can go.
-  it('opens the chart page instead when the rail is not drawn', async () => {
+  it('opens the chart page instead when the window is too narrow for the panel', async () => {
     await showExplore()
-    rail().style.display = 'none'
+    narrowWindow()
 
     await fireEvent.click(screen.getByRole('button', { name: ROW }))
 
     expect(await screen.findByRole('button', { name: 'Back' })).toBeTruthy()
   })
 
-  // The rail is pointed at the chart either way, so a window widened after the fact finds the
-  // column already holding what was picked while it was hidden.
-  it('still points the rail at the chart it opened the page for', async () => {
+  // The chart is selected either way, so the panel is in the document, hidden, and holding it:
+  // a window widened after the fact finds the column showing what was picked while it was away.
+  it('still selects the chart it opened the page for, so a wider window finds it', async () => {
     await showExplore()
-    rail().style.display = 'none'
+    narrowWindow()
 
     await fireEvent.click(screen.getByRole('button', { name: ROW }))
     await screen.findByRole('button', { name: 'Back' })
-    rail().style.display = ''
 
     expect(rail().textContent).toContain('Everlong')
   })
@@ -1320,11 +1380,11 @@ describe('App: Explore fills the rail rather than leaving the list', () => {
  * the library, none of them yet the one the user means. So a row hands the rail the chart and
  * leaves the page alone, and the route to the chart page is the rail's own control beside it.
  *
- * jsdom applies no stylesheet, so the media query that hides the rail below 1120px never runs
- * here. The narrow case is reached the way the Explore block above reaches it, by setting the
- * column's display directly, because that is exactly what the query does and what the code reads.
+ * jsdom applies no stylesheet, so the media query that hides the panel below 1120px never runs
+ * here. The narrow case is reached the way the Explore block above reaches it, through
+ * `narrowWindow`, because that is exactly what the query does and what the code reads.
  */
-describe('App: Home fills the rail rather than leaving the page', () => {
+describe('App: Home fills the panel rather than leaving the page', () => {
   const record = ChartRecordSchema.parse({
     path: '/songs/Rush - YYZ',
     name: 'YYZ',
@@ -1336,12 +1396,6 @@ describe('App: Home fills the rail rather than leaving the page', () => {
 
   /** Home's row button, named for the chart the way every list names one. */
   const ROW = /^YYZ Rush/
-
-  function rail(): HTMLElement {
-    const found = document.querySelector('.rail')
-    if (found === null) throw new Error('no rail in the document')
-    return found as HTMLElement
-  }
 
   async function showHome(): Promise<void> {
     stubEncore({
@@ -1358,9 +1412,9 @@ describe('App: Home fills the rail rather than leaving the page', () => {
     await screen.findByRole('button', { name: ROW })
   }
 
-  it('shows the chart in the rail and leaves Home where it was', async () => {
+  it('opens the panel on the chart and leaves Home where it was', async () => {
     await showHome()
-    expect(rail().textContent).toContain('Open a chart and it stays here')
+    expect(panel()).toBeNull()
 
     await fireEvent.click(screen.getByRole('button', { name: ROW }))
 
@@ -1382,28 +1436,310 @@ describe('App: Home fills the rail rather than leaving the page', () => {
     expect(screen.queryByRole('button', { name: ROW })).toBeNull()
   })
 
-  // Below the shell's breakpoint there is no rail to fill, and a click that filled a hidden
+  // Below the shell's breakpoint there is no panel to fill, and a click that filled a hidden
   // column would be a click with nothing to show for it.
-  it('opens the chart page instead when the rail is not drawn', async () => {
+  it('opens the chart page instead when the window is too narrow for the panel', async () => {
     await showHome()
-    rail().style.display = 'none'
+    narrowWindow()
 
     await fireEvent.click(screen.getByRole('button', { name: ROW }))
 
     expect(await screen.findByRole('heading', { name: 'YYZ' })).toBeTruthy()
   })
 
-  // The rail is pointed at the chart either way, so a window widened after the fact finds the
-  // column already holding what was picked while it was hidden.
-  it('still points the rail at the chart it opened the page for', async () => {
+  // The chart is selected either way, so a window widened after the fact finds the column
+  // already holding what was picked while it was hidden.
+  it('still selects the chart it opened the page for, so a wider window finds it', async () => {
     await showHome()
-    rail().style.display = 'none'
+    narrowWindow()
 
     await fireEvent.click(screen.getByRole('button', { name: ROW }))
     await screen.findByRole('heading', { name: 'YYZ' })
-    rail().style.display = ''
 
     expect(rail().textContent).toContain('YYZ')
+  })
+})
+
+/**
+ * The chart panel opens on demand.
+ *
+ * It was a permanent third column: 374px on every view, a blank placeholder until the first
+ * chart of a session, and standing beside Settings and Insights with nothing to say about
+ * either. Now it is in the document only while a chart is selected, never on the three views
+ * that have no use for it, and it has a close control.
+ *
+ * jsdom computes no layout, so nothing here can see the view get wider. What these pin is the
+ * two things the width hangs on: whether the panel is in the document, and whether the shell
+ * carries `with-panel`, which is the class its third grid column is declared on. That the view
+ * really does take the width is measured, in scripts/measure-sidebar.mjs.
+ */
+describe('App: the chart panel opens on demand', () => {
+  const record = ChartRecordSchema.parse({
+    path: '/songs/Rush - YYZ',
+    name: 'YYZ',
+    artist: 'Rush',
+    chartType: 'folder',
+    folderHash: 'yyz',
+    modifiedTime: 0
+  })
+  const ROW = /^YYZ Rush/
+
+  /** Whether the shell is laid out with a third column for the panel. */
+  const hasPanelColumn = (): boolean =>
+    document.querySelector('.app')?.classList.contains('with-panel') === true
+
+  beforeEach(() => {
+    // Health is one of the views walked through below, and the mock at the top of this file
+    // otherwise blows it up on purpose.
+    boom.remaining = 0
+  })
+
+  afterEach(() => {
+    closePreview()
+    viewportMounted.set(false)
+    viewportOwner.set(null)
+  })
+
+  async function showHome(): Promise<void> {
+    stubEncore({
+      settingsGet: vi.fn().mockResolvedValue({
+        ...defaultSettings(),
+        tourSeen: true,
+        lastSeenVersion: APP_VERSION,
+        libraryFolders: [{ path: '/songs', isDefault: true }]
+      }),
+      catalogQuery: vi.fn().mockResolvedValue([record]),
+      catalogCount: vi.fn().mockResolvedValue(1),
+      chartReadFiles: vi.fn().mockResolvedValue([])
+    })
+    render(App)
+    await screen.findByRole('button', { name: ROW })
+  }
+
+  /**
+   * A sidebar row by the label it draws, whatever figure it is carrying.
+   *
+   * This library holds one chart, so the Library row's accessible name is "Library, 1 chart" and
+   * asking for it by the bare label misses. The label's own box never carries the figure.
+   */
+  function sideRow(label: string): HTMLElement {
+    const found = [...document.querySelectorAll<HTMLElement>('nav.sidebar .item')].find(
+      (item) => item.querySelector('.label')?.textContent?.trim() === label
+    )
+    if (found === undefined) throw new Error(`no sidebar row labelled ${label}`)
+    return found
+  }
+
+  /** Go to a view by its sidebar row, and wait until that row is the page. */
+  async function go(label: string): Promise<void> {
+    await fireEvent.click(sideRow(label))
+    await waitFor(() => expect(sideRow(label).getAttribute('aria-current')).toBe('page'))
+  }
+
+  /** Home, with YYZ selected and the panel open on it. */
+  async function selectYYZ(): Promise<void> {
+    await showHome()
+    await fireEvent.click(screen.getByRole('button', { name: ROW }))
+    await waitFor(() => expect(rail().textContent).toContain('YYZ'))
+  }
+
+  it('draws no panel and no column for one while nothing is selected', async () => {
+    await showHome()
+    expect(panel()).toBeNull()
+    expect(hasPanelColumn()).toBe(false)
+    // No placeholder either, which is what the column used to hold until the first selection.
+    expect(document.body.textContent).not.toContain('Open a chart and it stays here')
+  })
+
+  it.each(['Explore', 'Library', 'Setlists', 'Insights', 'Health', 'Metadata', 'Settings'])(
+    'draws none on %s either, on a launch that has selected nothing',
+    async (label) => {
+      await showHome()
+      await go(label)
+      expect(panel()).toBeNull()
+      expect(hasPanelColumn()).toBe(false)
+    }
+  )
+
+  it('opens on the chart a row selects, and gives the shell its third column', async () => {
+    await selectYYZ()
+    expect(hasPanelColumn()).toBe(true)
+    expect(screen.getByRole('button', { name: 'Close chart panel' })).toBeTruthy()
+  })
+
+  it('closes from its own control, and the view has the whole width again', async () => {
+    await selectYYZ()
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Close chart panel' }))
+
+    await waitFor(() => expect(panel()).toBeNull())
+    expect(hasPanelColumn()).toBe(false)
+    // Closing the panel is not leaving the view: Home is still the page and its row is there.
+    expect(navItem('Home').getAttribute('aria-current')).toBe('page')
+    expect(screen.getByRole('button', { name: ROW })).toBeTruthy()
+  })
+
+  // Closing clears the selection rather than hiding a panel that is still holding it. The proof
+  // is a view that would draw the panel if anything were selected, and does not.
+  it('clears the selection on close, so the panel does not come back by navigating', async () => {
+    await selectYYZ()
+    await fireEvent.click(screen.getByRole('button', { name: 'Close chart panel' }))
+    await waitFor(() => expect(panel()).toBeNull())
+
+    await go('Explore')
+
+    expect(panel()).toBeNull()
+  })
+
+  it('opens again on the next chart that is selected', async () => {
+    await selectYYZ()
+    await fireEvent.click(screen.getByRole('button', { name: 'Close chart panel' }))
+    await waitFor(() => expect(panel()).toBeNull())
+
+    await fireEvent.click(screen.getByRole('button', { name: ROW }))
+
+    await waitFor(() => expect(rail().textContent).toContain('YYZ'))
+    expect(hasPanelColumn()).toBe(true)
+  })
+
+  // Settings is a form, Insights is a page of figures and Metadata is an editor with a table of
+  // its own. None of them lists charts to pick from, and each wants the width. Asset Studio has
+  // an inspector of its own, and the panel beside both left its list 191px wide.
+  it.each(['Settings', 'Insights', 'Metadata', 'Asset Studio'])(
+    'is never drawn on %s, whatever is selected',
+    async (label) => {
+      await selectYYZ()
+
+      await go(label)
+
+      expect(panel()).toBeNull()
+      expect(hasPanelColumn()).toBe(false)
+    }
+  )
+
+  // The selection is something the user made, and walking through Settings is not the user
+  // unmaking it. The panel is gone while they are there and is back, on the same chart, after.
+  it.each(['Settings', 'Insights', 'Metadata', 'Asset Studio'])(
+    'keeps the selection through %s, and is back on the same chart on a view that draws it',
+    async (label) => {
+      await selectYYZ()
+      await go(label)
+      expect(panel()).toBeNull()
+
+      await go('Home')
+
+      await waitFor(() => expect(rail().textContent).toContain('YYZ'))
+      expect(hasPanelColumn()).toBe(true)
+    }
+  )
+
+  it.each(['Explore', 'Library', 'Setlists', 'Health'])(
+    'stays drawn on %s, which is a view that keeps it',
+    async (label) => {
+      await selectYYZ()
+
+      await go(label)
+
+      expect(rail().textContent).toContain('YYZ')
+      expect(hasPanelColumn()).toBe(true)
+    }
+  )
+
+  // The chart page is one of the places a chart is selected from, and closing the panel beside
+  // a page is not leaving the page.
+  it('closes beside the chart page and leaves the page open', async () => {
+    await selectYYZ()
+    await fireEvent.click(screen.getByRole('button', { name: 'All details' }))
+    await screen.findByRole('heading', { name: 'YYZ' })
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Close chart panel' }))
+
+    await waitFor(() => expect(panel()).toBeNull())
+    expect(screen.getByRole('heading', { name: 'YYZ' })).toBeTruthy()
+  })
+
+  /**
+   * The hand-back: nothing is left playing behind a panel that has gone.
+   *
+   * `viewportMounted` is what the player bar reads to decide whether to cede its transport, and
+   * `viewportOwner` is the element the preview is drawn into. If either is still set after the
+   * panel has left the screen, a chart is playing in a column the user cannot see and the bar
+   * under it has given its play button away to that column. There are three ways the panel
+   * leaves: it is closed, the view changes to one that does not draw it, and the window narrows.
+   * The first two destroy it and the third hides it, so they are two mechanisms and each is
+   * driven here through the real app rather than assumed from the other.
+   *
+   * `openPreview` gets as far as setting its stores and then fails on the player module, which
+   * jsdom cannot load. That is after `registerViewport`, which is the claim being given back.
+   */
+  async function startPreview(): Promise<void> {
+    await selectYYZ()
+    // Scoped to the panel: Home's own rows carry a Play preview each.
+    await fireEvent.click(within(rail()).getByRole('button', { name: 'Play preview' }))
+    await waitFor(() => {
+      if (!get(viewportMounted)) throw new Error('viewport not claimed')
+    })
+    expect(get(viewportOwner)).toBe(rail().querySelector('.viewport'))
+  }
+
+  const expectHandedBack = (): void => {
+    expect(get(viewportMounted)).toBe(false)
+    expect(get(viewportOwner)).toBeNull()
+    expect(get(nowPlaying)).toBeNull()
+  }
+
+  it('gives the preview back when the panel is closed', async () => {
+    await startPreview()
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Close chart panel' }))
+
+    await waitFor(() => expect(panel()).toBeNull())
+    expectHandedBack()
+  })
+
+  it.each(['Settings', 'Insights', 'Metadata'])(
+    'gives the preview back when the view changes to %s, which never draws the panel',
+    async (label) => {
+      await startPreview()
+
+      await go(label)
+
+      expect(panel()).toBeNull()
+      expectHandedBack()
+    }
+  )
+
+  it('gives the preview back on a view shortcut, which is navigation by another door', async () => {
+    await startPreview()
+
+    press(document.body, { key: 'x', code: 'Digit9', ctrlKey: true })
+
+    await waitFor(() => expect(panel()).toBeNull())
+    expectHandedBack()
+  })
+
+  // The resize case, which hides the panel and leaves it mounted. Rail's own test covers the
+  // mechanism; this is the same thing through the shell, with the rule the query applies.
+  it('gives the preview back when the window narrows past the panel', async () => {
+    await startPreview()
+
+    narrowWindow()
+    window.dispatchEvent(new Event('resize'))
+
+    expectHandedBack()
+    // Hidden, not destroyed: the selection is kept for a window that widens again.
+    expect(rail().textContent).toContain('YYZ')
+  })
+
+  // The other half of the rule. A navigation that keeps the panel keeps what it is playing, or
+  // the guarantee above would have been bought by stopping every preview on every click.
+  it('keeps the preview through a navigation that keeps the panel', async () => {
+    await startPreview()
+
+    await go('Explore')
+
+    expect(get(viewportMounted)).toBe(true)
+    expect(get(viewportOwner)).toBe(rail().querySelector('.viewport'))
   })
 })
 
@@ -1458,8 +1794,35 @@ describe('the title bar buttons', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Launch Clone Hero' }))
 
     await waitFor(() => expect(api.gameLaunch).toHaveBeenCalledTimes(1))
-    // No payload. The path main runs is the one main stored, not one the renderer named.
-    expect(api.gameLaunch).toHaveBeenCalledWith()
+    // Which game, and no path. The path main runs is the one main stored, not one the renderer
+    // named.
+    expect(api.gameLaunch).toHaveBeenCalledWith('cloneHero')
+  })
+
+  it('offers YARG beside Clone Hero once it has a program, and starts the one pressed', async () => {
+    const api = withSettings({ gamePath: GAME, yargPath: '/opt/yarg/YARG' })
+    render(App)
+    await waitFor(() => expect(get(settings).yargPath).toBe('/opt/yarg/YARG'))
+
+    await fireEvent.click(await screen.findByRole('button', { name: 'Launch YARG' }))
+
+    await waitFor(() => expect(api.gameLaunch).toHaveBeenCalledTimes(1))
+    expect(api.gameLaunch).toHaveBeenCalledWith('yarg')
+    // Clone Hero's button is still there, and was not the one that ran.
+    expect(screen.getByRole('button', { name: 'Launch Clone Hero' })).toBeTruthy()
+  })
+
+  it('draws no Launch YARG while YARG has no program, and no Clone Hero button for YARG alone', async () => {
+    withSettings({ gamePath: GAME })
+    const { unmount } = render(App)
+    await waitFor(() => expect(get(settings).gamePath).toBe(GAME))
+    expect(screen.queryByRole('button', { name: 'Launch YARG' })).toBeNull()
+    unmount()
+
+    withSettings({ gamePath: '', yargPath: '/opt/yarg/YARG' })
+    render(App)
+    await screen.findByRole('button', { name: 'Launch YARG' })
+    expect(screen.queryByRole('button', { name: 'Launch Clone Hero' })).toBeNull()
   })
 
   it('puts a refused launch on screen, where the user pressing the button is looking', async () => {
@@ -1549,7 +1912,107 @@ describe('the title bar buttons', () => {
 })
 
 /**
- * The sidebar's Surprise me, which is the only quick action wired to anything.
+ * The one search field, which is the title bar's.
+ *
+ * Explore used to draw a second box of the same name directly under it, bound to the same store.
+ * These pin that there is one, on Explore as on every other view, and that it is still the way a
+ * term reaches the list. It does not search Chorus on every letter any more: Chorus allows fifty
+ * requests a minute, and a keystroke is not a search. The term is handed over by choosing the
+ * field's Chorus row, and taken off again by the chip Explore draws for it.
+ */
+describe('the one search field', () => {
+  const lastTerm = (): string | undefined =>
+    (searchCharts.mock.calls.at(-1)?.[0] as { search: string } | undefined)?.search
+
+  afterEach(async () => {
+    globalQuery.set('')
+    browseSearch.setQuery('')
+    await new Promise((r) => setTimeout(r, 400))
+  })
+
+  it('is the only one on screen, on Explore as everywhere else', async () => {
+    stubEncore({ existsByMeta: vi.fn().mockResolvedValue([]) })
+    searchCharts.mockResolvedValue({ found: 0, out_of: 0, page: 1, data: [] })
+    settingsLoaded.set(true)
+    render(App)
+    expect(screen.getAllByRole('combobox', { name: 'Search or run a command' })).toHaveLength(1)
+
+    await fireEvent.click(navItem('Explore'))
+    await screen.findByRole('group', { name: 'Filter by instrument' })
+
+    expect(screen.getAllByRole('combobox', { name: 'Search or run a command' })).toHaveLength(1)
+    expect(paletteField().closest('header.topbar')).not.toBeNull()
+    // And no text box in the view: nothing on Explore takes a term but the title bar.
+    expect(
+      document.querySelectorAll('main input[type="text"], main input:not([type])')
+    ).toHaveLength(0)
+  })
+
+  it('searches Chorus for nothing while the term is only being typed', async () => {
+    stubEncore({ existsByMeta: vi.fn().mockResolvedValue([]) })
+    searchCharts.mockResolvedValue({ found: 0, out_of: 0, page: 1, data: [] })
+    settingsLoaded.set(true)
+    render(App)
+
+    await fireEvent.input(paletteField(), { target: { value: 'not yet a search' } })
+    // Longer than the store's own 300ms debounce, so a search that was going to run has run.
+    await new Promise((r) => setTimeout(r, 450))
+
+    expect(
+      searchCharts.mock.calls.some(
+        (c) => (c[0] as { search: string }).search === 'not yet a search'
+      )
+    ).toBe(false)
+    expect(get(globalQuery)).toBe('')
+  })
+
+  it('searches Explore for the term its Chorus row is handed, and shows the term there', async () => {
+    stubEncore({ existsByMeta: vi.fn().mockResolvedValue([]) })
+    searchCharts.mockResolvedValue({ found: 0, out_of: 0, page: 1, data: [] })
+    settingsLoaded.set(true)
+    render(App)
+
+    await searchChorus('one search field')
+
+    // Choosing the row is what takes the user to the list the answer is in.
+    expect(navItem('Explore').getAttribute('aria-current')).toBe('page')
+    await waitFor(() => expect(lastTerm()).toBe('one search field'), { timeout: 2000 })
+    // The field empties when its list closes, so the chip is the only place the term is written.
+    expect(paletteField().value).toBe('')
+    const clear = await screen.findByRole('button', {
+      name: 'Clear the search for one search field'
+    })
+
+    await fireEvent.click(clear)
+
+    // No term is the whole catalog, which the API calls "*".
+    await waitFor(() => expect(lastTerm()).toBe('*'), { timeout: 2000 })
+    expect(
+      screen.queryByRole('button', { name: 'Clear the search for one search field' })
+    ).toBeNull()
+  })
+
+  it('leads with the Chorus row on Explore, so Enter there is a search', async () => {
+    stubEncore({ existsByMeta: vi.fn().mockResolvedValue([]) })
+    searchCharts.mockResolvedValue({ found: 0, out_of: 0, page: 1, data: [] })
+    settingsLoaded.set(true)
+    render(App)
+    await fireEvent.click(navItem('Explore'))
+    await screen.findByRole('group', { name: 'Filter by instrument' })
+
+    // "settings" names a command outright. Anywhere else Enter would go to Settings.
+    await fireEvent.input(paletteField(), { target: { value: 'settings' } })
+    await screen.findByRole('option', { name: /Search Chorus Encore for/ })
+    press(paletteField(), { key: 'Enter' })
+
+    await waitFor(() => expect(lastTerm()).toBe('settings'), { timeout: 2000 })
+    expect(navItem('Explore').getAttribute('aria-current')).toBe('page')
+  })
+})
+
+/**
+ * Surprise me, which left the sidebar for the title bar and has now left the title bar for the
+ * view it fills, and has to do exactly what it did.
  *
  * Last in the file on purpose. `browseSearch` is module state shared by the whole run, and a
  * handed-over result set is the one thing in it that a later test would inherit: it records the
@@ -1557,16 +2020,25 @@ describe('the title bar buttons', () => {
  * therefore stop somebody else's `setQuery('')` from running.
  */
 describe('Surprise me', () => {
-  it('goes to Explore and draws a random page out of Chorus Encore', async () => {
+  it('is in Explore, not in the title bar, and draws a random page out of Chorus Encore', async () => {
     stubEncore({ existsByMeta: vi.fn().mockResolvedValue([]) })
     searchCharts.mockResolvedValue({ found: 95_299, out_of: 95_299, page: 1, data: [] })
     settingsLoaded.set(true)
     render(App)
-    // From Home, which is where a launch starts: the press has to take the user to the list the
-    // five charts will be in, not merely fetch them.
+    // Not on Home, which is where a launch starts: the title bar no longer carries it, so it is
+    // not one press away from every view any more. That is the price of putting it where the
+    // five charts land.
     expect(navItem('Home').getAttribute('aria-current')).toBe('page')
+    expect(screen.queryByRole('button', { name: 'Surprise me' })).toBeNull()
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Surprise me' }))
+    await fireEvent.click(navItem('Explore'))
+    const surprise = await screen.findByRole('button', { name: 'Surprise me' })
+    // In Explore's own filter row, and in neither piece of chrome it has lived in before.
+    expect(surprise.closest('main')).not.toBeNull()
+    expect(surprise.closest('header.topbar')).toBeNull()
+    expect(surprise.closest('nav')).toBeNull()
+
+    await fireEvent.click(surprise)
 
     expect(navItem('Explore').getAttribute('aria-current')).toBe('page')
     await waitFor(() =>

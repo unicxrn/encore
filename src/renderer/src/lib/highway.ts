@@ -31,20 +31,26 @@
  *
  * The width is therefore not the box's width but the widest box this drawing covers, 4:1. A box
  * wider than that would be covered by scaling to its width instead, and the whole lane would sit
- * too low. Both boxes that draw this are 16:9, which `Highway.svelte.test.ts` holds them to.
+ * too low. Every box that draws this is far narrower: the frames are 16:9 and the drawing is laid
+ * out in a box of the frame's width and more than twice its height (see `highwayCrop` below), so
+ * it is under 1:1. `Highway.svelte.test.ts` holds the frames to their aspect.
  */
 export const HIGHWAY_HEIGHT = 180
 export const HIGHWAY_WIDTH = 720
 
 /**
- * Five lanes, always, whatever the selects above the lane say.
+ * Five lanes, which is the lane the still drawing shows until it is told which track it stands
+ * in for, and the lane the frame's crop is worked out against.
  *
- * Clone Hero draws four for drums and three for the six-fret guitars, and the component hands
- * this module the package's five-fret lane either way. Picking the lane to match the selects
- * would be a picture that changes shape while nothing is playing; the lane is the frame the track
- * appears in, the badge in the corner is what names the track, and pressing Play replaces this
- * with the real thing for the real instrument. Five is also the right five for most of what
- * plays: guitar, bass, rhythm and keys all load as a five-fret lane.
+ * It used to be five always, whatever the selects above the lane said, on the reasoning that a
+ * picture which changes shape while nothing is playing is worse than one that is wrong about
+ * the instrument. That was affordable while the lane was a third of the frame. Now that it
+ * fills it, a drum chart's still lane being five lanes and 79% of the frame wide is a lane that
+ * loses a fifth of its width and changes all its colours the moment Play is pressed, which is
+ * the one thing this drawing exists to prevent. So the surfaces that know the track hand the
+ * drawing its instrument type (see `Highway.svelte`), and five is what is left for the moment
+ * before anything is known. Five is also the right five for most of what plays: guitar, bass,
+ * rhythm and keys all load as a five-fret lane.
  */
 export const HIGHWAY_FRETS = 5
 
@@ -64,6 +70,17 @@ export const HIGHWAY_FRETS = 5
  * renders, and two lists would be two sets of frets the first time one of them was retuned.
  */
 export const HIGHWAY_FRET_COLOURS = ['#4ade80', '#f87171', '#facc15', '#60a5fa', '#fb923c']
+
+/**
+ * The class of a surface that is dark in every theme, of which the highway is the first.
+ *
+ * tokens.css declares Violet's palette on this class as well as on the root, so everything
+ * inside it reads Violet's values whatever the window is drawn in. The still lane carries it in
+ * its markup; `preview/lane-skin.ts` resolves the playing lane's four colours on an element of
+ * it, which is why the name is a constant here and not only a word in two stylesheets. Home's
+ * hero is the other such surface and carries the class the same way.
+ */
+export const FIXED_DARK = 'fixed-dark'
 
 /**
  * The marks on the lane, as fractions of one lane's width.
@@ -147,6 +164,16 @@ const TEXTURE_REPEAT = 2
 
 /** Where `addStrikelineToScene` puts the strike line sprite. */
 const STRIKE_Y = -1
+
+/**
+ * Where the package stops drawing a note: `NotesManager`'s two clipping planes.
+ *
+ * A note is on the lane from the plane's far edge to the strike line and nowhere else, so these
+ * two numbers are the whole of what "the notes" can cover, and they are what `highwayReach` asks
+ * the frame about.
+ */
+const NOTES_NEAR_Y = -1
+const NOTES_FAR_Y = 0.9
 
 /** How far in front of the camera a point at `y` on the highway plane is. */
 export function highwayDepth(y: number): number {
@@ -310,5 +337,162 @@ export function highwayShape(lane: HighwayLane): HighwayShape {
       ry: rx * HIGHWAY_FRET_FLATTEN,
       colour: lane.frets[i]
     }))
+  }
+}
+
+/**
+ * The frame: the box a user sees, which is not the box the lane is projected in.
+ *
+ * The package's camera cannot be moved, and seen whole its lane is a narrow thing in the middle
+ * of a wide black box: 36% of a 16:9 frame at the strike line, with the top 41% of the box above
+ * the horizon and so empty. What can be moved is the box. The player element is laid out TALLER
+ * than the frame it sits in, at the frame's own width, and the frame clips what hangs out of it.
+ * The camera takes its aspect from the element, and in units of the element's height the
+ * projection above does not change with that aspect, so making the element taller scales the
+ * whole picture up about its own centre line and the frame's `overflow: hidden` is the crop.
+ *
+ * Laid out and not transformed. The renderer sizes its canvas from the element's `offsetHeight`,
+ * which a CSS `transform` does not move, so a scaled element would be the small picture
+ * stretched. A taller element is a bigger canvas and every pixel in the frame is one the
+ * renderer drew.
+ *
+ * The two numbers that fix it are the approved design's, measured off its drawing of this lane
+ * (a 320 by 190 box with the strike line from x 34 to 286 at y 164): how much of the frame's
+ * width the lane takes at the strike line, and how far down the frame the strike line sits.
+ * Everything else follows from the projection.
+ */
+export const HIGHWAY_FRAME_ASPECT = 16 / 9
+export const HIGHWAY_FILL = 252 / 320
+export const HIGHWAY_STRIKE_AT = 164 / 190
+
+export interface HighwayCrop {
+  /** The projected box's height, in frame heights. Its width is the frame's. */
+  height: number
+  /** How far the box's top edge is above the frame's, in frame heights. */
+  above: number
+  /** How far its bottom edge is below the frame's, in frame heights. */
+  below: number
+}
+
+/**
+ * The box that puts `lane` in the frame the way the design draws it.
+ *
+ * Two equations in two unknowns. The lane's width at the strike line is a fixed number of box
+ * heights, so asking for it to be `HIGHWAY_FILL` of the frame's width gives the box's height;
+ * the strike line is a fixed fraction of the way down the box, so asking for it at
+ * `HIGHWAY_STRIKE_AT` of the frame gives where the box hangs.
+ */
+export function highwayCrop(lane: HighwayLane, aspect = HIGHWAY_FRAME_ASPECT): HighwayCrop {
+  const pitch = lane.centres[1] - lane.centres[0]
+  const laneWidth = pitch * lane.centres.length
+  // In box heights: `highwayScale` is user units per world unit, and the box is HIGHWAY_HEIGHT.
+  const laneAtStrike = (laneWidth * highwayScale(STRIKE_Y)) / HIGHWAY_HEIGHT
+  const strikeDown = highwayProject(0, STRIKE_Y).y / HIGHWAY_HEIGHT
+  const height = (HIGHWAY_FILL * aspect) / laneAtStrike
+  const above = strikeDown * height - HIGHWAY_STRIKE_AT
+  return { height, above, below: height - 1 - above }
+}
+
+/**
+ * The cropped box as the two declarations that lay it out, in percentages of the frame.
+ *
+ * Anchored to the frame's bottom edge and not its top, because `bottom` and `height` are both
+ * percentages of the frame's height and the width is simply the frame's: nothing here needs to
+ * know how big the frame is, which is what lets the chart panel, the chart page and the player
+ * bar's lane all use the one string.
+ */
+export function highwayCropStyle(crop: HighwayCrop): string {
+  const pct = (n: number): string => `${Number((n * 100).toFixed(4))}%`
+  return `height: ${pct(crop.height)}; bottom: ${pct(-crop.below)};`
+}
+
+/**
+ * Where a point on the highway plane lands in the FRAME: (0, 0) top left, (1, 1) bottom right.
+ *
+ * `highwayProject` answers in the projected box. This is the same point after the crop, as a
+ * fraction of what a user sees, which is the unit every "does it fit" question is asked in.
+ */
+export function highwayInFrame(
+  x: number,
+  y: number,
+  crop: HighwayCrop,
+  aspect = HIGHWAY_FRAME_ASPECT
+): HighwayPoint {
+  const p = highwayProject(x, y)
+  return {
+    // Across, the box and the frame share a centre and a width, and the projection is in box
+    // heights: one box height is `crop.height` frame heights, which is that over `aspect` widths.
+    x: 0.5 + ((p.x - HIGHWAY_WIDTH / 2) / HIGHWAY_HEIGHT) * (crop.height / aspect),
+    y: (p.y / HIGHWAY_HEIGHT) * crop.height - crop.above
+  }
+}
+
+export interface HighwayReach {
+  /** The lane at the strike line, rail to rail, as fractions of the frame's width. */
+  lane: [number, number]
+  /** The same at the frame's top edge, which is where a note is first seen. */
+  laneAtTop: [number, number]
+  /** The strike line's row, as a fraction of the frame's height. */
+  strike: number
+  /** The fret rings: the leftmost edge, the rightmost edge and the lowest point of any of them. */
+  frets: { left: number; right: number; bottom: number }
+  /** The widest thing a note can be at the strike line: the full note span, edge to edge. */
+  notes: [number, number]
+  /**
+   * How much of the lane's depth the frame shows, as a fraction of what the package draws notes
+   * over. The frame's top edge cuts the far end off; this is what is left.
+   */
+  depthShown: number
+}
+
+/**
+ * Where the things a user has to see land in the frame, for a given lane and crop.
+ *
+ * The crop is worked out for the five-fret lane and used for all three, so the question this
+ * answers is whether the other two still fit: `highway.test.ts` asks it of each and holds every
+ * number inside the frame. `noteSpan` is the package's own `NOTE_SPAN_WIDTH`, the width an open
+ * note or a kick is drawn at, which is wider than the lane and is the widest note there is.
+ */
+export function highwayReach(
+  lane: HighwayLane,
+  crop: HighwayCrop,
+  noteSpan: number,
+  aspect = HIGHWAY_FRAME_ASPECT
+): HighwayReach {
+  const pitch = lane.centres[1] - lane.centres[0]
+  const left = lane.centres[0] - pitch / 2
+  const right = lane.centres[lane.centres.length - 1] + pitch / 2
+  const mid = (left + right) / 2
+  const at = (x: number, y: number): HighwayPoint => highwayInFrame(x, y, crop, aspect)
+
+  // The world y the frame's top edge looks at: the row the box shows `crop.above` frame heights
+  // down from its own top, turned back through the projection. `up / (2 * depth)` is the height
+  // above the box's centre line in box heights, and both are linear in y, so it inverts exactly.
+  const v = 0.5 - crop.above / crop.height
+  // At or above the vanishing point the edge looks over the end of the plane, at nothing, and
+  // the whole lane is in the frame: that is the uncropped box, whose top 41% is sky.
+  const slope = COS_PITCH - 2 * v * SIN_PITCH
+  const topY =
+    slope > 0 ? CAMERA_Y + (CAMERA_Z * (SIN_PITCH + 2 * v * COS_PITCH)) / slope : Infinity
+  const farthest = Math.min(NOTES_FAR_Y, topY)
+
+  // Billboarded, so a ring is the same shape wherever it is: its radius across the frame, and
+  // its flattened one down it.
+  const boxHeights = (pitch * HIGHWAY_FRET_RX * highwayScale(STRIKE_Y)) / HIGHWAY_HEIGHT
+  const rx = boxHeights * (crop.height / aspect)
+  const ry = boxHeights * HIGHWAY_FRET_FLATTEN * crop.height
+  const strike = at(0, STRIKE_Y).y
+
+  return {
+    lane: [at(left, STRIKE_Y).x, at(right, STRIKE_Y).x],
+    laneAtTop: [at(left, farthest).x, at(right, farthest).x],
+    strike,
+    frets: {
+      left: at(lane.centres[0], STRIKE_Y).x - rx,
+      right: at(lane.centres[lane.centres.length - 1], STRIKE_Y).x + rx,
+      bottom: strike + ry
+    },
+    notes: [at(mid - noteSpan / 2, STRIKE_Y).x, at(mid + noteSpan / 2, STRIKE_Y).x],
+    depthShown: (farthest - NOTES_NEAR_Y) / (NOTES_FAR_Y - NOTES_NEAR_Y)
   }
 }

@@ -45,6 +45,7 @@
  */
 
 import {
+  FIXED_DARK,
   HIGHWAY_BEATS_PER_TILE,
   HIGHWAY_FRET_COLOURS,
   HIGHWAY_FRET_FLATTEN,
@@ -52,7 +53,9 @@ import {
   HIGHWAY_GLOW_ALPHA,
   HIGHWAY_GLOW_R,
   HIGHWAY_LINE_W,
-  HIGHWAY_STRIKE_W
+  HIGHWAY_STRIKE_W,
+  highwayCrop,
+  highwayCropStyle
 } from '../highway'
 import type { HighwayLane } from '../highway'
 
@@ -102,6 +105,12 @@ export const DRUMS = 2
  */
 const SCALE = 0.105
 const NOTE_SPAN_WIDTH = 0.95
+/**
+ * The widest a note is drawn: an open note or a kick, which the package lays across the whole
+ * span rather than in a lane. Wider than the lane itself, so it is the number that says whether
+ * a frame is wide enough for everything that can appear in it.
+ */
+export const NOTE_SPAN = NOTE_SPAN_WIDTH
 /** One lane's width. The package's own step between two neighbouring lanes. */
 const PITCH = (NOTE_SPAN_WIDTH - SCALE) / 5
 
@@ -110,6 +119,23 @@ const PITCH = (NOTE_SPAN_WIDTH - SCALE) / 5
  * is what keeps the two lanes one lane.
  */
 export type LaneLayout = HighwayLane
+
+/**
+ * Which of the three lanes an instrument is played on, from its key in the chart format.
+ *
+ * The package answers this itself, with `getInstrumentType`, and `player.ts` asks it when a
+ * chart loads. This is the same answer for the still lane, which is drawn before anything is
+ * loaded and so before the package has been imported at all: it is a lazy import, because the
+ * module cannot be loaded outside a browser. The rule is the package's own, read out of
+ * scan-chart: drums is drums, the four keys ending in `ghl` are the six-fret guitars, and
+ * everything else is five frets. A key nothing has heard of gets five, which is what the
+ * package gives it.
+ */
+export function instrumentType(instrument: string | null | undefined): number {
+  if (instrument === 'drums') return DRUMS
+  if (instrument?.endsWith('ghl')) return SIX_FRET
+  return FIVE_FRET
+}
 
 /** The layout for one of the package's three instrument types. */
 export function laneLayout(instrumentType: number): LaneLayout {
@@ -128,6 +154,25 @@ export function laneLayout(instrumentType: number): LaneLayout {
           : HIGHWAY_FRET_COLOURS.slice(0, lanes)
   }
 }
+
+/**
+ * The one crop every highway frame uses: the chart panel's, the chart page's and the player
+ * bar's.
+ *
+ * Worked out for the five-fret lane and used for all three instrument types. Five is the widest
+ * lane the package draws, so the other two fit inside whatever frames it, and it is the lane the
+ * still drawing shows whatever is selected: one crop is what keeps the frame from changing shape
+ * between the still lane and the playing one, which a crop per instrument would do every time a
+ * drum chart was opened. Scaling the narrower lanes up to fill the same width was worked out and
+ * turned down for what it costs: `highwayReach` puts a drum chart at a third of its lane's depth
+ * and a six-fret chart at a fifth, which is a quarter of a second of notice before a note lands,
+ * and an open note or a kick then runs off both sides of the frame.
+ *
+ * `LANE_CROP_STYLE` is the pair of declarations a frame puts on the box the player and the
+ * still lane are laid out in. See `highwayCrop` in `../highway` for where the numbers come from.
+ */
+export const LANE_CROP = highwayCrop(laneLayout(FIVE_FRET))
+export const LANE_CROP_STYLE = highwayCropStyle(LANE_CROP)
 
 /** The lane boundaries, in world x: one more than there are lanes. */
 export function laneRails(layout: LaneLayout): number[] {
@@ -163,17 +208,39 @@ const TOKENS: Record<keyof LaneColours, string> = {
   accentTint: '--accent-tint'
 }
 
+/**
+ * The four colours, resolved where the highway lives and not on the root.
+ *
+ * The highway is not themed. The renderer clears to black and the still lane in `Highway.svelte`
+ * is drawn inside the `fixed-dark` class, on which tokens.css declares Violet's palette whatever
+ * theme the root is in. Reading these off the root was the same thing while there was one theme,
+ * and on a Light window it would paint the playing lane's floor white under a still lane that is
+ * near-black, which is the two lanes no longer being one lane.
+ *
+ * So the names are resolved on an element of that class. A probe made here and taken away
+ * again, and not whichever such element happens to be in the document: the answer must not
+ * depend on what else is mounted. `hidden` keeps it out of layout, and a custom property is
+ * computed for an element whether it has a box or not.
+ */
 export function laneColours(doc: Document): LaneColours {
   const view = doc.defaultView
   if (!view?.getComputedStyle) throw new Error('lane skin: no window to resolve tokens against')
-  const style = view.getComputedStyle(doc.documentElement)
-  const out = {} as LaneColours
-  for (const [key, token] of Object.entries(TOKENS) as [keyof LaneColours, string][]) {
-    const value = style.getPropertyValue(token).trim()
-    if (value === '') throw new Error(`lane skin: ${token} is not declared`)
-    out[key] = value
+  const probe = doc.createElement('span')
+  probe.className = FIXED_DARK
+  probe.hidden = true
+  doc.documentElement.append(probe)
+  try {
+    const style = view.getComputedStyle(probe)
+    const out = {} as LaneColours
+    for (const [key, token] of Object.entries(TOKENS) as [keyof LaneColours, string][]) {
+      const value = style.getPropertyValue(token).trim()
+      if (value === '') throw new Error(`lane skin: ${token} is not declared`)
+      out[key] = value
+    }
+    return out
+  } finally {
+    probe.remove()
   }
-  return out
 }
 
 /**

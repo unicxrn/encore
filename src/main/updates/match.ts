@@ -44,6 +44,18 @@ function norm(value: string | null): string {
 }
 
 /**
+ * Whether a chart has the identity a match is made on at all: its notes hashed, and a charter
+ * and a title to look for.
+ *
+ * One definition, because two things ask. `classifyChart` answers `unknown` for a chart that
+ * fails it, and the library-wide check leaves such a chart out before spending a request on a
+ * question that can only come back `unknown`.
+ */
+export function isCheckable(local: LocalChartIdentity): boolean {
+  return local.chartHash !== null && norm(local.charter) !== '' && norm(local.name) !== ''
+}
+
+/**
  * Whether `remote` is the same chart as `local`, ignoring which revision each is.
  *
  * The tempo-map clause only ever subtracts: a mismatch rejects, but an absence on either side
@@ -72,9 +84,7 @@ function isSameChart(local: LocalChartIdentity, remote: RemoteChart): boolean {
 export function classifyChart(local: LocalChartIdentity, pool: RemoteChart[]): ChartVerdict {
   // An unhashable chart, or one with no charter/title, has no identity to match on. Saying
   // "unknown" is the only answer that cannot put a replace prompt on a chart we cannot name.
-  if (local.chartHash === null || norm(local.charter) === '' || norm(local.name) === '') {
-    return { kind: 'unknown', local }
-  }
+  if (!isCheckable(local)) return { kind: 'unknown', local }
 
   const bucket = pool.filter((r) => isSameChart(local, r))
   if (bucket.length === 0) return { kind: 'unknown', local }

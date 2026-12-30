@@ -9,7 +9,7 @@ import {
   duplicatesError,
   initDuplicates,
   loadDuplicates,
-  spareCopies
+  repeatedCharts
 } from './duplicates'
 
 const copy = (path: string): DuplicateCopy => ({
@@ -21,6 +21,7 @@ const copy = (path: string): DuplicateCopy => ({
   album: null,
   songLength: 300_000,
   modifiedTime: 1,
+  noteTotal: null,
   cloneHeroChecksum: 'a'.repeat(32),
   hasAlbumArt: false,
   hasVideo: false,
@@ -38,7 +39,7 @@ const report = (fields: Partial<DuplicateReport> = {}): DuplicateReport => ({
   ...fields
 })
 
-/** Two spare copies across two sets, which is three copies of two charts. */
+/** Two charts, one there three times and one twice. */
 const twoSets = (): DuplicateReport =>
   report({
     identical: [
@@ -77,24 +78,21 @@ afterEach(() => {
 describe('the duplicate report store', () => {
   it('holds nothing until a read answers, which is not the same as holding nothing found', () => {
     expect(get(duplicates)).toBeNull()
-    expect(get(spareCopies)).toBeNull()
+    expect(get(repeatedCharts)).toBeNull()
   })
 
-  it('counts every copy past the first in each byte-identical set', async () => {
+  it('counts charts and not copies, so a set of three is one', async () => {
     stub(() => Promise.resolve(twoSets()))
     await loadDuplicates()
 
-    expect(get(spareCopies)).toBe(3)
+    expect(get(repeatedCharts)).toBe(2)
   })
 
   /**
-   * The count the sidebar draws is about spare copies and nothing else.
-   *
-   * Two charts of one song by two charters is not a fault, and a version group is two different
-   * charts. Either one added into this number would put a badge on the sidebar that the view
-   * itself refuses to call spare.
+   * Two charts of one song by two charters is not a chart installed twice, and counting it would
+   * ask for a clean-up nobody needs. A chart there at two versions is.
    */
-  it('counts neither alternate charters nor separate versions', async () => {
+  it('counts a chart at two versions, and not a song by two charters', async () => {
     stub(() =>
       Promise.resolve(
         report({
@@ -105,8 +103,7 @@ describe('the duplicate report store', () => {
               charter: 'Ann',
               copies: [copy('/v1'), copy('/v2')],
               versionCount: 2,
-              unknownCount: 0,
-              identicalCopies: 0
+              unknownCount: 0
             }
           ],
           alternates: [
@@ -124,7 +121,7 @@ describe('the duplicate report store', () => {
     )
     await loadDuplicates()
 
-    expect(get(spareCopies)).toBe(0)
+    expect(get(repeatedCharts)).toBe(1)
   })
 
   it('leaves the last good report alone when a read fails, and says why', async () => {
@@ -135,7 +132,7 @@ describe('the duplicate report store', () => {
     await loadDuplicates()
 
     expect(get(duplicatesError)).toBe('no ipc')
-    expect(get(spareCopies)).toBe(3)
+    expect(get(repeatedCharts)).toBe(2)
   })
 
   it('clears an earlier failure once a read answers', async () => {
@@ -151,7 +148,7 @@ describe('the duplicate report store', () => {
 /**
  * An answer that is not a report.
  *
- * `spareCopies` reads three fields off whatever this store holds, and it reads them inside a
+ * `repeatedCharts` reads two fields off whatever this store holds, and it reads them inside a
  * store notification. svelte/store's notification queue is module-global, so an exception
  * escaping one leaves it non-empty and every `set` in the renderer afterwards notifies nobody:
  * the app keeps running and stops redrawing. This read happens at launch, so the window would be
@@ -170,13 +167,13 @@ describe('a duplicate read answered with something that is not a report', () => 
       await loadDuplicates()
       // The sidebar holds this subscription for the life of the launch, which is what makes the
       // count run inside the notification rather than on the next read.
-      const stop = spareCopies.subscribe(() => {})
+      const stop = repeatedCharts.subscribe(() => {})
 
       stub(() => Promise.resolve(answer))
       await loadDuplicates()
 
       expect(get(duplicatesError)).toContain('invalid answer')
-      expect(get(spareCopies)).toBe(3)
+      expect(get(repeatedCharts)).toBe(2)
       stop()
 
       // One throw inside a notification stops every store in the renderer, this one included.
@@ -197,9 +194,9 @@ describe('dropping a copy that was removed', () => {
 
     dropDuplicateCopy('/b (1)')
 
-    // The three-copy set keeps two spares; the pair is no longer a duplicate of anything.
+    // The three-copy set stands; the pair is no longer a duplicate of anything.
     expect(get(duplicates)?.identical.map((g) => g.copies.length)).toEqual([3])
-    expect(get(spareCopies)).toBe(2)
+    expect(get(repeatedCharts)).toBe(1)
     expect(get(duplicates)?.totalCharts).toBe(199)
   })
 

@@ -1,171 +1,555 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
+  import { SvelteSet } from 'svelte/reactivity'
+  import { get } from 'svelte/store'
   import type { ChartIssueRow } from '../../../../main/catalog/issues'
   import type { FixBackup } from '../../../../main/issues/backup-store'
   import type { FixableCode } from '../../../../main/issues/fix'
+  import { artUrl } from '../../../../shared/art'
   import { toCsv } from '../../../../shared/csv'
-  import { fallbackChartName, formatBytes } from '../../../../shared/format'
+  import { fallbackChartName, formatBytes, stripRichText } from '../../../../shared/format'
+  import {
+    HEALTH_ROWS_LIMIT_MAX,
+    type HealthRow,
+    type HealthRowsRequest
+  } from '../../../../shared/health'
   import {
     fixForRow,
     VIDEO_CONVERSION_SECONDS,
-    type FixActionCode,
-    type RowFix
+    type FixActionCode
   } from '../../../../shared/issue-fixes'
+  import { explainIssue, videoConversionPurpose } from '../../../../shared/issue-labels'
+  import { blankDetails } from '../../../../shared/metadata-fields'
   import {
-    explainIssue,
-    ISSUE_GROUPS,
-    videoConversionPurpose,
-    type IssueGroupId,
-    type IssueSeverity
-  } from '../../../../shared/issue-labels'
+    PLAY_HISTORY_PROMISE,
+    removalMessage,
+    TRASH_PROMISE
+  } from '../../../../shared/chart-removal'
+  import type { ChartRecord } from '../../../../shared/schemas'
+  import type { OutdatedChart, UpdateOffer } from '../../../../shared/updates'
   import { takeFocus, wrapTab } from '../focus-trap'
-  import { countBySeverity, unrepairableNote, type SeverityCount } from '../issue-cards'
+  import {
+    agoLabel,
+    chartEntries,
+    CODES_OF_ACTION,
+    countOf,
+    healthFace,
+    offerLine,
+    offerRoom,
+    playableShare,
+    repairGroups,
+    sameFinding,
+    updateOutcomeLine,
+    updateRunLine,
+    type ChartEntry,
+    type RepairGroup
+  } from '../health-page'
+  import { ASSET_KINDS, countMissingAssets, type MissingAssets } from '../missing-assets'
   import { assetJobs } from '../stores/assets'
   import { encore } from '../stores/bridge'
-  import { spareCopies } from '../stores/duplicates'
-  import { issueTally } from '../stores/issue-tally'
+  import { downloads } from '../stores/downloads'
+  import { duplicates, duplicatesError, repeatedCharts } from '../stores/duplicates'
+  import {
+    cancelHealthCheck,
+    fetchHealthRows,
+    healthBreakdown,
+    healthBreakdownError,
+    healthCheck,
+    healthError,
+    healthRevision,
+    healthSummary,
+    initHealth,
+    loadHealthBreakdown,
+    loadHealthSummary,
+    runHealthCheck
+  } from '../stores/health'
+  import {
+    cancelLibraryUpdates,
+    checkLibraryUpdates,
+    initLibraryUpdates,
+    loadOutdated,
+    outdated,
+    outdatedError,
+    updateStatus,
+    updateStatusError
+  } from '../stores/library-updates'
+  import Duplicates from './Duplicates.svelte'
+  import Icon from './Icon.svelte'
   import type { ViewId } from './Sidebar.svelte'
 
-  let { onNavigate }: { onNavigate: (id: ViewId) => void } = $props()
-
-  // A row plus its human explanation. The raw code stays on the row so it can still be
-  // read off the screen and exported.
-  type ExplainedRow = ChartIssueRow & {
-    label: string
-    meaning: string
-    group: IssueGroupId
-    severity: IssueSeverity
-    /** scan-chart's own text, kept only when it adds specifics beyond `meaning`. */
-    detail: string | null
-    /** What Encore can do about this row, or null, which is the answer for most of them. */
-    fix: RowFix | null
-    /**
-     * Why there is no button, for the two findings where that was decided rather than skipped.
-     * Null for every other row, which is most of them and which draws nothing extra.
-     */
-    decision: string | null
-  }
-
   /**
-   * Cap on issue rows drawn per chart. A charting linter can emit thousands of notes for a
-   * single dense chart; rendering them all is a frozen window and nobody reads past the first
-   * few anyway. Nothing is dropped from the export; this bounds the DOM, not the data.
-   */
-  const ROWS_PER_CHART = 25
-
-  /**
-   * Charts named individually in a confirmation before it summarises the rest.
+   * Health: whether the library is all right, and what to do about it, without pressing anything.
    *
-   * "Fix all 39" cannot list 39 paths without becoming a wall nobody reads, and every chart past
-   * the first few is getting the identical repair anyway. The count is always exact.
+   * Main keeps the issue report in the catalog and checks it by itself after every library scan
+   * and at launch, so this page is a reader. It holds no report. The header and the tiles draw
+   * the summary, the sections draw the breakdown, and a list of findings is asked for a page at
+   * a time, only while it is open. A real library reports 24,151 findings on 219 charts; the
+   * page that listed them all took the whole report across the boundary to draw its first row.
+   *
+   * The one thing that still reads every row is the CSV export, on the press that asks for it.
+   *
+   * **Everything listed here has a control that deals with it.** scan-chart notes something about
+   * most charts, and nearly all of it is about how the notes were charted: nothing in Encore can
+   * answer that, and changing the notes would cost the chart its multiplayer. This page used to
+   * list those as well, thousands to a library, and a list of faults with nothing to press is a
+   * list of worries. They are still in the export, for the charter who wants them.
    */
+  let {
+    onNavigate,
+    onFindChart,
+    onEditMetadata,
+    onOpenAssets
+  }: {
+    onNavigate: (id: ViewId) => void
+    /** Search Chorus for these words. How a chart that cannot be read is replaced. */
+    onFindChart: (query: string) => void
+    /** Open the metadata editor on this chart. */
+    onEditMetadata: (chart: ChartRecord) => void
+    /** Open Asset Studio on these charts. */
+    onOpenAssets: (charts: ChartRecord[]) => void
+  } = $props()
+
+  /** Findings asked for at a time. A page is one request and at most this many rows drawn. */
+  const PAGE = 50
+
+  /** Charts named individually in a confirmation before it summarises the rest. */
   const CONFIRM_CHARTS = 8
 
-  // ── state ──────────────────────────────────────────────────────────────────
   /**
-   * Which machine this is, straight from the preload's `process.platform`.
-   *
-   * Read once, not reactive: it cannot change while the process runs. It decides whether a
-   * `badVideo` row is a fault or a note about somewhere else, which is a question about the
-   * machine and not about the chart. So it is answered here, at presentation time, and nothing
-   * about it is written into a scan row: the rows a scan produced last month are read correctly
-   * by whichever machine opens them, and none of this needs a rescan.
+   * Which machine this is, from the preload's `process.platform`. Read once: it cannot change
+   * while the process runs. Main grades every finding for this platform already; the page needs
+   * it for the words, because `badVideo` is a fault on Linux and an offer everywhere else.
    */
   const platform = encore().platform
 
-  /**
-   * `$state.raw`, not `$state`, for two reasons that both bite at this size.
-   *
-   * A real library reports 24,151 rows, and `$state` hands every one of them out through a proxy
-   * it creates on first access, and the whole derived chain below then reads through them.
-   * More sharply: a proxied row cannot cross the IPC boundary. `issuesFix` structured-clones its
-   * payload, and structured clone refuses a Proxy outright (`DataCloneError: #<Object> could not
-   * be cloned`, checked under this Node), so a fix would fail on the click with an error about
-   * cloning, which is not a sentence anyone could act on. Nothing here mutates a row; the list
-   * is only ever replaced wholesale, which raw handles.
-   */
-  let rows = $state.raw<ChartIssueRow[]>([])
-  // null = no scan has ever run in this session; undefined = scan ran, zero issues
-  let hasLoaded = $state(false)
-  let scanError = $state<string | null>(null)
-  let groupFilter = $state<IssueGroupId[]>([])
+  const asMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+
+  /** The clock the "checked 2 min ago" lines read, moved twice a minute while the page is up. */
+  let now = $state(Date.now())
+
+  // ── the check ─────────────────────────────────────────────────────────────
+  const summary = $derived($healthSummary)
+  const face = $derived(healthFace(summary, $healthError))
+  const share = $derived(summary === null ? null : playableShare(summary))
+  const breakdown = $derived($healthBreakdown)
 
   /**
-   * Which health cards are showing their rows, which is what filters the list.
+   * True from the press until the check's promise settles.
    *
-   * One flag per card rather than one selected card, because they have to combine: exporting the
-   * whole report means having every row on screen, and a chart that is both broken and full of
-   * charting notes is read with both cards on. It is the same three-way state the two dashed
-   * chips used to carry, moved onto the cards that count the rows they govern.
-   *
-   * Broken is on and the other two are off, which are the same defaults as before and for the
-   * same two reasons. Charting-craft notes outnumber the actionable findings by around a hundred
-   * to one on a real library, and they are why the list read as noise. Portability rows are not
-   * faults on this machine at all, so they do not belong in a list of what is wrong.
+   * `healthCheck` alone would be false for the gap between the press and main's first event,
+   * which on a cold check is the walk that finds the charts, and is when a user who has changed
+   * their mind reaches for Stop.
    */
-  type CardId = 'broken' | 'notes' | 'portability'
-  let shown = $state<Record<CardId, boolean>>({
-    broken: true,
-    notes: false,
-    portability: false
-  })
-  /** Which card governs a row, so the filter and the counts cannot drift apart. */
-  const CARD_OF: Record<IssueSeverity, CardId> = {
-    blocking: 'broken',
-    quality: 'notes',
-    portability: 'portability'
+  let checkAsked = $state(false)
+  let checkStopping = $state(false)
+  /** Left behind by a stopped check, so it says so and does not just go quiet. */
+  let checkStopped = $state(false)
+  let checkError = $state<string | null>(null)
+  const checking = $derived(checkAsked || $healthCheck !== null)
+
+  async function checkNow(): Promise<void> {
+    if (checking || fixRunning) return
+    checkAsked = true
+    checkStopping = false
+    checkStopped = false
+    checkError = null
+    try {
+      await runHealthCheck()
+    } catch (err) {
+      // A stop arrives as a rejection too. Which of the two this is comes from the button that
+      // was pressed, not from the message: the wording is main's and the intent is ours.
+      if (checkStopping) checkStopped = true
+      else checkError = asMessage(err)
+    } finally {
+      checkAsked = false
+      checkStopping = false
+    }
   }
 
   /**
-   * Whether the repair card is showing its four actions, and why it starts closed.
+   * Stop the running check, whichever kind it is and whoever started it.
    *
-   * Measured rather than guessed. With every card drawn open, `scripts/measure-issue-cards.mjs`
-   * put the first chart 926px down a 629px scroller at the default 1280x800 window: a screen of
-   * summary with the report itself entirely below the fold. The repair card is the one that can
-   * carry four rows, so it is the one that folds, and its heading keeps the count on screen, which
-   * is the part that had to be seen. The conversion card can only ever hold one action
-   * (`badVideo`) and the undo card only exists after a repair, so neither folds.
+   * Nothing further is opened; charts already being read finish first. A stopped check stores
+   * nothing, so the page goes on showing the last one that ran to the end.
    */
-  let openRepairs = $state(false)
+  async function stopCheck(): Promise<void> {
+    if (!checking || checkStopping) return
+    checkStopping = true
+    try {
+      await cancelHealthCheck()
+    } catch (err) {
+      // The stop itself failed, so the check is still running and the button must come back.
+      checkStopping = false
+      checkError = asMessage(err)
+    }
+  }
+
+  // A check nobody on this page started has no promise to settle, so its stop is finished by
+  // main's own event saying nothing is running.
+  $effect(() => {
+    if ($healthCheck !== null || checkAsked || !checkStopping) return
+    checkStopping = false
+    checkStopped = true
+  })
+
+  // ── sections ──────────────────────────────────────────────────────────────
+  type SectionId = 'broken' | 'repairs' | 'undo' | 'duplicates' | 'outdated' | 'details' | 'assets'
+
+  /** Every section starts closed, so a section costs nothing until somebody opens it. */
+  let open = $state<Record<SectionId, boolean>>({
+    broken: false,
+    repairs: false,
+    undo: false,
+    duplicates: false,
+    outdated: false,
+    details: false,
+    assets: false
+  })
+
+  let root = $state<HTMLElement | null>(null)
 
   /**
-   * Whether the undo card is showing its entries, on the same measurement and a sharper case.
+   * Open a section and bring it to the top of the page: what a tile does.
    *
-   * A backup list survives the session, so this card is on screen every visit once a user has
-   * repaired anything, and drawn open it was 119px of the 629px a default window leaves. Undo is
-   * not something anyone reads on the way past; it is something they go to once, and the heading
-   * says how many there are to go to.
+   * Focus goes to the section's own heading button, so a keyboard user who pressed a tile is
+   * standing on the thing it opened and not back at the top of the document.
    */
-  let openUndo = $state(false)
+  async function jump(id: SectionId): Promise<void> {
+    open[id] = true
+    await tick()
+    const head = root?.querySelector<HTMLElement>(`[data-section="${id}"]`)
+    if (!head) return
+    head.focus({ preventScroll: true })
+    // jsdom has no layout and no `scrollIntoView`.
+    head.closest('section')?.scrollIntoView?.({ block: 'start' })
+  }
 
-  // Inline CSV export state. rowCount is set only when a kind filter was
-  // active at export time, so the SAVED line can show how many rows went out.
-  type CsvState =
-    | { status: 'saved'; path: string; rowCount: number | null }
-    | { status: 'canceled' }
-    | { status: 'error'; message: string }
-    | null
-  let csvState = $state<CsvState>(null)
+  // The first report to arrive opens the section a reader came for: what is broken, or failing
+  // that what can be repaired. Once only, so a later report never reopens what was closed.
+  let defaulted = false
+  $effect(() => {
+    if (defaulted || summary === null || summary.checkedAt === null) return
+    defaulted = true
+    const broken = summary.brokenCharts
+    const fixableCharts = summary.fixable.charts
+    untrack(() => {
+      if (broken > 0) open.broken = true
+      else if (fixableCharts > 0) open.repairs = true
+      else if (($repeatedCharts ?? 0) > 0) open.duplicates = true
+    })
+  })
 
-  // ── fix state ─────────────────────────────────────────────────────────────
+  // ── findings, a page at a time ────────────────────────────────────────────
+  const repairs = $derived(breakdown === null ? [] : repairGroups(breakdown))
+
   /**
-   * Which codes have an action and whether their tools are present, straight from main.
+   * One list of findings: what was asked for, and what has come back so far.
    *
-   * Null until `issues:fixable` has answered, and null again if it ever fails. While it is
-   * null **no fix control is drawn anywhere**. Encore offers a repair only once it has confirmed
-   * it can perform one; a button that appears optimistically and then reports that ffmpeg is
-   * missing has already wasted the click it was asking for.
+   * `withRows` is false for a list asked only for its two counts (`limit: 0`), which is how a
+   * closed repair knows how many charts it reaches without a row crossing the boundary.
+   */
+  interface PageState {
+    rows: HealthRow[]
+    total: number | null
+    charts: number | null
+    withRows: boolean
+    loading: boolean
+    error: string | null
+  }
+
+  /**
+   * `$state.raw`, replaced whole on every change. Nothing mutates a row, and a proxy around
+   * five hundred of them is work with no reader.
+   */
+  let pages = $state.raw<Record<string, PageState>>({})
+  /** Which repairs the user has opened to see their charts. They start closed: a repair is read
+   * by its count and its button. */
+  let listOpen = $state<Record<string, boolean>>({})
+  /** The newest request per list. An older answer arriving late is dropped. */
+  const pageAsked: Record<string, number> = {}
+
+  /** The one list of broken charts, whatever is wrong with each. */
+  const BROKEN = 'broken'
+  const BROKEN_REQUEST: Partial<HealthRowsRequest> = { severity: 'blocking' }
+
+  const listKey = (section: SectionId, id: string): string => `${section}:${id}`
+  const isListOpen = (key: string): boolean => listOpen[key] ?? false
+
+  function toggleList(key: string): void {
+    listOpen[key] = !isListOpen(key)
+  }
+
+  interface Wanted {
+    key: string
+    request: Partial<HealthRowsRequest>
+    rows: boolean
+  }
+
+  /** Every list the page is showing right now, with the request that fills it. */
+  const wanted = $derived.by(() => {
+    const list: Wanted[] = []
+    if (open.broken) list.push({ key: BROKEN, request: BROKEN_REQUEST, rows: true })
+    if (open.repairs) {
+      for (const group of repairs) {
+        const key = listKey('repairs', group.action)
+        // Asked for even while closed: the heading counts charts, and that count is main's.
+        list.push({ key, request: repairRequest(group), rows: isListOpen(key) })
+      }
+    }
+    return list
+  })
+
+  /** Every finding one repair covers, and only the ones it can repair. */
+  function repairRequest(group: RepairGroup): Partial<HealthRowsRequest> {
+    return { codes: [...CODES_OF_ACTION[group.action]], fixable: true }
+  }
+
+  function setPage(key: string, page: PageState): void {
+    pages = { ...pages, [key]: page }
+  }
+
+  /**
+   * Ask for one stretch of a list. `offset` 0 replaces what is there; anything else appends.
+   *
+   * The rows on screen stay until the answer lands, so a list that is re-read after a repair
+   * does not blink empty in between.
+   */
+  async function loadPage(
+    key: string,
+    request: Partial<HealthRowsRequest>,
+    limit: number,
+    offset = 0
+  ): Promise<void> {
+    const asked = (pageAsked[key] = (pageAsked[key] ?? 0) + 1)
+    const before = pages[key]
+    setPage(key, {
+      rows: before?.rows ?? [],
+      total: before?.total ?? null,
+      charts: before?.charts ?? null,
+      withRows: limit > 0,
+      loading: true,
+      error: null
+    })
+    try {
+      const answer = await fetchHealthRows({ ...request, offset, limit })
+      if (pageAsked[key] !== asked) return
+      setPage(key, {
+        rows: offset === 0 ? answer.rows : [...(pages[key]?.rows ?? []), ...answer.rows],
+        total: answer.total,
+        charts: answer.charts,
+        withRows: limit > 0,
+        loading: false,
+        error: null
+      })
+    } catch (err) {
+      if (pageAsked[key] !== asked) return
+      const have = pages[key]
+      setPage(key, {
+        rows: have?.rows ?? [],
+        total: have?.total ?? null,
+        charts: have?.charts ?? null,
+        withRows: limit > 0,
+        loading: false,
+        error: asMessage(err)
+      })
+    }
+  }
+
+  // A list that has just come on screen is asked for once. `pages` is read untracked: this
+  // runs when what is wanted changes, and never because an answer landed.
+  $effect(() => {
+    const list = wanted
+    untrack(() => {
+      for (const want of list) {
+        const have = pages[want.key]
+        if (have === undefined || (want.rows && !have.withRows)) {
+          void loadPage(want.key, want.request, want.rows ? PAGE : 0)
+        }
+      }
+    })
+  })
+
+  /**
+   * Read every list on screen again, to the length it had.
+   *
+   * What a repair, an undo or a finished check costs the page: one request per open list, and
+   * nothing for the closed ones, which are forgotten and asked for fresh when they next open.
+   * The library is not read again; main stored what the repair found when it re-read its chart.
+   */
+  function reloadPages(): void {
+    const live = new Map(wanted.map((want) => [want.key, want]))
+    pages = Object.fromEntries(Object.entries(pages).filter(([key]) => live.has(key)))
+    for (const [key, want] of live) {
+      const shown = pages[key]?.rows.length ?? 0
+      const extent = Math.min(Math.max(PAGE, shown), HEALTH_ROWS_LIMIT_MAX)
+      void loadPage(key, want.request, want.rows ? extent : 0)
+    }
+  }
+
+  let seenRevision = get(healthRevision)
+  $effect(() => {
+    const revision = $healthRevision
+    if (revision === seenRevision) return
+    seenRevision = revision
+    untrack(() => {
+      reloadPages()
+      // A check follows every library scan, so this is also when the catalog has moved.
+      void loadDetailsCount()
+      if (open.details) void loadDetails(Math.max(PAGE, detailRows.length), 0)
+    })
+  })
+
+  function showMore(key: string, request: Partial<HealthRowsRequest>): void {
+    const have = pages[key]
+    if (have === undefined || have.loading) return
+    void loadPage(key, request, PAGE, have.rows.length)
+  }
+
+  /** Covers that failed to load, so a row falls back to its placeholder once and stays there. */
+  const artFailed = new SvelteSet<string>()
+
+  function entryName(entry: { chartPath: string; chart: HealthRow['chart'] }): string {
+    return stripRichText(entry.chart?.name) || fallbackChartName(entry.chartPath)
+  }
+
+  function entryBy(chart: { artist: string | null; charter: string | null } | null): string {
+    if (chart === null) return ''
+    return [stripRichText(chart.artist), stripRichText(chart.charter)].filter(Boolean).join(' · ')
+  }
+
+  /**
+   * scan-chart's own sentence for a finding, when it says more than the heading it sits under.
+   *
+   * Most of them do: they name the file, the instrument or the timestamp. The few that only
+   * restate what the code means are dropped, because the list is already headed by that.
+   */
+  function detailOf(row: HealthRow): string | null {
+    const { meaning } = explainIssue(row.code, row.description, platform)
+    const said = row.description.trim()
+    return said === '' || said === meaning.trim() ? null : said
+  }
+
+  /** Why the last press on a row's own control failed, or gathering a repair's rows did. */
+  let actionError = $state<string | null>(null)
+
+  async function reveal(path: string): Promise<void> {
+    actionError = null
+    try {
+      await encore().chartReveal(path)
+    } catch (err) {
+      actionError = asMessage(err)
+    }
+  }
+
+  // ── broken charts: replace or remove ──────────────────────────────────────
+  /** What is wrong with one chart, each kind once, in the words a person reads. */
+  function faultsOf(entry: ChartEntry): { code: string; label: string; meaning: string }[] {
+    const faults: { code: string; label: string; meaning: string }[] = []
+    for (const row of entry.rows) {
+      if (faults.some((fault) => fault.code === row.code)) continue
+      const { label, meaning } = explainIssue(row.code, row.description, platform)
+      faults.push({ code: row.code, label, meaning })
+    }
+    return faults
+  }
+
+  /** The words to search Chorus with: the title and artist, or whatever the path gives. */
+  function searchFor(entry: ChartEntry): string {
+    return [entryName(entry), stripRichText(entry.chart?.artist ?? null)].filter(Boolean).join(' ')
+  }
+
+  /** The chart whose removal is being confirmed, by path, and the one being removed. */
+  let askingRemove = $state<string | null>(null)
+  let removing = $state<string | null>(null)
+  let removed = $state<string | null>(null)
+
+  /**
+   * Move one broken chart to the Trash, after it has been confirmed by name.
+   *
+   * The list is not touched here. Main forgets the chart's findings and says the report changed,
+   * and `healthRevision` moving is what re-reads the page, as it is after a repair.
+   */
+  async function removeBroken(entry: ChartEntry): Promise<void> {
+    if (removing !== null) return
+    askingRemove = null
+    removing = entry.chartPath
+    actionError = null
+    try {
+      const { outcome } = await encore().chartRemove(entry.chartPath)
+      removed = removalMessage(outcome, entryName(entry))
+    } catch (err) {
+      actionError = `${entryName(entry)} was not removed and is still on disk. ${asMessage(err)}`
+    } finally {
+      removing = null
+    }
+  }
+
+  /**
+   * Open Asset Studio on a chart whose cover cannot be read.
+   *
+   * Asset Studio takes catalog rows and a finding carries only a path, so the row is looked up by
+   * the chart's own title and then matched on the path.
+   */
+  async function replaceArt(entry: ChartEntry): Promise<void> {
+    actionError = null
+    try {
+      const found = await encore().catalogQuery({ search: entry.chart?.name ?? '', limit: 500 })
+      const chart = found.find((row) => row.path === entry.chartPath)
+      if (chart === undefined) throw new Error('This chart is not in the catalog. Scan and retry.')
+      onOpenAssets([chart])
+    } catch (err) {
+      actionError = asMessage(err)
+    }
+  }
+
+  // ── repairs ───────────────────────────────────────────────────────────────
+  /**
+   * Which codes have an action and whether their tools are present, from main.
+   *
+   * Null until `issues:fixable` has answered, and null again if it fails. While it is null no
+   * fix control is drawn anywhere: Encore offers a repair only once it has confirmed it can
+   * perform one.
    */
   let fixable = $state<FixableCode[] | null>(null)
+  const availability = $derived(new Map((fixable ?? []).map((entry) => [entry.code, entry])))
+
+  /** Whether a fix can run right now. False while `issues:fixable` has not answered. */
+  function fixReady(action: FixActionCode): boolean {
+    return availability.get(action)?.available === true
+  }
+
+  /** Why a fix cannot run, in main's own words, or null. */
+  function fixBlockedReason(action: FixActionCode): string | null {
+    const entry = availability.get(action)
+    if (entry === undefined || entry.available) return null
+    return entry.reason ?? 'Encore cannot run this fix right now.'
+  }
+
+  async function loadFixable(): Promise<void> {
+    try {
+      fixable = await encore().issuesFixable()
+    } catch {
+      // Left null, which draws no fix controls at all. Better than offering repairs whose
+      // availability is unknown.
+      fixable = null
+    }
+  }
+
+  /** The rows of an entry Encore can repair right now. */
+  function repairable(entry: ChartEntry): HealthRow[] {
+    return entry.rows.filter(
+      (row) => row.fixable !== null && fixReady(row.fixable) && fixForRow(row) !== null
+    )
+  }
 
   /**
-   * The run in flight: the row being fixed now, how far through the batch it is, and what failed.
+   * The run in flight: the row being fixed now, how far through the batch it is, what failed.
    *
    * One row at a time, deliberately. Main takes a per-chart write lock and a video conversion
    * saturates the CPU for a minute; two at once would be slower overall and would make the
    * progress line meaningless.
    */
-  let fixActive = $state.raw<ChartIssueRow | null>(null)
+  let fixActive = $state.raw<HealthRow | null>(null)
   let fixDone = $state(0)
   let fixTotal = $state(0)
   let fixCanceling = $state(false)
@@ -173,284 +557,15 @@
   /** The line left behind after a run finishes, so a batch that is over still says what it did. */
   let fixSummary = $state<string | null>(null)
   let ffmpegError = $state<string | null>(null)
-
-  /** The plan awaiting confirmation. Null when no dialog is open. */
-  type FixPlan = { rows: ExplainedRow[]; title: string }
-  let confirming = $state.raw<FixPlan | null>(null)
-  let confirmButton = $state<HTMLButtonElement | null>(null)
-  let confirmCard = $state<HTMLElement | null>(null)
-
-  // Focus lands on the confirm button when the dialog opens, so Escape/Enter both work without
-  // reaching for the mouse. The dialog is the only thing on screen at that point. It goes back to
-  // the button that opened the dialog when the dialog closes: `confirmButton` is bound inside the
-  // `{#if}`, so it is null again the moment the dialog goes, and the effect's cleanup is the
-  // restore. Without it a keyboard user is dropped at the top of the document after every Cancel.
-  $effect(() => {
-    const el = confirmButton
-    if (!el) return undefined
-    return takeFocus(el)
-  })
-
   /**
-   * The repair summary's "Show" is a filter that ignores the severity toggle and the category
-   * chips entirely, because its whole purpose is to reach rows those are hiding. See `fixGroups`
-   * for why that matters.
-   */
-  let fixFocus = $state<FixActionCode | null>(null)
-
-  // ── derived: issue-scan job progress ──────────────────────────────────────
-  const scanJob = $derived($assetJobs.get('issue-scan'))
-
-  /**
-   * True for the whole invoke, not just while a progress event says the job is running.
-   *
-   * Same reasoning as `fixRunning` below: derived from `assetJobs` this would be false for the
-   * gap between the click and the first event from main, which on a cold scan is the discovery
-   * walk, and exactly when a user who has changed their mind reaches for Cancel. A window in
-   * which the button is not there yet is a window in which the app looks stuck.
-   */
-  let scanRunning = $state(false)
-  let scanCanceling = $state(false)
-  /** Left behind by a stopped scan, so it says so instead of just going quiet. */
-  let scanCanceled = $state(false)
-  const scanning = $derived(scanRunning || scanJob?.status === 'running')
-
-  // ── derived: explained, filtered and grouped rows ──────────────────────────
-  const explainedRows = $derived(
-    rows.map((row): ExplainedRow => {
-      // Description is passed because missingValue's severity depends on it, and platform
-      // because badVideo's does.
-      const { label, meaning, group, severity } = explainIssue(row.code, row.description, platform)
-      return {
-        ...row,
-        label,
-        meaning,
-        group,
-        severity,
-        detail: row.description.trim() === meaning.trim() ? null : row.description,
-        decision: unrepairableNote(row.code, row.description),
-        // Row-level, not code-level: `extraValue` and `invalidIni` are only fixable when the
-        // description is wording scan-chart actually wrote (the fix deletes what it parses out of
-        // it), and one action covers both `invalidIni` and `multipleIniFiles`. Asking
-        // shared/issue-fixes.ts is what keeps this answer identical to the one main will give.
-        fix: fixForRow(row)
-      }
-    })
-  )
-
-  // Severity is applied before everything else, so the chip counts and the totals line
-  // always describe the list actually on screen.
-  const severityRows = $derived(explainedRows.filter((r) => shown[CARD_OF[r.severity]]))
-
-  /**
-   * What each card counts, over every row of the report rather than over the visible ones.
-   *
-   * A card whose number moved when you pressed the card beside it would be a card nobody could
-   * read the library off, which is the whole of what the strip is for.
-   */
-  const counts = $derived(countBySeverity(explainedRows))
-  const qualityCount = $derived(counts.quality.findings)
-  const portabilityCount = $derived(counts.portability.findings)
-
-  // Only categories that actually turned something up become chips: an empty
-  // "Missing files" filter is noise.
-  //
-  // 'portability' is left out on purpose. It holds exactly the rows the toggle beside these
-  // chips governs, so a category chip for it would be a second control with the same name doing
-  // a subset of the same job.
-  const groupChips = $derived(
-    ISSUE_GROUPS.filter((g) => g.id !== 'portability')
-      .map((g) => ({
-        ...g,
-        count: severityRows.filter((r) => r.group === g.id).length
-      }))
-      .filter((g) => g.count > 0)
-  )
-
-  const filteredRows = $derived(
-    groupFilter.length === 0
-      ? severityRows
-      : severityRows.filter((r) => groupFilter.includes(r.group))
-  )
-
-  // Focusing one fix bypasses BOTH filters rather than adding a third. The rows it exists to
-  // reach are exactly the ones the severity toggle is hiding, so a focus that respected the
-  // toggle would show nothing and teach the user the button is broken.
-  const visibleRows = $derived(
-    fixFocus === null ? filteredRows : explainedRows.filter((r) => r.fix?.actionCode === fixFocus)
-  )
-
-  // A category chip only exists while that category has rows, so turning quality notes off
-  // can remove the very chip that is filtering the list, leaving an empty screen and no
-  // control to undo it. Drop filters that no longer have a chip.
-  $effect(() => {
-    const available = new Set(groupChips.map((c) => c.id))
-    untrack(() => {
-      const pruned = groupFilter.filter((g) => available.has(g))
-      // Length is a sound proxy for equality only because filter can only REMOVE entries,
-      // so pruned is always a subset. Keep it that way if this is ever rewritten.
-      if (pruned.length !== groupFilter.length) groupFilter = pruned
-    })
-  })
-
-  /** Bucket rows by chartPath, preserving first-seen order. */
-  function byChart(source: ExplainedRow[]): [string, ExplainedRow[]][] {
-    const order: string[] = []
-    const buckets: Record<string, ExplainedRow[]> = {}
-    for (const row of source) {
-      if (!buckets[row.chartPath]) {
-        order.push(row.chartPath)
-        buckets[row.chartPath] = []
-      }
-      buckets[row.chartPath].push(row)
-    }
-    return order.map((p) => [p, buckets[p]])
-  }
-
-  // Two levels: a plain-language category section, then one card per affected chart.
-  const sections = $derived(
-    ISSUE_GROUPS.map((g) => {
-      const groupRows = visibleRows.filter((r) => r.group === g.id)
-      return { ...g, charts: byChart(groupRows), count: groupRows.length }
-    }).filter((s) => s.count > 0)
-  )
-
-  const chartCount = $derived(new Set(visibleRows.map((r) => r.chartPath)).size)
-  const issueCount = $derived(visibleRows.length)
-
-  // ── derived: what Encore can repair ───────────────────────────────────────
-  /**
-   * **This is the answer to the discoverability trap, and it is why it reads every row.**
-   *
-   * `extraValue` and `albumArtSize` are both in `QUALITY_CODES`, so the "Charting quality notes"
-   * toggle hides them, and they are the two largest fixes in the milestone. Measured over the
-   * 219-chart reference library: 61 charts have a repairable row, and **54 of them have no
-   * repairable row that survives the toggle being off**. Ship the buttons only on visible rows and
-   * a user who never touches that toggle never learns that 39 of their covers can be resized.
-   * (An earlier draft of this comment said "62 of the 71", which is 39 + 23 and 39 + 23 + 6 + 2:
-   * per-code chart counts added up. Charts carry more than one code, so those sums overcount; the
-   * distinct-chart figures are the ones above.)
-   *
-   * The toggle is not the thing to change: it correctly suppresses ~24,000 un-actionable lint
-   * rows, and defaulting it on would bury the tab in noise. So this summary is computed from
-   * `explainedRows` (every row of the report, before severity, before category chips, before
-   * anything) and its Show button reaches those rows directly.
-   */
-  /** One action, the rows it covers and the charts they sit in. Named so a snippet can take one. */
-  interface FixGroup {
-    actionCode: FixActionCode
-    title: string
-    /**
-     * The severity of the rows in this group, which is the same for all of them: an action
-     * covers one or two codes, and the only code whose severity moves with the platform is
-     * `badVideo`, whose action covers nothing else. It is what separates a repair from a
-     * conversion of something that is not broken here.
-     */
-    severity: IssueSeverity
-    rows: ExplainedRow[]
-    chartPaths: string[]
-  }
-
-  const fixGroups = $derived.by(() => {
-    // Plain arrays rather than a Map keyed by code: there are four actions at most, so `find` is
-    // cheaper than it looks, and a Map mutated inside a derived is the kind of thing
-    // svelte/prefer-svelte-reactivity exists to catch.
-    const groups: FixGroup[] = []
-    for (const row of explainedRows) {
-      const fix = row.fix
-      if (fix === null) continue
-      let group = groups.find((g) => g.actionCode === fix.actionCode)
-      if (group === undefined) {
-        group = {
-          actionCode: fix.actionCode,
-          title: fix.title,
-          severity: row.severity,
-          rows: [],
-          chartPaths: []
-        }
-        groups.push(group)
-      }
-      group.rows.push(row)
-      if (!group.chartPaths.includes(row.chartPath)) group.chartPaths.push(row.chartPath)
-    }
-    return groups
-  })
-
-  /**
-   * The two halves of the summary, split by whether the rows behind an action are faults here.
-   *
-   * A `badVideo` group on Windows is an offer, not a repair: those charts play. Counting it under
-   * "Encore can fix N of these charts" would put the fault framing back one line above the row
-   * that just stopped claiming it.
-   */
-  const repairGroups = $derived(fixGroups.filter((g) => g.severity !== 'portability'))
-  const portabilityGroups = $derived(fixGroups.filter((g) => g.severity === 'portability'))
-
-  /** What converting is for, when it is not a repair. Null on Linux, where it is one. */
-  const conversionPurpose = $derived(videoConversionPurpose(platform))
-
-  const fixableChartCount = $derived(
-    new Set(
-      explainedRows
-        .filter((r) => r.fix !== null && r.severity !== 'portability')
-        .map((r) => r.chartPath)
-    ).size
-  )
-
-  const portabilityChartCount = $derived(
-    new Set(portabilityGroups.flatMap((g) => g.chartPaths)).size
-  )
-
-  /**
-   * How many repairable charts the current filters are keeping off screen entirely.
-   *
-   * Said out loud in the summary rather than left for the user to infer. "Encore can repair 39 of
-   * these charts" is only useful if it also explains why none of them are in the list below it.
-   */
-  const hiddenFixableCount = $derived.by(() => {
-    // Counted in charts, because the line above it is counted in charts. A chart with two
-    // repairable rows of which one is on screen is not hidden.
-    // Portability rows are excluded from both sides: they are not counted in the line this
-    // number qualifies, and they are kept off screen by design rather than by a filter the user
-    // set, so reporting them as hidden would be an answer to a question nobody asked.
-    const repairable = (r: ExplainedRow): boolean => r.fix !== null && r.severity !== 'portability'
-    const onScreen = new Set(visibleRows.filter(repairable).map((r) => r.chartPath))
-    const everywhere = new Set(explainedRows.filter(repairable).map((r) => r.chartPath))
-    let hidden = 0
-    for (const chartPath of everywhere) if (!onScreen.has(chartPath)) hidden += 1
-    return hidden
-  })
-
-  const availabilityByCode = $derived(new Map((fixable ?? []).map((f) => [f.code, f])))
-
-  /** Whether a fix can run right now. False while `issues:fixable` has not answered. */
-  function fixReady(actionCode: FixActionCode): boolean {
-    return availabilityByCode.get(actionCode)?.available === true
-  }
-
-  /** Why a fix cannot run, in main's own words, or null. */
-  function fixBlockedReason(actionCode: FixActionCode): string | null {
-    const entry = availabilityByCode.get(actionCode)
-    if (entry === undefined || entry.available) return null
-    return entry.reason ?? 'Encore cannot run this fix right now.'
-  }
-
-  // ── fix run ───────────────────────────────────────────────────────────────
-  /**
-   * True for the whole run, not just while a chart is in flight.
-   *
-   * Derived from `fixActive` it would flicker false between two charts of a batch and let a
-   * second run start in the gap. It is a property of the run, so it is state of the run.
+   * True for the whole run, not just while a chart is in flight. Derived from `fixActive` it
+   * would flicker false between two charts of a batch and let a second run start in the gap.
    */
   let fixRunning = $state(false)
 
   /**
-   * The active chart's progress, and only while it is genuinely running.
-   *
-   * `assetJobs` keeps terminal entries so a finished job can still show its last line, which
-   * means a second fix on a chart already fixed once would open on the previous run's
-   * finished "complete" at 100%. Reading only the running status costs a moment of "starting"
-   * and never shows a percent that belongs to something that already finished.
+   * The active chart's progress, and only while it is running. `assetJobs` keeps terminal
+   * entries, so a second fix on a chart fixed once would otherwise open on the last run's 100%.
    */
   const fixJob = $derived(
     fixActive === null ? undefined : $assetJobs.get(`fix:${fixActive.chartPath}`)
@@ -461,55 +576,35 @@
   const ffmpegJob = $derived($assetJobs.get('sidecar:ffmpeg'))
   const ffmpegInstalling = $derived(ffmpegJob?.status === 'running')
 
-  const asMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err))
-
-  /**
-   * Two rows are the same finding when all four fields match.
-   *
-   * Not identity: a fix replaces its chart's rows with fresh objects from main, so a row queued
-   * before that point is a different object describing the same thing. Not a unique key either,
-   * since scan-chart really does emit byte-identical rows (see the duplicate-findings test), but
-   * two identical rows are two spellings of one repair, and treating them as one is right here.
-   */
-  function sameRow(a: ChartIssueRow, b: ChartIssueRow): boolean {
-    return (
-      a.chartPath === b.chartPath &&
-      a.kind === b.kind &&
-      a.code === b.code &&
-      a.description === b.description
-    )
+  /** The plan awaiting confirmation. Null when no dialog is open. */
+  interface FixPlan {
+    rows: HealthRow[]
+    title: string
   }
+  let confirming = $state.raw<FixPlan | null>(null)
+  let confirmButton = $state<HTMLButtonElement | null>(null)
+  let confirmCard = $state<HTMLElement | null>(null)
+  /** The repair whose rows are being gathered for a confirmation, so its button can say so. */
+  let gathering = $state<FixActionCode | null>(null)
 
-  /**
-   * Swap one chart's rows for the ones main returned after fixing it.
-   *
-   * The whole point of `issues:fix` resolving with rows: the library report takes 3.4 s and
-   * re-running it after each of six video conversions would be 20 s spent learning what the
-   * per-chart re-scan has already said. The fresh rows land where the chart's first row was, so
-   * the list does not reorder itself under the user mid-batch.
-   */
-  function replaceChartRows(chartPath: string, fresh: ChartIssueRow[]): void {
-    const next: ChartIssueRow[] = []
-    let placed = false
-    for (const row of rows) {
-      if (row.chartPath !== chartPath) {
-        next.push(row)
-        continue
-      }
-      if (!placed) {
-        next.push(...fresh)
-        placed = true
-      }
-    }
-    rows = next
-  }
+  // Focus lands on the confirm button when the dialog opens and goes back to the button that
+  // opened it when it closes: `confirmButton` is bound inside the `{#if}`, so it is null again
+  // the moment the dialog goes, and the effect's cleanup is the restore.
+  $effect(() => {
+    const el = confirmButton
+    if (!el) return undefined
+    return takeFocus(el)
+  })
 
   /**
    * Run a plan, one row at a time, and report honestly about all of it.
    *
    * A failure does not abandon the rest: with 39 covers queued, one chart whose art has been
-   * deleted since the scan should cost that chart, not the other 38. A cancel does stop
+   * deleted since the check should cost that chart, not the other 38. A cancel does stop
    * everything, because that is what the user asked for.
+   *
+   * Nothing here touches the lists on screen. Main stores what each repair found and says the
+   * report changed; `healthRevision` moving is what re-reads the open lists.
    */
   async function runFixes(plan: FixPlan): Promise<void> {
     if (fixRunning) return
@@ -520,31 +615,31 @@
     fixTotal = plan.rows.length
     fixDone = 0
     const fixedCharts: string[] = []
+    // What each chart repaired in this run reported afterwards. A queued row missing from its
+    // chart's fresh findings was cleared by an earlier repair: fixing one `invalidIni` row also
+    // clears the `multipleIniFiles` row beside it, and trying the second would fail on a chart
+    // that had just been repaired.
+    const after: Record<string, ChartIssueRow[]> = {}
 
     for (const queued of plan.rows) {
       if (fixCanceling) break
-      // Skipped rather than attempted: fixing one `invalidIni` row also clears the
-      // `multipleIniFiles` row beside it, and a batch that then tried the second would fail on a
-      // chart it had just repaired.
-      if (!rows.some((row) => sameRow(row, queued))) {
+      const fresh = after[queued.chartPath]
+      if (fresh !== undefined && !fresh.some((row) => sameFinding(row, queued))) {
         fixDone += 1
         continue
       }
       fixActive = queued
       try {
-        // Stripped to the four fields the row really is: the queue holds explained rows, and the
-        // label, meaning and fix hanging off them are this view's business, not main's.
-        const fresh = await encore().issuesFix({
+        // The four fields a finding is, built fresh: the rest of a row is this page's business.
+        after[queued.chartPath] = await encore().issuesFix({
           chartPath: queued.chartPath,
           kind: queued.kind,
           code: queued.code,
           description: queued.description
         })
-        replaceChartRows(queued.chartPath, fresh)
         if (!fixedCharts.includes(queued.chartPath)) fixedCharts.push(queued.chartPath)
       } catch (err) {
-        // A cancel arrives as a rejection too. It is not a failure and does not belong in the
-        // failure list; the user knows, they pressed the button.
+        // A cancel arrives as a rejection too. It is not a failure; the user pressed the button.
         if (!fixCanceling) {
           fixFailures = [...fixFailures, { chartPath: queued.chartPath, message: asMessage(err) }]
         }
@@ -554,98 +649,22 @@
       }
     }
 
-    const fixedLabel = `FIXED ${fixedCharts.length} CHART${fixedCharts.length === 1 ? '' : 'S'}`
-    const failedLabel = fixFailures.length > 0 ? `, ${fixFailures.length} FAILED` : ''
-    fixSummary = fixCanceling ? `STOPPED. ${fixedLabel}${failedLabel}` : fixedLabel + failedLabel
+    const fixedLabel = `Fixed ${countOf(fixedCharts.length, 'chart')}`
+    const failedLabel = fixFailures.length > 0 ? `, ${fixFailures.length} failed` : ''
+    fixSummary = fixCanceling ? `Stopped. ${fixedLabel}${failedLabel}` : fixedLabel + failedLabel
     fixCanceling = false
     fixRunning = false
     fixTotal = 0
     fixDone = 0
-    // After the run, not during it: the panel is what the user reaches for when they look at the
-    // result and dislike it, and redrawing it after every chart would move the buttons under a
-    // cursor mid-batch.
+    // After the run, not during it: the undo list is what the user reaches for when they look
+    // at the result, and redrawing it after every chart would move buttons under a cursor.
     await loadBackups()
   }
 
-  // ── undo ──────────────────────────────────────────────────────────────────
   /**
-   * The repairs that can still be taken back, newest first.
-   *
-   * Here rather than only in Settings because this is where the repair happened: a user who has
-   * just converted six videos and does not like the result is looking at this screen, and an undo
-   * they have to go and find in another tab is an undo they will not find. Settings shows the
-   * total and offers to clear it, which is a different question (how much disk is this costing)
-   * and belongs where the rest of the housekeeping is.
-   *
-   * Empty is the normal state, and draws nothing at all: a permanently visible "0 repairs can be
-   * undone" would be a panel that is noise for everyone who has never pressed Fix.
-   */
-  let backups = $state.raw<FixBackup[]>([])
-  let undoingId = $state<string | null>(null)
-  /**
-   * Why an undo was refused, against the entry that refused.
-   *
-   * Kept per id rather than as one message, because the interesting refusal ("this chart has
-   * changed since the repair") is about one entry in a list of several, and a single error line
-   * above the list would not say which.
-   */
-  let undoErrors = $state.raw<Record<string, string>>({})
-  /** How many are listed before the rest are summarised. Six conversions is one plan's worth. */
-  const UNDO_VISIBLE = 6
-  let showAllBackups = $state(false)
-  const visibleBackups = $derived(showAllBackups ? backups : backups.slice(0, UNDO_VISIBLE))
-
-  /**
-   * Which of the restore's phases the running undo is in, or null.
-   *
-   * Read from the shared asset-progress store rather than tracked here, on the same terms as
-   * `fixJob`: main is the only thing that knows whether it is checking the chart, hashing its copy
-   * or rebuilding an archive, and putting a 159 MB video back is long enough to be worth saying.
-   * Falls back to a plain label when no event has arrived yet.
-   */
-  const undoJob = $derived(undoingId === null ? undefined : $assetJobs.get(`undo:${undoingId}`))
-  const undoPhase = $derived(undoJob?.status === 'running' ? undoJob.phase : null)
-
-  async function loadBackups(): Promise<void> {
-    try {
-      backups = (await encore().backupsList()).backups
-    } catch {
-      // Left as it was. An undo panel that cannot be listed is worth less than a wrong one: the
-      // repairs themselves are unaffected and the entries are still on disk.
-    }
-  }
-
-  /**
-   * Put one repair back.
-   *
-   * Main refuses rather than restoring when the chart has changed since (see issues/restore.ts),
-   * and that refusal is a sentence the user needs to read, not a failure to retry. It is shown
-   * against the entry and the entry stays, so the undo is still there once they have moved
-   * whatever changed out of the way.
-   */
-  async function undoBackup(backup: FixBackup): Promise<void> {
-    if (undoingId !== null || fixRunning) return
-    undoingId = backup.id
-    undoErrors = Object.fromEntries(Object.entries(undoErrors).filter(([id]) => id !== backup.id))
-    try {
-      const { chartPath, rows: fresh } = await encore().backupsRestore(backup.id)
-      // The same in-place update a fix does: the chart's rows come back from main, and the
-      // library-wide report, which takes 3.4 s, is not re-run to learn what they already say.
-      replaceChartRows(chartPath, fresh)
-    } catch (err) {
-      undoErrors = { ...undoErrors, [backup.id]: asMessage(err) }
-    } finally {
-      undoingId = null
-      await loadBackups()
-    }
-  }
-
-  /**
-   * Stop the run: abort the chart being converted, and abandon what is queued behind it.
-   *
-   * Only the video conversion can actually be interrupted mid-flight. The others are a few
-   * milliseconds of file writing and will have finished before the click lands, so for those
-   * this reads as "stop after this one", which is what the button says.
+   * Stop the run: abort the chart being converted, and abandon what is queued behind it. Only
+   * the video conversion can be interrupted mid-flight; for the others this is "stop after this
+   * one", which is what the button says.
    */
   async function cancelFixes(): Promise<void> {
     if (!fixRunning) return
@@ -660,35 +679,51 @@
     }
   }
 
-  // ── confirmation ──────────────────────────────────────────────────────────
   /**
-   * What to call a plan.
-   *
-   * One chart can carry two different repairs (an oversized cover and a stray difficulty
-   * rating), and its "Fix all" covers both. Naming such a plan after whichever row happened to
-   * come first would put a heading on the dialog that describes half of what it is about to do.
+   * What to call a plan. One chart can carry two different repairs, and naming the plan after
+   * whichever came first would head the dialog with half of what it is about to do.
    */
-  function planTitle(planRows: ExplainedRow[]): string {
-    const titles = [...new Set(planRows.map((r) => r.fix?.title).filter((t) => t !== undefined))]
-    return titles.length === 1 ? titles[0] : `${planRows.length} fixes on this chart`
+  function planTitle(rows: HealthRow[]): string {
+    const titles = [...new Set(rows.map((row) => fixForRow(row)?.title).filter(Boolean))]
+    return titles.length === 1 ? (titles[0] ?? '') : `${rows.length} fixes`
   }
 
-  function confirmRow(row: ExplainedRow): void {
-    if (row.fix === null) return
-    confirming = { rows: [row], title: row.fix.title }
+  /** Confirm the repairable rows of one chart: one row, or every row of the entry. */
+  function confirmEntry(entry: ChartEntry): void {
+    const rows = repairable(entry)
+    if (rows.length === 0) return
+    confirming = { rows, title: planTitle(rows) }
   }
 
-  /** Every repairable row for one chart, from the rows on screen for it. */
-  function confirmChart(chartFixes: ExplainedRow[]): void {
-    if (chartFixes.length === 0) return
-    confirming = { rows: chartFixes, title: planTitle(chartFixes) }
-  }
-
-  /** Every repairable row of one kind, across the whole report, filters included or not. */
-  function confirmGroup(actionCode: FixActionCode): void {
-    const group = fixGroups.find((g) => g.actionCode === actionCode)
-    if (group === undefined) return
-    confirming = { rows: group.rows, title: group.title }
+  /**
+   * Confirm every finding one repair covers, across the whole report.
+   *
+   * The rows are gathered here, on the press, five hundred at a time: a repair's own findings
+   * are a few hundred on a real library, and they are the queue the run works through, so they
+   * have to be in hand before the confirmation can say how many charts it is about.
+   */
+  async function confirmGroup(group: RepairGroup): Promise<void> {
+    if (gathering !== null || fixRunning) return
+    gathering = group.action
+    actionError = null
+    try {
+      const rows: HealthRow[] = []
+      for (;;) {
+        const part = await fetchHealthRows({
+          ...repairRequest(group),
+          offset: rows.length,
+          limit: HEALTH_ROWS_LIMIT_MAX
+        })
+        rows.push(...part.rows)
+        if (part.rows.length === 0 || rows.length >= part.total) break
+      }
+      const covered = rows.filter((row) => row.fixable === group.action && fixForRow(row) !== null)
+      if (covered.length > 0) confirming = { rows: covered, title: group.title }
+    } catch (err) {
+      actionError = asMessage(err)
+    } finally {
+      gathering = null
+    }
   }
 
   function startConfirmed(): void {
@@ -698,16 +733,13 @@
   }
 
   /**
-   * Whether the plan on screen is only a conversion of things that are not broken here.
-   *
-   * `every`, not `some`: a chart whose two repairable rows are one bad cover and one mp4 video is
-   * being repaired, and the confirmation should say so. Only a plan made entirely of portability
-   * rows gets the softer verb.
+   * Whether the plan on screen only converts things that are not broken here. `every`, not
+   * `some`: a plan that also repairs a bad cover is a repair, and should say so.
    */
   const confirmIsConversion = $derived(
     confirming !== null &&
       confirming.rows.length > 0 &&
-      confirming.rows.every((r) => r.severity === 'portability')
+      confirming.rows.every((row) => row.severity === 'portability')
   )
 
   /** The distinct charts a plan touches, in order, for the confirmation's list. */
@@ -722,27 +754,24 @@
         chart = { chartPath: row.chartPath, sentences: [] }
         charts.push(chart)
       }
-      // Two rows of one chart often carry the same sentence (two stray .ini files, say); the
-      // confirmation should list what will happen, not repeat itself.
+      // Two rows of one chart often carry the same sentence; the list says what will happen
+      // and does not repeat itself.
       if (!chart.sentences.includes(sentence)) chart.sentences.push(sentence)
     }
     return charts
   })
 
   /**
-   * How long the user is committing to, when that is worth saying out loud.
-   *
-   * Only conversion is slow enough to need this, and it is counted per video rather than per
-   * chart in the plan: a mixed plan that converts one background and resizes a cover is a minute
-   * of work, not two.
+   * How long the user is committing to, when that is worth saying. Only conversion is slow
+   * enough, and it is counted per video and not per chart in the plan.
    */
   const confirmDuration = $derived.by(() => {
-    const charts = (confirming?.rows ?? []).filter((r) => r.fix?.actionCode === 'badVideo').length
-    if (charts === 0) return null
+    const videos = (confirming?.rows ?? []).filter((row) => row.fixable === 'badVideo').length
+    if (videos === 0) return null
     const { min, max } = VIDEO_CONVERSION_SECONDS
-    if (charts === 1) return `Converting takes about ${min} to ${max} seconds.`
-    const low = Math.round((min * charts) / 60)
-    const high = Math.round((max * charts) / 60)
+    if (videos === 1) return `Converting takes about ${min} to ${max} seconds.`
+    const low = Math.round((min * videos) / 60)
+    const high = Math.round((max * videos) / 60)
     return (
       `Converting takes about ${min} to ${max} seconds per chart, so this run will take roughly ` +
       `${low === high ? `${low}` : `${low} to ${high}`} minute${high === 1 ? '' : 's'}. ` +
@@ -750,15 +779,12 @@
     )
   })
 
-  // ── ffmpeg ────────────────────────────────────────────────────────────────
+  /** What converting is for, when it is not a repair. Null on Linux, where it is one. */
+  const conversionPurpose = $derived(videoConversionPurpose(platform))
+
   /**
-   * Install ffmpeg from the row that needs it.
-   *
-   * Not a link to Settings: the user is looking at six charts whose backgrounds do not play and
-   * a sentence saying why, and the answer to "so install it" is a button, not a tab to go and
-   * work it out in. Main invalidates its cached ffmpeg lookup as part of the install
-   * (sidecars/manager.ts), so re-asking `issues:fixable` afterwards is enough to make the Fix
-   * buttons appear without restarting the app.
+   * Install ffmpeg from the row that needs it. Main invalidates its cached lookup as part of
+   * the install, so asking `issues:fixable` again is enough to make the buttons appear.
    */
   async function installFfmpeg(): Promise<void> {
     ffmpegError = null
@@ -770,676 +796,913 @@
     await loadFixable()
   }
 
-  async function loadFixable(): Promise<void> {
-    try {
-      fixable = await encore().issuesFixable()
-    } catch {
-      // Left null, which draws no fix controls at all. Better than offering repairs whose
-      // availability is unknown.
-      fixable = null
-    }
-  }
+  // ── undo ──────────────────────────────────────────────────────────────────
+  /**
+   * The repairs that can still be taken back, newest first. Here because this is where the
+   * repair happened. Empty is the normal state and draws no section at all.
+   */
+  let backups = $state.raw<FixBackup[]>([])
+  let undoingId = $state<string | null>(null)
+  /** Why an undo was refused, against the entry that refused. */
+  let undoErrors = $state.raw<Record<string, string>>({})
+  /** How many are listed before the rest are summarised. Six conversions is one plan's worth. */
+  const UNDO_VISIBLE = 6
+  let showAllBackups = $state(false)
+  const visibleBackups = $derived(showAllBackups ? backups : backups.slice(0, UNDO_VISIBLE))
 
-  // ── scan ────────────────────────────────────────────────────────────────────
-  async function runScan(): Promise<void> {
-    if (scanning || fixRunning) return
-    scanError = null
-    scanCanceled = false
-    scanCanceling = false
-    scanRunning = true
-    csvState = null
-    // A fresh report is a fresh set of rows; a summary and failures from the last run would be
-    // describing charts that may not even be in it.
-    fixSummary = null
-    fixFailures = []
+  /** Which of the restore's phases the running undo is in, from main's own events, or null. */
+  const undoJob = $derived(undoingId === null ? undefined : $assetJobs.get(`undo:${undoingId}`))
+  const undoPhase = $derived(undoJob?.status === 'running' ? undoJob.phase : null)
+
+  async function loadBackups(): Promise<void> {
     try {
-      rows = await encore().issuesScan()
-      hasLoaded = true
-    } catch (err) {
-      // A cancel arrives as a rejection too. Main deliberately refuses to resolve with the rows
-      // it had reached, because a partial report reads exactly like a complete one. Which of the
-      // two this is comes from the button we pressed, not from the message: the wording is
-      // main's to choose and the intent is ours to already know.
-      if (scanCanceling) scanCanceled = true
-      else scanError = err instanceof Error ? err.message : String(err)
-    } finally {
-      scanRunning = false
-      scanCanceling = false
+      backups = (await encore().backupsList()).backups
+    } catch {
+      // Left as it was. The repairs themselves are unaffected and the entries are still on disk.
     }
   }
 
   /**
-   * Stop the scan.
+   * Put one repair back.
    *
-   * What it can promise: nothing further is opened. Charts already being read finish (up to the
-   * scan's concurrency limit, and one large `.sng` is not interruptible partway), so on a big
-   * library this is "stop now", not "stop this instant". `rows` is left exactly as it was, which
-   * means a cancelled scan falls back to the last report that actually completed rather than to
-   * a truncated one.
+   * Main refuses when the chart has changed since the repair, and that refusal is a sentence
+   * the user needs to read, not a failure to retry. It is shown against the entry and the entry
+   * stays. The lists are re-read the way they are after a repair: main stores what the restore
+   * found and `healthRevision` moves.
    */
-  async function cancelScan(): Promise<void> {
-    if (!scanning || scanCanceling) return
-    scanCanceling = true
+  async function undoBackup(backup: FixBackup): Promise<void> {
+    if (undoingId !== null || fixRunning) return
+    undoingId = backup.id
+    undoErrors = Object.fromEntries(Object.entries(undoErrors).filter(([id]) => id !== backup.id))
     try {
-      await encore().issuesScanCancel()
+      await encore().backupsRestore(backup.id)
     } catch (err) {
-      // The cancel itself failed, so the scan is still running and the button must come back.
-      scanCanceling = false
-      scanError = asMessage(err)
+      undoErrors = { ...undoErrors, [backup.id]: asMessage(err) }
+    } finally {
+      undoingId = null
+      await loadBackups()
     }
   }
 
-  // ── filter chips ─────────────────────────────────────────────────────────
-  function toggleGroup(group: IssueGroupId): void {
-    groupFilter = groupFilter.includes(group)
-      ? groupFilter.filter((g) => g !== group)
-      : [...groupFilter, group]
+  // ── outdated charts ───────────────────────────────────────────────────────
+  const status = $derived($updateStatus)
+  /** True from the press until the check's promise settles, for the reason `checkAsked` is. */
+  let updateAsked = $state(false)
+  let updateStopping = $state(false)
+  const updateRunning = $derived(updateAsked || (status !== null && status.running !== null))
+
+  async function checkUpdates(): Promise<void> {
+    if (updateRunning) return
+    updateAsked = true
+    updateStopping = false
+    try {
+      await checkLibraryUpdates()
+    } finally {
+      updateAsked = false
+      updateStopping = false
+    }
   }
+
+  async function stopUpdates(): Promise<void> {
+    if (!updateRunning || updateStopping) return
+    updateStopping = true
+    try {
+      await cancelLibraryUpdates()
+    } catch {
+      updateStopping = false
+    }
+  }
+
+  $effect(() => {
+    if (status !== null && status.running === null && !updateAsked) updateStopping = false
+  })
+
+  // The list is read when its section first opens and kept in step by the store from then on.
+  $effect(() => {
+    if (!open.outdated) return
+    untrack(() => {
+      if ($outdated === null) void loadOutdated()
+    })
+  })
+
+  /** Offers queued from this page, by md5, until the downloads store reports them itself. */
+  let queued = $state.raw<string[]>([])
+  /** Why queueing an offer failed, against the offer. */
+  let queueErrors = $state.raw<Record<string, string>>({})
+
+  /**
+   * Queue one offer through the download path every other download takes.
+   *
+   * Only an offer with room for it. The download path refuses a destination that exists, so
+   * queueing one that is taken would be a download that fails a moment later with "already in
+   * your library"; the offer's own line says what is in the way. Nothing is removed or written
+   * over by this, here or in main: the copy the user has stays where it is.
+   */
+  async function queueUpdate(offer: UpdateOffer): Promise<void> {
+    if (offerRoom(offer) !== 'free') return
+    const md5 = offer.download.md5
+    queueErrors = Object.fromEntries(Object.entries(queueErrors).filter(([key]) => key !== md5))
+    try {
+      await encore().downloadAdd(offer.download)
+      if (!queued.includes(md5)) queued = [...queued, md5]
+    } catch (err) {
+      queueErrors = { ...queueErrors, [md5]: asMessage(err) }
+    }
+  }
+
+  /** Where a queued offer has got to, or null when it is not in the queue. */
+  function downloadLine(offer: UpdateOffer): string | null {
+    const job = $downloads.find((item) => item.md5 === offer.download.md5)
+    if (job !== undefined) {
+      if (job.status === 'queued') return 'Queued'
+      if (job.status === 'running') {
+        return job.percent === null ? 'Downloading' : `Downloading ${job.percent}%`
+      }
+      if (job.status === 'done') return 'Downloaded'
+      if (job.status === 'error') return `Failed: ${job.message ?? 'the download did not finish'}`
+      return null
+    }
+    return queued.includes(offer.download.md5) ? 'Queued' : null
+  }
+
+  function offerFacts(offer: UpdateOffer): string {
+    const facts = [`${offer.remote.noteCount.toLocaleString()} notes`]
+    if (offer.remote.modifiedTime) facts.push(`modified ${offer.remote.modifiedTime.slice(0, 10)}`)
+    if (offer.remote.hasVideoBackground) facts.push('video')
+    return facts.join(' · ')
+  }
+
+  const outdatedName = (chart: OutdatedChart): string =>
+    stripRichText(chart.name) || fallbackChartName(chart.path)
+
+  // ── missing assets ────────────────────────────────────────────────────────
+  let missing = $state.raw<MissingAssets | null>(null)
+  let missingError = $state<string | null>(null)
+
+  async function loadMissing(): Promise<void> {
+    try {
+      missing = await countMissingAssets()
+      missingError = null
+    } catch (err) {
+      missingError = asMessage(err)
+    }
+  }
+
+  // ── missing details ───────────────────────────────────────────────────────
+  /**
+   * Charts with a blank title, artist, album, genre, year or charter.
+   *
+   * Read off the catalog and not off the report, because the editor needs the catalog's row and
+   * writes the catalog when it saves: the count is right the moment an edit is.
+   */
+  let detailsCount = $state<number | null>(null)
+  let detailsError = $state<string | null>(null)
+  let detailRows = $state.raw<ChartRecord[]>([])
+  let detailsLoading = $state(false)
+
+  async function loadDetailsCount(): Promise<void> {
+    try {
+      const count: unknown = await encore().catalogCount({ missingDetails: true })
+      if (typeof count !== 'number') throw new Error('Missing details: invalid answer')
+      detailsCount = count
+      detailsError = null
+    } catch (err) {
+      detailsError = asMessage(err)
+    }
+  }
+
+  async function loadDetails(limit: number, offset: number): Promise<void> {
+    if (detailsLoading) return
+    detailsLoading = true
+    try {
+      const page = await encore().catalogQuery({ missingDetails: true, limit, offset })
+      detailRows = offset === 0 ? page : [...detailRows, ...page]
+      detailsError = null
+    } catch (err) {
+      detailsError = asMessage(err)
+    } finally {
+      detailsLoading = false
+    }
+  }
+
+  $effect(() => {
+    if (!open.details) return
+    untrack(() => {
+      if (detailRows.length === 0) void loadDetails(PAGE, 0)
+    })
+  })
 
   // ── CSV export ────────────────────────────────────────────────────────────
-  // Exports what the user SEES: when category chips are active, only the
-  // filtered rows go out, and the SAVED line reports the exported row count.
-  // Both the raw code and its human label ship, so the file stays greppable
-  // while still being readable by someone who has never seen scan-chart.
+  type CsvState =
+    | { status: 'saved'; path: string; rowCount: number }
+    | { status: 'canceled' }
+    | { status: 'error'; message: string }
+    | null
+  let csvState = $state<CsvState>(null)
+  let exporting = $state(false)
+
+  /**
+   * Export the whole report, and read it across the boundary on this press and no other.
+   *
+   * Both the raw code and its label go out, so the file stays greppable while still being
+   * readable by someone who has never seen scan-chart.
+   */
   async function exportCsv(): Promise<void> {
-    const exportRows = visibleRows
-    if (exportRows.length === 0) return
+    if (exporting) return
+    exporting = true
     csvState = null
-    const csvRows: string[][] = [
-      ['chartPath', 'category', 'kind', 'code', 'label', 'meaning', 'description']
-    ]
-    for (const row of exportRows) {
-      csvRows.push([
-        row.chartPath,
-        row.group,
-        row.kind,
-        row.code,
-        row.label,
-        row.meaning,
-        row.description
-      ])
-    }
-    const content = toCsv(csvRows)
-    // Any withholding (category chips or hidden quality notes) makes the row count worth
-    // reporting, so a much smaller file than the headline issue count is never a surprise.
-    const filtered =
-      groupFilter.length > 0 ||
-      fixFocus !== null ||
-      (!shown.broken && counts.blocking.findings > 0) ||
-      (!shown.notes && qualityCount > 0) ||
-      (!shown.portability && portabilityCount > 0)
     try {
-      const path = await encore().saveTextFile({ defaultName: 'encore-issues.csv', content })
+      const report = await encore().issuesLast()
+      if (report === null) throw new Error('No check has finished yet.')
+      const csvRows: string[][] = [
+        ['chartPath', 'category', 'kind', 'code', 'label', 'meaning', 'description', 'severity']
+      ]
+      for (const row of report) {
+        const { label, meaning, group, severity } = explainIssue(
+          row.code,
+          row.description,
+          platform
+        )
+        csvRows.push([
+          row.chartPath,
+          group,
+          row.kind,
+          row.code,
+          label,
+          meaning,
+          row.description,
+          severity
+        ])
+      }
+      const path = await encore().saveTextFile({
+        defaultName: 'encore-issues.csv',
+        content: toCsv(csvRows)
+      })
       csvState =
-        path === null
-          ? { status: 'canceled' }
-          : { status: 'saved', path, rowCount: filtered ? exportRows.length : null }
+        path === null ? { status: 'canceled' } : { status: 'saved', path, rowCount: report.length }
     } catch (err) {
-      csvState = { status: 'error', message: err instanceof Error ? err.message : String(err) }
+      csvState = { status: 'error', message: asMessage(err) }
+    } finally {
+      exporting = false
     }
   }
 
-  /**
-   * Hand the sidebar the one number it can honestly draw about this report.
-   *
-   * Published from here because this is where the rows already are: main's cache is null until a
-   * scan completes in this launch, and reading it to count it copies the whole report across the
-   * boundary. Only written once a report has actually loaded, so a mount that finds nothing
-   * cached leaves a figure an earlier scan published alone rather than blanking it for the frames
-   * before `issuesLast` answers.
-   */
-  $effect(() => {
-    if (hasLoaded) issueTally.set({ brokenCharts: counts.blocking.charts })
-  })
-
-  // ── mount: load last report if one exists ────────────────────────────────
-  onMount(() => {
-    void encore()
-      .issuesLast()
-      .then((last) => {
-        if (last !== null) {
-          rows = last
-          hasLoaded = true
-        }
-      })
-      .catch(() => {
-        // Not critical; the user can run a fresh scan
-      })
-    // Asked once, before any row is drawn: availability is a property of the machine, not of a
-    // row, and 24,151 rows are not going to ask it each.
-    void loadFixable()
-    // Backups outlive the session, so a repair made yesterday is still undoable today and has to
-    // be listed without the user repeating the scan that produced it.
-    void loadBackups()
-  })
-
-  // ── progress line ─────────────────────────────────────────────────────────
-  // 'canceled' is null here for the same reason 'done' is: both are said better elsewhere, by
-  // the report itself, and by the SCAN CANCELED line below, which also has to explain that the
-  // list underneath belongs to an earlier scan.
-  const progressLine = $derived(
-    scanJob
-      ? scanJob.status === 'running'
-        ? `${scanJob.phase}${scanJob.percent != null ? ` · ${scanJob.percent}%` : ''}`
-        : scanJob.status === 'done' || scanJob.status === 'canceled'
-          ? null
-          : (scanJob.message ?? scanJob.phase)
-      : null
+  // ── tiles ─────────────────────────────────────────────────────────────────
+  /** A check has finished, so a count read off the summary is a count and not a blank. */
+  const checked = $derived(summary !== null && summary.checkedAt !== null)
+  const brokenCount = $derived(checked && summary ? summary.brokenCharts : null)
+  const repairCount = $derived(checked && summary ? summary.fixable.charts : null)
+  const outdatedCount = $derived(status === null ? null : status.outdated)
+  /** Asked about at least once. Until then "0 outdated" would be a claim nobody has checked. */
+  const updatesAsked = $derived(
+    status !== null && (status.checked > 0 || status.lastRunAt !== null)
   )
+  const duplicateReport = $derived($duplicates)
+  const hasDuplicates = $derived(
+    duplicateReport !== null &&
+      (duplicateReport.identical.length > 0 ||
+        duplicateReport.versions.length > 0 ||
+        duplicateReport.alternates.length > 0)
+  )
+
+  onMount(() => {
+    const stopHealth = initHealth()
+    const stopUpdateStatus = initLibraryUpdates()
+    void loadHealthBreakdown()
+    // Asked once, before any row is drawn: availability is a property of the machine.
+    void loadFixable()
+    // Backups outlive the session, so a repair made yesterday is still undoable today.
+    void loadBackups()
+    void loadMissing()
+    void loadDetailsCount()
+    const clock = setInterval(() => (now = Date.now()), 30_000)
+    return () => {
+      stopHealth()
+      stopUpdateStatus()
+      clearInterval(clock)
+    }
+  })
 </script>
 
-<div class="tools">
-  <div class="toolbar">
-    <!-- Blocked during a run as well as during a scan: a re-scan would replace the very rows the
-         queue is working through. -->
-    <button class="btn-primary" disabled={scanning || fixRunning} onclick={() => void runScan()}>
-      {scanning ? 'Scanning…' : 'Scan library for issues'}
-    </button>
-    <!-- Only while a scan is actually in flight. A permanently present Cancel would be a control
-         that does nothing most of the time, and the button beside it already says "Scanning…". -->
-    {#if scanning}
-      <button class="hairline" disabled={scanCanceling} onclick={() => void cancelScan()}>
-        {scanCanceling ? 'Stopping…' : 'Cancel'}
-      </button>
-    {/if}
-    {#if rows.length > 0}
-      <button class="hairline" disabled={visibleRows.length === 0} onclick={() => void exportCsv()}>
-        Export CSV
-      </button>
-    {/if}
-  </div>
-
-  <!-- ── what is happening right now ─────────────────────────────────────────
-       Outside the scrolling body on purpose. Every line in this block is transient, so it costs
-       no height at rest, and the two that carry a Cancel have to stay reachable from wherever the
-       user has scrolled to. A progress line that scrolls away during the 3.4 s it describes is a
-       progress line nobody sees. -->
-  {#if progressLine}
-    <p class="progress mono">{progressLine}</p>
-  {/if}
-
-  {#if scanCanceled}
-    <!-- The second half is the part that matters: the list below did NOT come from the scan that
-         was just stopped, and saying only "canceled" would leave the user reading stale counts as
-         if they were fresh ones. -->
-    <p class="progress mono">
-      SCAN CANCELED{hasLoaded ? '. SHOWING THE LAST COMPLETED REPORT' : ''}
-    </p>
-  {/if}
-
-  {#if scanError}
-    <p class="progress mono">ERROR: {scanError}</p>
-  {/if}
-
-  {#if csvState}
-    <p class="progress mono">
-      {#if csvState.status === 'saved'}
-        SAVED {csvState.rowCount != null ? `${csvState.rowCount} ROWS ` : ''}{csvState.path}
-      {:else if csvState.status === 'canceled'}
-        CANCELED
-      {:else}
-        ERROR: {csvState.message}
-      {/if}
-    </p>
-  {/if}
-
-  {#if fixRunning}
-    <div class="fix-progress">
-      <div class="fp-line">
-        <span class="mono fp-count">
-          FIXING {Math.min(fixDone + 1, fixTotal)} OF {fixTotal}
-        </span>
-        <span class="mono fp-phase">
-          {fixPhase}{fixPercent != null ? ` · ${fixPercent}%` : ''}
-        </span>
-        <button class="hairline" disabled={fixCanceling} onclick={() => void cancelFixes()}>
-          {fixCanceling ? 'Stopping…' : 'Cancel'}
-        </button>
+<div class="health" bind:this={root}>
+  <div class="inner">
+    <!-- ── header ──────────────────────────────────────────────────────────── -->
+    <header class="head">
+      {@render ring()}
+      <div class="titles">
+        <h1>Library health</h1>
+        <p class="sub" role="status">
+          {#if face === 'reading'}
+            Reading…
+          {:else if face === 'failed'}
+            Could not be read: {$healthError}
+          {:else if summary !== null && summary.checkedAt === null}
+            {checking ? 'First check running' : 'Not checked yet. A check starts by itself.'}
+          {:else if summary !== null && summary.checkedAt !== null}
+            <span>{countOf(summary.chartsChecked, 'chart')}</span>
+            <span class="sep" aria-hidden="true">·</span>
+            <span
+              title={`${new Date(summary.checkedAt).toLocaleString()}. Checked again after every library scan.`}
+            >
+              checked {agoLabel(summary.checkedAt, now)}
+            </span>
+          {/if}
+        </p>
       </div>
-      <p class="fp-path mono">{fixActive?.chartPath}</p>
-      <!-- A real bar only when ffmpeg is reporting real progress. The other fixes are a few
-           milliseconds of file writing and have no fraction to show; a bar crawling through an
-           imagined percentage would be inventing information. -->
-      {#if fixPercent != null}
-        <div class="fp-track"><div class="fp-fill" style:width={`${fixPercent}%`}></div></div>
-      {/if}
+      <div class="head-tools">
+        {#if face === 'failed'}
+          <button class="btn" onclick={() => void loadHealthSummary()}>Try again</button>
+        {:else if checking}
+          <button class="btn" disabled={checkStopping} onclick={() => void stopCheck()}>
+            {checkStopping ? 'Stopping…' : 'Stop'}
+          </button>
+        {:else}
+          <!-- Blocked during a run of repairs: a full check replaces the report the queue is
+               working through. -->
+          <button class="btn" disabled={fixRunning} onclick={() => void checkNow()}>
+            Check now
+          </button>
+        {/if}
+      </div>
+    </header>
+
+    <!-- ── what is happening right now ───────────────────────────────────────
+         Every line here is transient, so it costs no height at rest. -->
+    {#if checking}
+      {@const run = $healthCheck}
+      <div class="live" data-live="check">
+        <div class="live-line">
+          <span class="live-what">
+            {run === null || run.kind === 'full'
+              ? 'Checking every chart'
+              : 'Checking changed charts'}
+          </span>
+          {#if run !== null && run.total > 0}
+            <span class="live-n mono">
+              {run.done.toLocaleString()} of {run.total.toLocaleString()}
+            </span>
+          {/if}
+        </div>
+        <div class="track" aria-hidden="true">
+          <div
+            class="fill"
+            class:idle={run === null || run.total === 0}
+            style:width={run !== null && run.total > 0
+              ? `${Math.round((run.done / run.total) * 100)}%`
+              : '100%'}
+          ></div>
+        </div>
+      </div>
+    {/if}
+    {#if checkStopped}
+      <p class="note" role="status">
+        Check stopped.{checked ? ' Showing the last one that finished.' : ''}
+      </p>
+    {/if}
+    {#if checkError}
+      <p class="note bad" role="alert">Check failed: {checkError}</p>
+    {/if}
+
+    {#if fixRunning}
+      <div class="live" data-live="fix">
+        <div class="live-line">
+          <span class="live-what">
+            Fixing {Math.min(fixDone + 1, fixTotal)} of {fixTotal}
+          </span>
+          <span class="live-n mono">
+            {fixPhase}{fixPercent != null ? ` · ${fixPercent}%` : ''}
+          </span>
+          <button class="btn" disabled={fixCanceling} onclick={() => void cancelFixes()}>
+            {fixCanceling ? 'Stopping…' : 'Stop'}
+          </button>
+        </div>
+        <p class="live-path mono">{fixActive?.chartPath}</p>
+        <!-- A real bar only when ffmpeg reports real progress. The other fixes are milliseconds
+             of file writing, and a bar crawling through an imagined percentage would be
+             inventing information. -->
+        {#if fixPercent != null}
+          <div class="track" aria-hidden="true">
+            <div class="fill" style:width={`${fixPercent}%`}></div>
+          </div>
+        {/if}
+      </div>
+    {/if}
+    {#if fixSummary}
+      <p class="note" role="status">{fixSummary}</p>
+    {/if}
+    {#each fixFailures.slice(0, 5) as failure (failure.chartPath + failure.message)}
+      <p class="note bad">Failed {failure.chartPath}: {failure.message}</p>
+    {/each}
+    {#if fixFailures.length > 5}
+      <p class="note bad">and {fixFailures.length - 5} more failed</p>
+    {/if}
+    {#if ffmpegError}
+      <p class="note bad" role="alert">ffmpeg: {ffmpegError}</p>
+    {/if}
+    {#if actionError}
+      <p class="note bad" role="alert">{actionError}</p>
+    {/if}
+    {#if removed}
+      <p class="note" role="status">{removed}</p>
+    {/if}
+
+    <!-- ── tiles ─────────────────────────────────────────────────────────────
+         One for each section below, and the way into it. -->
+    <div class="tiles">
+      {@render tile(
+        'broken',
+        'Broken',
+        brokenCount,
+        'danger',
+        brokenCount === null
+          ? 'Not checked yet'
+          : brokenCount === 0
+            ? 'Every chart can be read'
+            : 'Replace or remove these'
+      )}
+      {@render tile(
+        'repairs',
+        'Repairable',
+        repairCount,
+        'warning',
+        repairCount === null
+          ? 'Not checked yet'
+          : repairCount === 0
+            ? 'Nothing to repair'
+            : 'One press, and undoable'
+      )}
+      {@render tile(
+        'duplicates',
+        'Duplicates',
+        $repeatedCharts,
+        'warning',
+        $repeatedCharts === null
+          ? $duplicatesError === null
+            ? 'Reading'
+            : 'Could not be read'
+          : $repeatedCharts > 0
+            ? 'Installed more than once'
+            : hasDuplicates
+              ? "Only other charters' versions"
+              : 'Nothing installed twice',
+        hasDuplicates
+      )}
+      {@render tile(
+        'outdated',
+        'Outdated',
+        updatesAsked ? outdatedCount : null,
+        'accent',
+        status === null
+          ? $updateStatusError === null
+            ? 'Reading'
+            : 'Could not be read'
+          : !updatesAsked
+            ? 'Chorus not asked yet'
+            : status.outdated === 0
+              ? 'No other version on Chorus'
+              : 'Chorus has other notes',
+        true
+      )}
+      {@render tile(
+        'details',
+        'Missing details',
+        detailsCount,
+        'accent',
+        detailsCount === null
+          ? detailsError === null
+            ? 'Reading'
+            : 'Could not be read'
+          : detailsCount === 0
+            ? 'Every chart is filled in'
+            : 'Blank album, year or charter'
+      )}
+      {@render tile(
+        'assets',
+        'Missing assets',
+        missing === null ? null : missing.any,
+        'accent',
+        missing === null
+          ? missingError === null
+            ? 'Reading'
+            : 'Could not be read'
+          : missing.any === 0
+            ? 'Every chart is complete'
+            : 'Art, video, background, lyrics'
+      )}
     </div>
-  {/if}
 
-  {#if fixSummary}
-    <p class="progress mono">{fixSummary}</p>
-  {/if}
-  {#each fixFailures.slice(0, 5) as failure (failure.chartPath + failure.message)}
-    <p class="progress fx-failure mono">FAILED {failure.chartPath}: {failure.message}</p>
-  {/each}
-  {#if fixFailures.length > 5}
-    <p class="progress mono">+ {fixFailures.length - 5} MORE FAILED</p>
-  {/if}
+    <!-- ── the page under the tiles ──────────────────────────────────────────── -->
+    {#if face === 'never' || face === 'reading'}
+      <div class="panel" data-face={face}>
+        <h2 class="panel-title">
+          {#if face === 'reading'}
+            Reading the last check
+          {:else if checking}
+            Checking your library for the first time
+          {:else}
+            The first check has not run yet
+          {/if}
+        </h2>
+        {#if face === 'never'}
+          <p class="panel-say">
+            {checking
+              ? 'The counts fill in when it finishes.'
+              : 'One starts by itself once the library has been scanned.'}
+          </p>
+        {/if}
+      </div>
+    {:else if face === 'empty'}
+      <div class="panel" data-face="empty">
+        <h2 class="panel-title">No charts to check</h2>
+        <p class="panel-say">The library folders hold no charts yet.</p>
+        <button class="btn" onclick={() => onNavigate('library')}>Open Library</button>
+      </div>
+    {:else if face === 'clean' && summary !== null}
+      <div class="panel clear" data-face={face}>
+        <span class="clear-mark" aria-hidden="true"><Icon name="check" size={22} /></span>
+        <div class="clear-text">
+          <h2 class="panel-title">Nothing is broken</h2>
+          <p class="panel-say">
+            All {countOf(summary.chartsChecked, 'chart')} can be read, and none needs a repair.
+          </p>
+        </div>
+      </div>
+    {/if}
 
-  <!-- Outside both offer cards: the install button is in whichever of them is on screen, and on a
-       machine with no repairs at all the conversion card is the only one there is. -->
-  {#if ffmpegError}
-    <p class="fx-blocked mono">ERROR: {ffmpegError}</p>
-  {/if}
-
-  <!-- ── everything that scrolls ─────────────────────────────────────────────
-       One scroller for the cards, the duplicate report and the rows together, rather than a
-       fixed head and a scrolling list. The old split had the duplicate panel in the fixed half,
-       so opening a report with twenty-five identical sets in it grew that half and squeezed the
-       issue list to nothing. Now the two push each other down the page instead. -->
-  <div class="body">
-    <!-- The purpose line, until there is a report. Once there is one the cards say what the view
-         found, which is a better answer to "what is this screen" than a paragraph about it. -->
-    {#if !hasLoaded}
-      <p class="intro">
-        Checks every chart in your library for problems: missing audio or album art, chart files
-        Clone Hero cannot play, and song.ini values it rejects or shows wrong. What it finds is
-        sorted into what is broken, what is worth a look, and what Encore can repair for you.
+    {#if $healthBreakdownError !== null && checked}
+      <p class="note bad" role="alert">
+        The findings could not be read: {$healthBreakdownError}
+        <button class="btn" onclick={() => void loadHealthBreakdown()}>Try again</button>
       </p>
     {/if}
 
-    <div class="cards">
-      <!-- ── the state of the library, before a single row ────────────────────
-           One grid for every card in this view. Two state cards on Linux and three everywhere
-           else, then the offers, then the duplicate report: each one counts something across the
-           whole report rather than across the visible rows, and each is the control for what it
-           counts. The state cards replace two dashed chips that sat among the category filters
-           and read as one more filter, which is what kept ~24,000 charting notes and the handful
-           of genuinely broken charts looking like the same kind of thing.
-
-           They share a grid rather than stacking because height is the scarce thing here. Every
-           card in a column of its own put the first chart 926px down a 629px scroller at a
-           default 1280x800 window, which is a screen of summary with the report below the fold.
-           `scripts/measure-issue-cards.mjs` is where that number comes from and where it is
-           checked again. -->
-      {#if rows.length > 0}
-        <div class="strip">
-          {@render stateCard(
+    <div class="sections">
+      <!-- ── broken ─────────────────────────────────────────────────────────── -->
+      {#if checked && summary !== null && summary.brokenCharts > 0}
+        <section class="sec" class:open={open.broken}>
+          {@render sectionHead(
             'broken',
-            counts.blocking,
-            'Broken',
-            counts.blocking.charts === 0
-              ? 'Nothing in your library is broken.'
-              : 'Clone Hero cannot play these, or will show them wrong.'
+            'Broken charts',
+            'danger',
+            countOf(summary.brokenCharts, 'chart')
           )}
-          {@render stateCard(
-            'notes',
-            counts.quality,
-            'Charting notes',
-            counts.quality.charts === 0
-              ? 'Nothing was found about how these charts were made.'
-              : 'These play. It is scan-chart on how they were charted, not on whether they work.'
-          )}
-        </div>
+          {#if open.broken}
+            <div class="sec-body" id="health-broken">
+              {@render pageRows(BROKEN, pages[BROKEN], BROKEN_REQUEST, true)}
+            </div>
+          {/if}
+        </section>
       {/if}
 
-      <!-- ── what Encore can repair ──────────────────────────────────────────
-           Counted across every row regardless of which cards are showing. Two of the four fixes
-           live on codes the charting-notes card hides, so a summary drawn from the visible rows
-           would be silent about 54 of the 61 repairable charts in a real library. (Distinct
-           charts over the 219-chart reference library, not "62 of 71", which added per-code chart
-           counts together and double-counts every chart carrying more than one code.) -->
-      {#if repairGroups.length > 0 && fixable !== null}
-        <section class="card offer" class:open={openRepairs}>
-          <div class="fx-head">
-            <div class="o-line">
-              <h2 class="fx-title">
-                Encore can fix {fixableChartCount} of these chart{fixableChartCount === 1
-                  ? ''
-                  : 's'}
-              </h2>
-              <button
-                class="hairline"
-                class:on={openRepairs}
-                aria-expanded={openRepairs}
-                onclick={() => (openRepairs = !openRepairs)}
-              >
-                {openRepairs ? 'Hide' : 'Show the repairs'}
-              </button>
-            </div>
-            <p class="fx-note">
-              {#if hiddenFixableCount > 0}
-                {hiddenFixableCount} of them {hiddenFixableCount === 1 ? 'is' : 'are'} hidden by the cards
-                above, and the repairs reach {hiddenFixableCount === 1 ? 'it' : 'them'} anyway.
-              {:else}
-                Each one is a single press, and Encore checks the chart's identity afterwards.
+      <!-- ── repairable ──────────────────────────────────────────────────────
+           Counted across every severity. Two of the four repairs sit on codes that are charting
+           notes, so a list of repairs drawn from the broken charts alone would be silent about
+           most of what Encore can do. -->
+      {#if checked && summary !== null && summary.fixable.findings > 0}
+        <section class="sec" class:open={open.repairs}>
+          {@render sectionHead(
+            'repairs',
+            'Repairable charts',
+            'warning',
+            countOf(summary.fixable.charts, 'chart')
+          )}
+          {#if open.repairs}
+            <div class="sec-body" id="health-repairs">
+              {#each repairs as group (group.action)}
+                {@render repairBlock(group)}
+              {/each}
+              {#if breakdown === null}
+                <p class="quiet-line">Reading…</p>
               {/if}
-            </p>
-          </div>
-          {#if openRepairs}
-            {#each repairGroups as group (group.actionCode)}
-              {@render fixRow(group, 'Fix', 'FIXES')}
-            {/each}
-          {/if}
-        </section>
-      {/if}
-
-      <!-- ── what Encore can convert, which is not the same as what it can repair ────────────
-           Only ever drawn off Linux, because `portability` is only ever reached off Linux. The
-           heading counts charts and says what is true of them rather than calling them broken,
-           and the sentence under it says what the conversion buys and what it costs, because the
-           answer to "why would I re-encode a video that works" has to be on screen beside the
-           button. -->
-      {#if portabilityGroups.length > 0}
-        <section class="card offer portable">
-          <div class="fx-head">
-            <div class="o-line">
-              <h2 class="fx-title">
-                {portabilityChartCount} chart{portabilityChartCount === 1 ? '' : 's'}
-                {portabilityChartCount === 1 ? 'has' : 'have'} a video Clone Hero cannot play on Linux
-              </h2>
-              <!-- The card's own severity toggle, and the only one these rows have.
-                   
-                   It used to be a state card in the strip AND this card, two boxes counting the
-                   same three charts, which cost 122px on exactly the platform that can least
-                   spare it: Windows is where this card exists at all, and where the strip is
-                   already carrying a third of the screen. One card, one control, and the rows it
-                   shows are the rows it converts. -->
-              <button
-                class="hairline"
-                class:on={shown.portability}
-                aria-pressed={shown.portability}
-                aria-label={`${shown.portability ? 'Showing' : 'Show'}: Plays here, not everywhere`}
-                onclick={() => (shown.portability = !shown.portability)}
-              >
-                {shown.portability ? 'Showing' : 'Show them'}
-              </button>
             </div>
-            {#if conversionPurpose}
-              <p class="fx-note">{conversionPurpose}</p>
-            {/if}
-          </div>
-          <!-- The offer itself only once main has said the conversion can run. The heading and
-               the rows above stay either way: they are about the charts, not about ffmpeg. -->
-          {#if fixable !== null}
-            {#each portabilityGroups as group (group.actionCode)}
-              {@render fixRow(group, 'Convert', 'VIDEOS', false)}
-            {/each}
           {/if}
         </section>
       {/if}
 
-      <!-- ── undo ──────────────────────────────────────────────────────────────
-           Beside the card that offered the repair, because it is that card's counterpart: one is
-           what Encore can do to the library, the other is what it can take back. Nothing is drawn
-           when there is nothing to undo, which is the normal state. -->
+      <!-- ── undo ──────────────────────────────────────────────────────────── -->
       {#if backups.length > 0}
-        <section class="card offer" class:open={openUndo}>
-          <div class="fx-head">
-            <div class="o-line">
-              <h2 class="fx-title">
-                {backups.length} fix{backups.length === 1 ? '' : 'es'} can be undone
-              </h2>
-              <button
-                class="hairline"
-                class:on={openUndo}
-                aria-expanded={openUndo}
-                onclick={() => (openUndo = !openUndo)}
-              >
-                {openUndo ? 'Hide' : 'Show what can be put back'}
-              </button>
+        <section class="sec" class:open={open.undo}>
+          {@render sectionHead(
+            'undo',
+            'Fixes you can undo',
+            'quiet',
+            countOf(backups.length, 'fix', 'fixes')
+          )}
+          {#if open.undo}
+            <div class="sec-body" id="health-undo">
+              <ul class="rows">
+                {#each visibleBackups as backup (backup.id)}
+                  <li class="row">
+                    <div class="who" title={backup.chartPath}>
+                      <span class="name">{fallbackChartName(backup.chartPath)}</span>
+                      <span class="by">{backup.describe}</span>
+                    </div>
+                    <span class="figure mono">{formatBytes(backup.sizeBytes)}</span>
+                    <div class="acts">
+                      <button
+                        class="btn"
+                        disabled={undoingId !== null || fixRunning}
+                        aria-label={`Undo: ${backup.describe} in ${backup.chartPath}`}
+                        onclick={() => void undoBackup(backup)}
+                      >
+                        {#if undoingId !== backup.id}
+                          Undo
+                        {:else}
+                          {undoPhase ?? 'Undoing'}…
+                        {/if}
+                      </button>
+                    </div>
+                    {#if undoErrors[backup.id]}
+                      <!-- The refusal is the feature: "this chart has changed since the repair"
+                           is Encore declining to overwrite something the user did after it. -->
+                      <p class="row-note bad">{undoErrors[backup.id]}</p>
+                    {/if}
+                  </li>
+                {/each}
+              </ul>
+              {#if backups.length > UNDO_VISIBLE}
+                <button class="btn ghost more" onclick={() => (showAllBackups = !showAllBackups)}>
+                  {showAllBackups ? 'Show fewer' : `Show all ${backups.length}`}
+                </button>
+              {/if}
             </div>
-            {#if openUndo}
-              <p class="fx-note">
-                Each one goes back exactly as it was. The copies stay until you clear them in
-                Settings.
+          {/if}
+        </section>
+      {/if}
+
+      <!-- ── duplicates ──────────────────────────────────────────────────────
+           The Duplicates view itself, mounted here while the section is open. It reads the
+           launch-wide report, so opening this asks main nothing. -->
+      {#if hasDuplicates && duplicateReport !== null}
+        <section class="sec" class:open={open.duplicates}>
+          {@render sectionHead(
+            'duplicates',
+            'Duplicates',
+            'warning',
+            [
+              duplicateReport.identical.length > 0
+                ? `${duplicateReport.identical.length} installed twice`
+                : null,
+              duplicateReport.versions.length > 0
+                ? `${duplicateReport.versions.length} at two versions`
+                : null,
+              duplicateReport.alternates.length > 0
+                ? `${duplicateReport.alternates.length} by two charters`
+                : null
+            ]
+              .filter(Boolean)
+              .join(' · ')
+          )}
+          {#if open.duplicates}
+            <div class="sec-body" id="health-duplicates">
+              <Duplicates embedded />
+            </div>
+          {/if}
+        </section>
+      {/if}
+
+      <!-- ── outdated ───────────────────────────────────────────────────────── -->
+      <section class="sec" class:open={open.outdated}>
+        {@render sectionHead(
+          'outdated',
+          'Outdated charts',
+          'accent',
+          status === null ? '' : !updatesAsked ? 'not asked yet' : countOf(status.outdated, 'chart')
+        )}
+        {#if open.outdated}
+          <div class="sec-body" id="health-outdated">
+            <div class="bar">
+              <p class="bar-say" role="status">
+                {#if status === null}
+                  {$updateStatusError === null
+                    ? 'Reading…'
+                    : `Could not be read: ${$updateStatusError}`}
+                {:else if updateRunning}
+                  {updateRunLine(status) ?? 'Starting'}
+                {:else}
+                  {#if status.lastRunAt !== null}
+                    <span>Asked {agoLabel(status.lastRunAt, now)}</span>
+                    <span class="sep" aria-hidden="true">·</span>
+                  {/if}
+                  <span
+                    title="Charts with hashed notes, a charter and a title. The others cannot be matched on Chorus."
+                  >
+                    {status.checked.toLocaleString()} of {countOf(status.checkable, 'chart')} answered
+                  </span>
+                {/if}
+              </p>
+              {#if status !== null}
+                {#if updateRunning}
+                  <button class="btn" disabled={updateStopping} onclick={() => void stopUpdates()}>
+                    {updateStopping ? 'Stopping…' : 'Stop'}
+                  </button>
+                {:else}
+                  <button class="btn" onclick={() => void checkUpdates()}>Check now</button>
+                {/if}
+              {/if}
+            </div>
+            {#if status !== null && updateOutcomeLine(status) !== null}
+              <p class="quiet-line" data-outcome={status.lastOutcome ?? 'never'}>
+                {updateOutcomeLine(status)}
               </p>
             {/if}
-          </div>
-          {#each openUndo ? visibleBackups : [] as backup (backup.id)}
-            <div class="ub-row">
-              <div class="ub-text">
-                <span class="ub-chart">{fallbackChartName(backup.chartPath)}</span>
-                <span class="ub-what">{backup.describe}</span>
-              </div>
-              <span class="ub-size mono">{formatBytes(backup.sizeBytes)}</span>
-              <button
-                class="hairline"
-                disabled={undoingId !== null || fixRunning}
-                aria-label={`Undo: ${backup.describe} in ${backup.chartPath}`}
-                onclick={() => void undoBackup(backup)}
-              >
-                {#if undoingId !== backup.id}
-                  Undo
-                {:else}
-                  {undoPhase ?? 'Undoing'}…
-                {/if}
-              </button>
-            </div>
-            {#if undoErrors[backup.id]}
-              <!-- The refusal is the feature, not an error to shrug at: "this chart has changed
-                   since the repair" is Encore declining to overwrite something the user did after
-                   it. -->
-              <p class="ub-error">{undoErrors[backup.id]}</p>
+            {#if status !== null && $updateStatusError !== null}
+              <p class="quiet-line bad">{$updateStatusError}</p>
             {/if}
-          {/each}
-          {#if openUndo && backups.length > UNDO_VISIBLE}
-            <button class="hairline ub-more" onclick={() => (showAllBackups = !showAllBackups)}>
-              {showAllBackups ? 'Show fewer' : `Show all ${backups.length}`}
-            </button>
+
+            {#if $outdatedError !== null}
+              <p class="quiet-line bad">The list could not be read: {$outdatedError}</p>
+            {:else if $outdated === null}
+              <p class="quiet-line">Reading…</p>
+            {:else if $outdated.length === 0}
+              {#if updatesAsked}
+                <p class="quiet-line">No chart here has a different version on Chorus.</p>
+              {/if}
+            {:else}
+              <!-- The whole promise, once, above the offers it covers. -->
+              <p
+                class="quiet-line"
+                title="Chorus no longer serves these notes and serves others by the same charter under the same title. It cannot say which is newer."
+              >
+                An update is a second copy, saved beside the one you have. Nothing is replaced or
+                removed.
+              </p>
+              <ul class="rows">
+                {#each $outdated as chart (chart.path)}
+                  <li class="row tall">
+                    {@render thumb(chart.albumArtMd5)}
+                    <div class="who" title={chart.path}>
+                      <span class="name">{outdatedName(chart)}</span>
+                      <span class="by">{entryBy(chart)}</span>
+                    </div>
+                    <div class="offers">
+                      {#if chart.offers.length > 1}
+                        <p class="offer-note">
+                          Chorus holds {chart.offers.length} versions and does not say which the charter
+                          means.
+                        </p>
+                      {/if}
+                      {#each chart.offers as offer (offer.download.md5)}
+                        {@const room = offerRoom(offer)}
+                        {@const progress = downloadLine(offer)}
+                        <div class="offer" data-room={room}>
+                          <div class="offer-text">
+                            <span class="offer-facts mono">{offerFacts(offer)}</span>
+                            <span class="offer-line">{offerLine(offer)}</span>
+                            {#if queueErrors[offer.download.md5]}
+                              <span class="offer-line bad">{queueErrors[offer.download.md5]}</span>
+                            {/if}
+                          </div>
+                          <div class="acts">
+                            {#if progress !== null}
+                              <span class="figure" role="status">{progress}</span>
+                            {:else if room === 'free'}
+                              <button
+                                class="btn"
+                                aria-label={`Update ${outdatedName(chart)}: download the version with ${offerFacts(offer)}`}
+                                onclick={() => void queueUpdate(offer)}
+                              >
+                                Update
+                              </button>
+                            {:else if room !== 'nowhere'}
+                              <button
+                                class="btn ghost"
+                                aria-label={`Show in folder: ${chart.path}`}
+                                onclick={() => void reveal(chart.path)}
+                              >
+                                Show in folder
+                              </button>
+                              <button class="btn ghost" onclick={() => void loadOutdated()}>
+                                Look again
+                              </button>
+                            {/if}
+                          </div>
+                        </div>
+                      {/each}
+                    </div>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+        {/if}
+      </section>
+
+      <!-- ── missing details ─────────────────────────────────────────────────── -->
+      {#if detailsCount !== null && detailsCount > 0}
+        <section class="sec" class:open={open.details}>
+          {@render sectionHead(
+            'details',
+            'Missing details',
+            'accent',
+            countOf(detailsCount, 'chart')
+          )}
+          {#if open.details}
+            <div class="sec-body" id="health-details">
+              {#if detailsError !== null}
+                <p class="quiet-line bad">
+                  Could not be read: {detailsError}
+                  <button class="btn" onclick={() => void loadDetails(PAGE, 0)}>Try again</button>
+                </p>
+              {:else if detailRows.length === 0}
+                <p class="quiet-line">Reading…</p>
+              {/if}
+              <ul class="rows">
+                {#each detailRows as chart (chart.path)}
+                  <li class="row">
+                    {@render thumb(chart.albumArtMd5)}
+                    <div class="who" title={chart.path}>
+                      <span class="name">{entryName({ chartPath: chart.path, chart })}</span>
+                      <span class="by">{entryBy(chart)}</span>
+                    </div>
+                    <div class="what">
+                      <span class="detail">No {blankDetails(chart).join(', ').toLowerCase()}</span>
+                    </div>
+                    <div class="acts">
+                      <button
+                        class="btn"
+                        aria-label={`Edit details: ${chart.path}`}
+                        onclick={() => onEditMetadata(chart)}
+                      >
+                        Edit details
+                      </button>
+                    </div>
+                  </li>
+                {/each}
+              </ul>
+              {#if detailRows.length > 0 && detailRows.length < detailsCount}
+                <div class="more">
+                  <button
+                    class="btn ghost"
+                    disabled={detailsLoading}
+                    onclick={() => void loadDetails(PAGE, detailRows.length)}
+                  >
+                    {detailsLoading
+                      ? 'Reading…'
+                      : `Show ${Math.min(PAGE, detailsCount - detailRows.length)} more`}
+                  </button>
+                </div>
+              {/if}
+            </div>
           {/if}
         </section>
       {/if}
-      <!-- The duplicate report used to be the last of these cards, and is a destination of its
-           own now. This is what took its place rather than nothing at all: a view that quietly
-           stopped answering a question it used to answer sends the user looking for a card that
-           is not there. It says why duplicates are not in this report, which is the same reason
-           they were never rows in it: two of the three kinds are not faults. -->
-      <section class="card elsewhere">
-        <h2 class="fx-title">Charts installed more than once</h2>
-        <p class="fx-note">
-          Not in this report, and not because nobody looked. A scan finds what is wrong with a
-          chart, and a song you own two charts of is not wrong with anything. Duplicates sorts them
-          into the ones that are the same chart file twice, the ones that are different versions,
-          and the ones that are different charters, and offers a removal on the first only.
-        </p>
-        <button class="hairline" onclick={() => onNavigate('duplicates')}>
-          {$spareCopies !== null && $spareCopies > 0
-            ? `Open Duplicates · ${$spareCopies} spare ${$spareCopies === 1 ? 'copy' : 'copies'}`
-            : 'Open Duplicates'}
-        </button>
-      </section>
 
-      <!-- The two findings that look repairable and are not, said under the offers rather than
-           inside them: a user who wonders why a row has no button reads it here, and the row
-           itself carries the whole reason. One line, because the cards above it are already as
-           much of this screen as the rows below can afford. -->
-      {#if rows.length > 0}
-        <p class="fx-refusal">
-          A chart can be counted by more than one card. Two findings are left alone on purpose, and
-          each of those rows says why.
-        </p>
+      <!-- ── missing assets ──────────────────────────────────────────────────── -->
+      {#if missing !== null && missing.any > 0}
+        <section class="sec" class:open={open.assets}>
+          {@render sectionHead('assets', 'Missing assets', 'accent', countOf(missing.any, 'chart'))}
+          {#if open.assets}
+            <div class="sec-body" id="health-assets">
+              <div class="bar">
+                <ul class="kinds">
+                  {#each ASSET_KINDS as asset (asset.kind)}
+                    <li>
+                      <span class="kind-n mono">{missing.byKind[asset.kind].toLocaleString()}</span>
+                      <span class="kind-name">without {asset.label.toLowerCase()}</span>
+                    </li>
+                  {/each}
+                </ul>
+                <button class="btn" onclick={() => onNavigate('assets')}>Open Asset Studio</button>
+              </div>
+            </div>
+          {/if}
+        </section>
       {/if}
     </div>
 
-    {#if rows.length > 0}
-      <!-- Sticky, because it is the control for the list under it and the cards above it are tall
-           enough to push it off the top. -->
-      <div class="filters">
-        {#if fixFocus !== null}
-          <!-- The chips are replaced rather than kept, because while a fix is focused they are not
-               what is filtering the list and leaving them lit would say otherwise. -->
-          <div class="chips">
-            <span class="chips-label mono">SHOWING</span>
-            <span class="focus-name"
-              >{fixGroups.find((g) => g.actionCode === fixFocus)?.title ?? 'fixable issues'}</span
-            >
-            <button class="chip" onclick={() => (fixFocus = null)}>Show everything</button>
-          </div>
-        {:else}
-          <div class="chips">
-            <span class="chips-label mono">SHOW</span>
-            {#each groupChips as chip (chip.id)}
-              <button
-                class="chip"
-                class:on={groupFilter.includes(chip.id)}
-                aria-pressed={groupFilter.includes(chip.id)}
-                title={chip.blurb}
-                onclick={() => toggleGroup(chip.id)}
-              >
-                {chip.label}
-                <span class="chip-count mono">{chip.count}</span>
-              </button>
-            {/each}
-          </div>
+    {#if checked}
+      <div class="foot">
+        <button class="btn ghost" disabled={exporting} onclick={() => void exportCsv()}>
+          {exporting ? 'Exporting…' : 'Export the full scan report as CSV'}
+        </button>
+        {#if csvState}
+          <span class="foot-say mono" role="status">
+            {#if csvState.status === 'saved'}
+              Saved {csvState.rowCount.toLocaleString()} rows to {csvState.path}
+            {:else if csvState.status === 'canceled'}
+              Canceled
+            {:else}
+              Error: {csvState.message}
+            {/if}
+          </span>
         {/if}
-
-        <p class="totals mono">
-          {issueCount} ISSUE{issueCount === 1 ? '' : 'S'} IN {chartCount} CHART{chartCount === 1
-            ? ''
-            : 'S'}
-        </p>
       </div>
     {/if}
-
-    <div class="results">
-      {#if rows.length === 0 && hasLoaded && !scanning}
-        <p class="empty">No problems found. Every chart in your library checked out.</p>
-      {:else if !hasLoaded && !scanning}
-        <p class="empty">No report yet. Scan library for issues checks every chart you have.</p>
-        <!-- `fixFocus === null` matters: a focused fix is showing rows the cards are hiding, so
-             `severityRows` can be empty while the list below it is full. -->
-      {:else if severityRows.length === 0 && fixFocus === null && !scanning}
-        <p class="empty">
-          {#if counts.blocking.findings > 0}
-            Every card above is turned off, so the list is empty. Turn one back on to read its
-            findings.
-          {:else}
-            Nothing is broken.
-            {#if qualityCount > 0}
-              The {qualityCount} finding{qualityCount === 1 ? '' : 's'} above {qualityCount === 1
-                ? 'is a'
-                : 'are'} charting quality note{qualityCount === 1 ? '' : 's'}.
-            {/if}
-            {#if portabilityCount > 0}
-              {portabilityCount} chart{portabilityCount === 1 ? '' : 's'}
-              {portabilityCount === 1 ? 'carries' : 'carry'} a video Clone Hero cannot play on Linux,
-              which Encore does not count as a fault here.
-            {/if}
-            Turn a card on above to read them.
-          {/if}
-        </p>
-      {:else if sections.length > 0}
-        {#each sections as section (section.id)}
-          <section class="group">
-            <div class="g-head">
-              <h2 class="g-title">{section.label}</h2>
-              <span class="g-count mono">{section.count}</span>
-            </div>
-            <p class="g-blurb">{section.blurb}</p>
-            {#each section.charts as [chartPath, chartRows] (chartPath)}
-              {@const chartFixes = chartRows.filter(
-                (r) => r.fix !== null && fixReady(r.fix.actionCode)
-              )}
-              <div class="chart-group">
-                <div class="chart-header">
-                  <span class="chart-path mono">{chartPath}</span>
-                  <!-- Offered only when EVERY row here is repairable, and only when there is more
-                       than one. A single row already has its own button, and "Fix all 1" is a
-                       control that says less than the thing beside it. -->
-                  {#if chartFixes.length === chartRows.length && chartFixes.length > 1}
-                    <button
-                      class="hairline chart-fix"
-                      disabled={fixRunning}
-                      aria-label={`Fix all ${chartFixes.length} in ${chartPath}`}
-                      onclick={() => confirmChart(chartFixes)}
-                    >
-                      Fix all {chartFixes.length}
-                    </button>
-                  {/if}
-                  <span class="chart-count mono">{chartRows.length}</span>
-                </div>
-                <!-- Keyed by index: a chart can legitimately report the same code with the
-                     same description more than once (several notes at one timestamp), and a
-                     duplicate key is a hard runtime error that blanks the whole list. -->
-                {#each chartRows.slice(0, ROWS_PER_CHART) as row, i (i)}
-                  <div class="issue-row">
-                    <div class="i-head">
-                      <span class="i-label">{row.label}</span>
-                      <!-- Raw code stays on screen, secondary: greppable and matches the CSV. -->
-                      <span class="i-code mono">{row.code}</span>
-                      <!-- A row with no action renders exactly as it did before this milestone: no
-                           disabled button, no tooltip implying we could help if only you asked.
-                           Most of a real report is these, and its worth is that it is honest. -->
-                      {#if row.fix !== null && fixReady(row.fix.actionCode)}
-                        {@const verb = row.severity === 'portability' ? 'Convert' : 'Fix'}
-                        <button
-                          class="hairline i-fix"
-                          disabled={fixRunning}
-                          title={row.fix.describe}
-                          aria-label={`${verb} ${row.label} in ${chartPath}`}
-                          onclick={() => confirmRow(row)}
-                        >
-                          {verb}
-                        </button>
-                      {/if}
-                    </div>
-                    <p class="i-meaning">{row.meaning}</p>
-                    {#if row.detail}
-                      <p class="i-detail">{row.detail}</p>
-                    {/if}
-                    <!-- The two rows Encore was asked to repair and refused. Drawn as a decision
-                         rather than as an error: no red, no icon, and the sentence says what
-                         repairing it would cost rather than that something went wrong. -->
-                    {#if row.decision}
-                      <p class="i-decision">{row.decision}</p>
-                    {/if}
-                    {#if row.fix !== null}
-                      {@const blocked = fixBlockedReason(row.fix.actionCode)}
-                      {#if blocked !== null}
-                        <p class="i-blocked">
-                          {blocked}
-                          {#if row.fix.actionCode === 'badVideo'}
-                            <button
-                              class="hairline"
-                              disabled={ffmpegInstalling}
-                              onclick={() => void installFfmpeg()}
-                            >
-                              {ffmpegInstalling ? 'Installing…' : 'Install ffmpeg'}
-                            </button>
-                          {/if}
-                        </p>
-                      {/if}
-                    {/if}
-                  </div>
-                {/each}
-                {#if chartRows.length > ROWS_PER_CHART}
-                  <p class="more mono">
-                    + {chartRows.length - ROWS_PER_CHART} MORE IN THIS CHART. EXPORT CSV TO SEE THEM ALL
-                  </p>
-                {/if}
-              </div>
-            {/each}
-          </section>
-        {/each}
-      {:else if fixFocus !== null && !scanning}
-        <!-- Reached by fixing every row of a focused group, which is a success and should not read
-             as an empty filter. -->
-        <p class="empty">
-          Nothing left to fix here.
-          <button class="linkish" onclick={() => (fixFocus = null)}>Show everything</button>
-        </p>
-      {:else if rows.length > 0 && !scanning}
-        <!-- Rows exist but the active category chips filter them all out. -->
-        <p class="empty mono">NO ISSUES MATCH THE SELECTED FILTERS</p>
-      {/if}
-    </div>
   </div>
 
   <!-- ── confirmation ────────────────────────────────────────────────────────
        Every one of these writes to or deletes from a file in the user's library, so each names
-       the chart and the exact file before it happens. "Clean up duplicates" is not a confirmation
-       for something that deletes. -->
+       the chart and the exact file before it happens. -->
   {#if confirming !== null}
     <div class="modal">
-      <!-- A button, not a div: it is dismissable with a click anywhere outside the card, and a
-           button needs no a11y-ignore for having a click handler. Tab never lands on it, because
-           the card below keeps Tab inside itself; the keyboard's ways out are Cancel and Escape. -->
+      <!-- A button, not a div: it dismisses on a click anywhere outside the card, and a button
+           needs no a11y-ignore for having a click handler. Tab never lands on it, because the
+           card keeps Tab inside itself. -->
       <button class="backdrop" aria-label="Cancel this fix" onclick={() => (confirming = null)}
       ></button>
-      <!-- tabindex="-1", as on the shortcut sheet and the tour: a click on the card's own text
-           would otherwise send focus to body, from where the next Tab walks into the view behind
-           and this card's keydown never sees the key. -->
+      <!-- tabindex="-1": a click on the card's own text would otherwise send focus to body,
+           from where the next Tab walks into the view behind. -->
       <div
         class="c-card"
         role="dialog"
@@ -1453,7 +1716,7 @@
       >
         <h2 class="c-title" id="fix-confirm-title">
           {confirmIsConversion ? 'Convert' : 'Fix'}
-          {confirmCharts.length} chart{confirmCharts.length === 1 ? '' : 's'}?
+          {countOf(confirmCharts.length, 'chart')}?
         </h2>
         <p class="c-what">{confirming.title}</p>
         <ul class="c-list">
@@ -1467,27 +1730,23 @@
           {/each}
         </ul>
         {#if confirmCharts.length > CONFIRM_CHARTS}
-          <p class="c-more mono">
-            + {confirmCharts.length - CONFIRM_CHARTS} MORE CHART{confirmCharts.length -
-              CONFIRM_CHARTS ===
-            1
-              ? ''
-              : 'S'}, THE SAME FIX ON EACH
+          <p class="c-more">
+            and {countOf(confirmCharts.length - CONFIRM_CHARTS, 'more chart')}, the same fix on each
           </p>
         {/if}
         {#if confirmDuration !== null}
           <p class="c-duration">{confirmDuration}</p>
         {/if}
         <p class="c-safety">
-          None of this touches the chart file. Afterwards Encore re-reads each chart and checks that
-          the ID Clone Hero matches charts by has not changed, so a fix cannot quietly cost you
-          multiplayer.
+          The chart file is not touched. Afterwards Encore re-reads each chart and checks that the
+          ID Clone Hero matches charts by has not changed, so a fix cannot quietly cost you
+          multiplayer. Every fix can be undone from this page.
         </p>
         <div class="c-actions">
-          <button class="hairline" onclick={() => (confirming = null)}>Cancel</button>
-          <button class="btn-primary" bind:this={confirmButton} onclick={startConfirmed}>
+          <button class="btn" onclick={() => (confirming = null)}>Cancel</button>
+          <button class="btn primary" bind:this={confirmButton} onclick={startConfirmed}>
             {confirmIsConversion ? 'Convert' : 'Fix'}
-            {confirmCharts.length} chart{confirmCharts.length === 1 ? '' : 's'}
+            {countOf(confirmCharts.length, 'chart')}
           </button>
         </div>
       </div>
@@ -1495,91 +1754,318 @@
   {/if}
 </div>
 
-<!-- One card of the strip: how many charts, what that means, and the control that puts those rows
-     in the list. No control at zero, because there is nothing to put there and a card reading
-     "0 CHARTS / Broken" is the best news this screen has. -->
-{#snippet stateCard(id: CardId, count: SeverityCount, title: string, say: string)}
-  <section class="card state" class:on={shown[id]}>
-    <h2 class="s-title"><span class="s-n">{count.charts}</span> {title}</h2>
-    <p class="s-say">{say}</p>
-    <div class="s-foot">
-      <span class="s-findings mono">
-        {count.charts === 1 ? 'CHART' : 'CHARTS'} · {count.findings} FINDING{count.findings === 1
-          ? ''
-          : 'S'}
-      </span>
-      {#if count.findings > 0}
+<!-- The share of the library with nothing broken in it. Empty until a check has finished: an
+     arc drawn before that would be a score for a library nobody has looked at. -->
+{#snippet ring()}
+  {@const r = 30}
+  {@const around = 2 * Math.PI * r}
+  <svg
+    class="ring"
+    class:sound={share === 100}
+    class:unknown={share === null}
+    viewBox="0 0 72 72"
+    width="72"
+    height="72"
+    role="img"
+    aria-label={share === null
+      ? 'Library health not known yet'
+      : `${share} percent of charts have nothing broken`}
+  >
+    <circle class="ring-track" cx="36" cy="36" {r} />
+    {#if share !== null}
+      <circle
+        class="ring-arc"
+        cx="36"
+        cy="36"
+        {r}
+        stroke-dasharray={around}
+        stroke-dashoffset={around * (1 - share / 100)}
+        transform="rotate(-90 36 36)"
+      />
+      <text class="ring-n" x="36" y="36" text-anchor="middle" dominant-baseline="central"
+        >{share}</text
+      >
+    {/if}
+  </svg>
+{/snippet}
+
+{#snippet chevron(isOpen: boolean)}
+  <svg
+    class="chev"
+    class:turned={isOpen}
+    viewBox="0 0 24 24"
+    width="14"
+    height="14"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.75"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+  >
+    <path d="m9 6 6 6-6 6" />
+  </svg>
+{/snippet}
+
+<!-- One tile: a count, what it counts, and the way to the section that lists it. `null` is "not
+     known", and is drawn as no figure at all: a zero there would be a claim. `always` keeps a
+     tile pressable at zero, for the section that has something to say even then. -->
+{#snippet tile(
+  id: SectionId,
+  name: string,
+  count: number | null,
+  tone: 'danger' | 'warning' | 'accent' | 'quiet',
+  caption: string,
+  always = false
+)}
+  {@const live = always || (count !== null && count > 0)}
+  <button
+    class="tile"
+    data-tile={id}
+    data-tone={count === null ? 'unknown' : count === 0 ? 'none' : tone}
+    disabled={!live}
+    aria-label={`${name}: ${count === null ? caption : count.toLocaleString()}${live ? '. Show' : ''}`}
+    onclick={() => void jump(id)}
+  >
+    <span class="tile-top">
+      <span class="dot" aria-hidden="true"></span>
+      <span class="tile-name">{name}</span>
+      <span class="tile-n mono">{count === null ? '' : count.toLocaleString()}</span>
+    </span>
+    <span class="tile-say">{caption}</span>
+  </button>
+{/snippet}
+
+{#snippet sectionHead(id: SectionId, title: string, tone: string, figure: string)}
+  <h2 class="sec-h">
+    <button
+      class="sec-head"
+      data-section={id}
+      data-tone={tone}
+      aria-expanded={open[id]}
+      aria-controls={`health-${id}`}
+      onclick={() => (open[id] = !open[id])}
+    >
+      {@render chevron(open[id])}
+      <span class="dot" aria-hidden="true"></span>
+      <span class="sec-title">{title}</span>
+      <span class="figure">{figure}</span>
+    </button>
+  </h2>
+{/snippet}
+
+{#snippet thumb(md5: string | null)}
+  {@const src = md5 !== null && !artFailed.has(md5) ? artUrl(md5) : null}
+  <span class="thumb" aria-hidden="true">
+    {#if src !== null}
+      <img {src} alt="" loading="lazy" onerror={() => md5 !== null && artFailed.add(md5)} />
+    {/if}
+  </span>
+{/snippet}
+
+<!-- One repair: what it does, how much it reaches, and the button that does all of it. -->
+{#snippet repairBlock(group: RepairGroup)}
+  {@const key = listKey('repairs', group.action)}
+  {@const shown = isListOpen(key)}
+  {@const page = pages[key]}
+  {@const blocked = fixBlockedReason(group.action)}
+  {@const verb = group.conversion ? 'Convert' : 'Fix'}
+  <div class="list" class:open={shown}>
+    <div class="list-line">
+      <button class="list-head" aria-expanded={shown} onclick={() => toggleList(key)}>
+        {@render chevron(shown)}
+        <span class="list-name">{group.title}</span>
+        {#if group.conversion}
+          <!-- Not a fault on this machine. The whole reason is one hover away, and the word
+               that matters is on screen. -->
+          <span class="tag" title={conversionPurpose ?? undefined}>Not broken here</span>
+        {/if}
+        <span class="figure">
+          {page !== undefined && page.charts !== null
+            ? `${countOf(page.charts, 'chart')} · `
+            : ''}{countOf(group.findings, 'fix', 'fixes')}
+        </span>
+      </button>
+      <!-- Only once main has said the repair can run. Quiet, with the accent in its ink: four
+           filled buttons in a column would be the loudest thing on a page that is mostly fine. -->
+      {#if fixable !== null && blocked === null && fixReady(group.action)}
         <button
-          class="hairline"
-          class:on={shown[id]}
-          aria-pressed={shown[id]}
-          aria-label={`${shown[id] ? 'Showing' : 'Show'}: ${title}`}
-          onclick={() => (shown[id] = !shown[id])}
+          class="btn act"
+          disabled={fixRunning || gathering !== null}
+          aria-label={`${verb} all: ${group.title}`}
+          onclick={() => void confirmGroup(group)}
         >
-          {shown[id] ? 'Showing' : 'Show them'}
+          {gathering === group.action
+            ? 'Gathering…'
+            : `${verb} all${page !== undefined && page.charts !== null ? ` ${page.charts.toLocaleString()}` : ''}`}
         </button>
       {/if}
     </div>
-  </section>
-{/snippet}
-
-<!-- One action of an offer card. `verb` is what separates a repair from a conversion of something
-     that is not broken here, and it is the caller's to pass rather than this snippet's to infer:
-     the two cards exist precisely because that distinction is not a property of the row. -->
-{#snippet fixRow(group: FixGroup, verb: 'Fix' | 'Convert', unit: string, focusable = true)}
-  {@const blocked = fixBlockedReason(group.actionCode)}
-  <div class="fx-row">
-    <span class="fx-label">{group.title}</span>
-    <span class="fx-count mono">
-      {group.chartPaths.length} CHART{group.chartPaths.length === 1 ? '' : 'S'}
-      {#if group.rows.length !== group.chartPaths.length}
-        · {group.rows.length}
-        {unit}
-      {/if}
-    </span>
-    <!-- Labelled with what it will show: four of these can sit in a column, and "Show" on its own
-         is the same name four times over to anyone not reading the row it is in. The conversion
-         card passes `false`: its rows are the whole of one severity, so the card's own toggle is
-         what shows them and a second control here would be the same job under a second name. -->
-    {#if focusable}
-      <button
-        class="hairline"
-        class:on={fixFocus === group.actionCode}
-        aria-label={`${fixFocus === group.actionCode ? 'Showing' : 'Show'}: ${group.title}`}
-        onclick={() => (fixFocus = fixFocus === group.actionCode ? null : group.actionCode)}
-      >
-        {fixFocus === group.actionCode ? 'Showing' : 'Show'}
-      </button>
+    {#if blocked !== null}
+      {@render blockedLine(blocked, group.action)}
     {/if}
-    {#if blocked === null}
-      <button
-        class="btn-primary fx-fix"
-        disabled={fixRunning}
-        aria-label={`${verb} all ${group.chartPaths.length}: ${group.title}`}
-        onclick={() => confirmGroup(group.actionCode)}
-      >
-        {verb} all {group.chartPaths.length}
-      </button>
+    {#if shown}
+      {@render pageRows(key, page, repairRequest(group))}
     {/if}
   </div>
-  {#if blocked !== null}
-    <!-- The reason, then the answer to it, on the spot. Sending the user to Settings to work out
-         what "badVideo" needs is how a tool loses someone. -->
-    <p class="fx-blocked">
-      {blocked}
-      {#if group.actionCode === 'badVideo'}
-        <button class="hairline" disabled={ffmpegInstalling} onclick={() => void installFfmpeg()}>
-          {#if !ffmpegInstalling}
-            Install ffmpeg
-          {:else if ffmpegJob?.percent != null}
-            Installing… {ffmpegJob.percent}%
-          {:else}
-            Installing…
-          {/if}
+{/snippet}
+
+<!-- The reason a repair cannot run, then the answer to it, on the spot. -->
+{#snippet blockedLine(reason: string, action: FixActionCode | null)}
+  <p class="row-note">
+    {reason}
+    {#if action === 'badVideo'}
+      <button class="btn" disabled={ffmpegInstalling} onclick={() => void installFfmpeg()}>
+        {#if !ffmpegInstalling}
+          Install ffmpeg
+        {:else if ffmpegJob?.percent != null}
+          Installing… {ffmpegJob.percent}%
+        {:else}
+          Installing…
+        {/if}
+      </button>
+    {/if}
+  </p>
+{/snippet}
+
+{#snippet pageRows(
+  key: string,
+  page: PageState | undefined,
+  request: Partial<HealthRowsRequest>,
+  broken = false
+)}
+  {#if page === undefined || (page.loading && page.rows.length === 0)}
+    <p class="quiet-line">Reading…</p>
+  {:else}
+    {#if page.error !== null}
+      <p class="quiet-line bad">
+        Could not be read: {page.error}
+        <button class="btn" onclick={() => void loadPage(key, request, PAGE)}>Try again</button>
+      </p>
+    {/if}
+    <ul class="rows" aria-busy={page.loading}>
+      <!-- Keyed by position: a chart can hold the same finding twice, byte for byte, and a
+           duplicate key is a runtime error that blanks the list. -->
+      {#each chartEntries(page.rows) as entry, i (i)}
+        {#if broken}
+          {@render brokenRow(entry)}
+        {:else}
+          {@render repairRow(entry)}
+        {/if}
+      {/each}
+    </ul>
+    {#if page.total !== null && page.rows.length < page.total}
+      <div class="more">
+        <button class="btn ghost" disabled={page.loading} onclick={() => showMore(key, request)}>
+          {page.loading ? 'Reading…' : `Show ${Math.min(PAGE, page.total - page.rows.length)} more`}
+        </button>
+        <span class="figure">
+          {page.rows.length.toLocaleString()} of {countOf(page.total, 'finding')}
+        </span>
+      </div>
+    {/if}
+  {/if}
+{/snippet}
+
+{#snippet folderButton(path: string)}
+  <button
+    class="btn ghost icon"
+    aria-label={`Show in folder: ${path}`}
+    title="Show in folder"
+    onclick={() => void reveal(path)}
+  >
+    <Icon name="folder" size={14} />
+  </button>
+{/snippet}
+
+<!-- One broken chart: what is wrong with it once, and the ways out of it. -->
+{#snippet brokenRow(entry: ChartEntry)}
+  {@const faults = faultsOf(entry)}
+  <li class="row">
+    {@render thumb(entry.chart?.albumArtMd5 ?? null)}
+    <div class="who" title={entry.chartPath}>
+      <span class="name">{entryName(entry)}</span>
+      <span class="by">{entryBy(entry.chart) || entry.chartPath}</span>
+    </div>
+    <div class="what">
+      {#each faults as fault (fault.code)}
+        <span class="detail" title={fault.meaning}>{fault.label}</span>
+      {/each}
+    </div>
+    <div class="acts pair">
+      <!-- An unreadable cover is the one fault here that leaves the chart itself fine, so it is
+           answered with a new cover and not with a new chart. -->
+      {#if faults.every((fault) => fault.code === 'badAlbumArt')}
+        <button
+          class="btn"
+          aria-label={`Replace art: ${entry.chartPath}`}
+          onclick={() => void replaceArt(entry)}
+        >
+          Replace art
+        </button>
+      {:else}
+        <button
+          class="btn"
+          aria-label={`Find on Chorus: ${entry.chartPath}`}
+          onclick={() => onFindChart(searchFor(entry))}
+        >
+          Find on Chorus
+        </button>
+        <button
+          class="btn"
+          aria-label={`Remove: ${entry.chartPath}`}
+          disabled={removing !== null}
+          onclick={() => (askingRemove = askingRemove === entry.chartPath ? null : entry.chartPath)}
+        >
+          {removing === entry.chartPath ? 'Removing…' : 'Remove'}
         </button>
       {/if}
-    </p>
-  {/if}
+      {@render folderButton(entry.chartPath)}
+    </div>
+    {#if askingRemove === entry.chartPath}
+      <div class="ask">
+        <p>Remove {entryName(entry)}? {TRASH_PROMISE} {PLAY_HISTORY_PROMISE}</p>
+        <button class="btn" onclick={() => void removeBroken(entry)}>Move to Trash</button>
+        <button class="btn ghost" onclick={() => (askingRemove = null)}>Keep it</button>
+      </div>
+    {/if}
+  </li>
+{/snippet}
+
+<!-- One chart under one repair: what the repair will do to it, and the button that does it. -->
+{#snippet repairRow(entry: ChartEntry)}
+  {@const first = entry.rows[0]}
+  {@const fixes = repairable(entry)}
+  {@const details = entry.rows.map(detailOf).filter((said) => said !== null)}
+  {@const verb = first.severity === 'portability' ? 'Convert' : 'Fix'}
+  <li class="row">
+    {@render thumb(entry.chart?.albumArtMd5 ?? null)}
+    <div class="who" title={entry.chartPath}>
+      <span class="name">{entryName(entry)}</span>
+      <span class="by">{entryBy(entry.chart) || entry.chartPath}</span>
+    </div>
+    <div class="what">
+      {#if details.length > 0}
+        <span class="detail" title={details.join('\n')}>
+          {details[0]}{details.length > 1 ? ` And ${details.length - 1} more.` : ''}
+        </span>
+      {/if}
+    </div>
+    <div class="acts">
+      {#if fixes.length > 0}
+        <button
+          class="btn"
+          disabled={fixRunning}
+          title={fixForRow(fixes[0])?.describe}
+          aria-label={`${verb} ${explainIssue(first.code, first.description, platform).label} in ${entry.chartPath}`}
+          onclick={() => confirmEntry(entry)}
+        >
+          {verb}{fixes.length > 1 ? ` ${fixes.length}` : ''}
+        </button>
+      {/if}
+      {@render folderButton(entry.chartPath)}
+    </div>
+  </li>
 {/snippet}
 
 <svelte:window
@@ -1590,761 +2076,809 @@
 
 <style>
   /* ── the frame ────────────────────────────────────────────────────────────
-     A fixed toolbar with the transient status lines under it, then one scroller for everything
-     else. The split used to fall after the duplicate panel, which put a report that can run to
-     twenty-five expanded sets in the part that does not scroll: it grew, `.results` was the only
-     flexible track left, and the issue list was squeezed to nothing by a panel about something
-     else. Cards, duplicates and rows now share one scroller and push each other down instead. */
-  .tools {
-    display: flex;
-    flex-direction: column;
+     One scroller for the whole page. The column is capped and centred: at a 1920px window the
+     view is 1660px across, and three tiles stretched over that are three rules with a number
+     at each end. */
+  .health {
     height: 100%;
     min-height: 0;
-  }
-  .body {
-    flex: 1;
-    min-height: 0;
     overflow-y: auto;
+  }
+  .inner {
     display: flex;
     flex-direction: column;
-  }
-  .toolbar {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 12px 16px;
-    border-bottom: 1px solid var(--hairline);
-    flex-shrink: 0;
-  }
-  .hairline {
-    background: var(--ground-4);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-sm);
-    color: var(--text-2);
-    font-size: var(--fs-secondary);
-    padding: 4px 11px;
-    cursor: pointer;
-    font-family: var(--font-ui);
-    flex-shrink: 0;
-    transition:
-      color var(--t-fast) var(--ease),
-      border-color var(--t-fast) var(--ease),
-      background var(--t-fast) var(--ease);
-  }
-  .hairline:hover:not(:disabled) {
-    color: var(--text-1);
-    border-color: var(--border-2);
-    background: var(--ground-5);
-  }
-  .hairline:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-  .hairline.on {
-    color: var(--text-1);
-    border-color: var(--border-2);
-    background: var(--ground-5);
-  }
-  /* Primary action of this view. */
-  .btn-primary {
-    border: 0;
-    border-radius: var(--radius-sm);
-    background: var(--accent-grad);
-    color: #fff;
-    font-weight: 600;
-    font-size: var(--fs-secondary);
-    padding: 6px 14px;
-    cursor: pointer;
-    font-family: var(--font-ui);
-    flex-shrink: 0;
-    transition: filter var(--t-fast) var(--ease);
-  }
-  .btn-primary:hover:not(:disabled) {
-    filter: brightness(1.12);
-  }
-  .btn-primary:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-  /* Purpose line, which reads before the first scan and is replaced by the cards afterwards. */
-  .intro {
-    padding: 14px 16px 4px;
-    margin: 0;
-    max-width: 78ch;
-    font-size: var(--fs-secondary);
-    line-height: var(--lh-prose);
-    color: var(--text-2);
-    flex-shrink: 0;
-  }
-  .progress {
-    padding: 6px 16px;
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    color: var(--text-2);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    flex-shrink: 0;
+    gap: 12px;
+    max-width: 1320px;
+    margin: 0 auto;
+    padding: 22px 24px 28px;
+    /* The tiles ask how wide this column is, not how wide the window is: the chart panel takes
+       374px out of the view at the same window width. */
+    container-type: inline-size;
   }
   .mono {
     font-family: var(--font-mono);
   }
 
-  /* ── the cards ────────────────────────────────────────────────────────────
-     Everything above the rows is one of these: two or three counting the state of the library,
-     then the offers, then what can be taken back. They share a shell so that the difference
-     between them is the wording rather than the drawing, which is the point of putting the state
-     of a library on screen before any of its rows. */
-  /* One grid for every card. `auto-fit` with a floor rather than a column count: the view column
-     is 668px at a default window, 882px at 1120 and 509px at 1121 with the preview rail up, so
-     what fits across is a different number at each of them and none of those numbers belongs in
-     this file. `minmax(0, 1fr)` is the half that stops a long word widening a track past its
-     share and scrolling the view sideways. */
-  .cards {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(244px, 1fr));
-    align-items: start;
-    gap: 8px;
-    padding: 12px 16px 0;
-    flex-shrink: 0;
-  }
-  .card {
-    background: var(--ground-3);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius);
-    box-shadow: var(--elev-1);
-  }
-  .state {
+  /* ── header ─────────────────────────────────────────────────────────────── */
+  .head {
     display: flex;
-    flex-direction: column;
-    padding: 11px 13px 10px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px 16px;
+    margin-bottom: 6px;
+  }
+  .titles {
+    flex: 1 1 240px;
     min-width: 0;
   }
-  /* The lit state is a border and a ground step, not a colour: which card is showing its rows is
-     a fact about the list below, and a card that turned red when it was pressed would be saying
-     something about the charts instead. */
-  .state.on {
-    border-color: var(--border-2);
-    background: var(--ground-4);
-  }
-  /* The count leads the title on one line rather than sitting above it. Two lines of heading per
-     card cost 30px each, and with five cards in the column that was 150px of the 629px a default
-     window leaves for everything, which came straight out of the rows. */
-  .s-title {
-    margin: 0;
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    font-size: var(--fs-emphasis);
-    line-height: var(--lh-tight);
-    font-weight: 600;
-    color: var(--text-1);
-  }
-  .s-n {
+  h1 {
+    margin: 0 0 3px;
     font-size: var(--fs-heading);
-    line-height: var(--lh-display);
     font-weight: 700;
     letter-spacing: var(--ls-tight);
+    line-height: var(--lh-display);
     color: var(--text-1);
   }
-  .s-say {
-    margin: 5px 0 0;
+  .sub {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 7px;
+    margin: 0;
     font-size: var(--fs-secondary);
     line-height: var(--lh-snug);
     color: var(--text-2);
   }
-  /* Pushed to the bottom so the buttons of three cards line up however long their sentences run.
-     Grid rows are equal height already; this is what makes the row inside them agree. */
-  .s-foot {
+  .sep {
+    color: var(--text-3);
+  }
+  .head-tools {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 6px 8px;
-    margin-top: auto;
-    padding-top: 9px;
-  }
-  .s-foot button {
+    gap: 8px;
     margin-left: auto;
   }
-  .s-findings {
-    font-size: var(--fs-caption);
-    letter-spacing: var(--ls-caps);
-    color: var(--text-3);
+
+  .ring {
+    flex: none;
+    display: block;
+  }
+  .ring-track,
+  .ring-arc {
+    fill: none;
+    stroke-width: 6;
+  }
+  .ring-track {
+    stroke: var(--ground-5);
+  }
+  .ring-arc {
+    stroke: var(--warning);
+    stroke-linecap: round;
+    transition: stroke-dashoffset var(--t-med) var(--ease);
+  }
+  .ring.sound .ring-arc {
+    stroke: var(--success);
+  }
+  .ring-n {
+    fill: var(--text-1);
+    font-family: var(--font-mono);
+    font-size: var(--fs-heading);
+    font-weight: 500;
+  }
+
+  /* One button shape for the page: 28px, quiet by default, on the ground a control takes. */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    flex: none;
+    height: 28px;
+    padding: 0 11px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-2);
+    background: var(--ground-4);
+    color: var(--text-1);
+    font-family: var(--font-ui);
+    font-size: var(--fs-secondary);
+    font-weight: 600;
+    line-height: var(--lh-flat);
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background var(--t-fast) var(--ease),
+      border-color var(--t-fast) var(--ease),
+      color var(--t-fast) var(--ease);
+  }
+  .btn:hover:not(:disabled) {
+    background: var(--ground-5);
+    border-color: var(--border-hover);
+  }
+  .btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  /* --accent-grad and not --accent: white text clears AA along the whole gradient. */
+  .btn.primary {
+    background: var(--accent-grad);
+    border-color: transparent;
+    color: var(--on-accent);
+  }
+  .btn.primary:hover:not(:disabled) {
+    background: var(--accent-grad);
+    border-color: transparent;
+    filter: brightness(1.12);
+  }
+  .btn.act {
+    color: var(--accent-text);
+  }
+  .btn.ghost {
+    background: transparent;
+    border-color: transparent;
+    color: var(--text-2);
+  }
+  .btn.ghost:hover:not(:disabled) {
+    color: var(--text-1);
+  }
+  .btn.icon {
+    width: 28px;
+    padding: 0;
+  }
+
+  /* ── what is happening right now ────────────────────────────────────────── */
+  .live {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 10px 14px 11px;
+    background: var(--ground-3);
+    border: 1px solid var(--border-1);
+    border-radius: var(--radius);
+  }
+  .live-line {
+    display: flex;
+    align-items: center;
+    gap: 10px;
     min-width: 0;
+  }
+  .live-what {
+    font-size: var(--fs-secondary);
+    font-weight: 600;
+    color: var(--text-1);
+    white-space: nowrap;
+  }
+  .live-n {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--fs-caption);
+    color: var(--text-2);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-
-  /* ── an offer: what Encore can do, and what it can take back ─────────────── */
-  .offer {
-    padding: 11px 13px 11px;
-    min-width: 0;
-  }
-  /* The state cards share a row; every other card takes one to itself.
-     
-     Measured, not assumed. Letting the offers pair off with each other looked like free height
-     and was not: the duplicate card's summary is three clauses long, and in a 306px cell at a
-     default window it wrapped to 295px tall, which is more than the two it saved. A band that is
-     wide is two lines; the same words in half the width are nine. */
-  .strip,
-  .offer,
-  .fx-refusal,
-  .cards > :global(.dupes) {
-    grid-column: 1 / -1;
-  }
-  /* The state cards in a grid of their own, so `auto-fit` has only them to fit and collapses the
-     track it does not need. Sharing the outer grid put them in three tracks at an 882px view
-     because the full-width cards below kept the third one from being empty, which left each state
-     card 272px wide at a window 200px wider than one where they were 306px, and clipped
-     "CHARTS · 60 FINDINGS" in the foot. */
-  /* 220px rather than 244: at the 509px the view column narrows to with the preview rail up, 244
-     leaves room for one track and the two cards stack, which cost 115px of a 629px scroller at
-     the width that has the least of it. 220 fits two, and the foot below wraps rather than
-     clipping when a card gets that narrow. */
-  .strip {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 8px;
-  }
-  .cards > :global(.dupes) {
-    min-width: 0;
-  }
-  /* The heading and its disclosure on one line, so a closed offer card is two lines tall. */
-  .o-line {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-  }
-  /* The conversion card is set back from the repair card on purpose: same kind of offer, lower
-     stakes, and nothing here is broken. jsdom can verify none of that; what the tests pin is that
-     the two are separate elements with separate wording, which is what stops a working chart
-     being counted as a broken one. */
-  .portable .fx-title {
-    color: var(--text-2);
-  }
-  .fx-head {
-    margin-bottom: 6px;
-  }
-  .fx-title {
+  .live-path {
     margin: 0;
-    font-size: var(--fs-emphasis);
-    font-weight: 600;
-    color: var(--text-1);
+    font-size: var(--fs-caption);
+    color: var(--text-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .fx-note {
-    margin: 4px 0 0;
+  .track {
+    height: 4px;
+    border-radius: 2px;
+    background: var(--ground-5);
+    overflow: hidden;
+  }
+  .fill {
+    height: 100%;
+    border-radius: 2px;
+    background: var(--accent);
+    transition: width var(--t-fast) var(--ease);
+  }
+  /* No fraction to show yet: the bar is there and says nothing about how far along it is. */
+  .fill.idle {
+    opacity: 0.35;
+  }
+  .note {
+    margin: 0;
     font-size: var(--fs-secondary);
     line-height: var(--lh-snug);
     color: var(--text-2);
-    max-width: 74ch;
+    overflow-wrap: anywhere;
   }
-  .fx-row {
+  .bad {
+    color: var(--danger);
+  }
+  .note .btn {
+    margin-left: 8px;
+  }
+
+  /* ── tiles ────────────────────────────────────────────────────────────────
+     Two rows of three. `minmax(0, 1fr)` is the half that stops a long word widening a track past
+     its share. Under 560px, which is the column the chart panel leaves at a 1121px window, three
+     across is 145px a tile and they go two across, then one under 380px. */
+  .tiles {
+    display: grid;
+    gap: 12px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  @container (max-width: 560px) {
+    .tiles {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+  }
+  @container (max-width: 380px) {
+    .tiles {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .tile {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    padding: 14px 16px 13px;
+    text-align: left;
+    font-family: var(--font-ui);
+    color: var(--text-1);
+    background: var(--ground-3);
+    border: 1px solid var(--border-1);
+    border-radius: var(--radius);
+    cursor: pointer;
+    transition:
+      background var(--t-fast) var(--ease),
+      border-color var(--t-fast) var(--ease);
+  }
+  .tile:hover:not(:disabled) {
+    background: var(--ground-4);
+    border-color: var(--border-2);
+  }
+  /* Only the three that lead are lifted, which is half of what makes them lead. */
+  /* Nothing to open, which is not the same as switched off: it keeps its full ink. */
+  .tile:disabled {
+    cursor: default;
+  }
+  .tile-top {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 6px 0;
-    border-top: 1px solid var(--hairline);
-  }
-  .fx-label {
-    font-size: var(--fs-body);
-    font-weight: 500;
-    color: var(--text-1);
-    flex: 1;
+    gap: 9px;
     min-width: 0;
   }
-  .fx-count {
-    font-size: var(--fs-caption);
-    color: var(--text-3);
-    letter-spacing: var(--ls-caps);
+  .tile-name {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--fs-body);
+    font-weight: 600;
+    line-height: var(--lh-tight);
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
-    flex-shrink: 0;
   }
-  .fx-fix {
-    font-size: var(--fs-secondary);
-    padding: 4px 11px;
+  .tile-n {
+    flex: none;
+    font-size: var(--fs-heading);
+    line-height: var(--lh-display);
+    font-weight: 500;
   }
-  .fx-blocked {
-    margin: 0 0 4px;
+  .tile-say {
     font-size: var(--fs-secondary);
-    line-height: var(--lh-prose);
+    line-height: var(--lh-snug);
     color: var(--text-2);
-    max-width: 74ch;
   }
-  .fx-blocked button {
-    margin-left: 6px;
-    vertical-align: baseline;
+
+  /* The dot says what kind of thing a count is, and at zero it says there is none of it. */
+  .dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--text-3);
   }
-  /* The refusals, under the cards rather than in one of them: they are the answer to a question
-     asked at a row. Quiet, and with no border or ground of its own, because a decision is not a
-     warning and this is not a fifth card. */
-  /* The pointer at Duplicates. Quieter than the cards above it on purpose: it reports nothing
-     about this library, it only says where the other report went. */
-  .elsewhere {
+  [data-tone='danger'] .dot {
+    background: var(--danger);
+  }
+  [data-tone='warning'] .dot {
+    background: var(--warning);
+  }
+  [data-tone='accent'] .dot {
+    background: var(--accent-hi);
+  }
+  [data-tone='none'] .dot {
+    background: var(--success);
+  }
+  [data-tone='unknown'] .dot {
+    background: transparent;
+    border: 1px solid var(--text-3);
+  }
+
+  /* ── the one panel a page without findings draws ────────────────────────── */
+  .panel {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 9px;
-    padding: 11px 13px;
+    gap: 6px;
+    padding: 20px 22px;
+    background: var(--ground-2);
+    border: 1px solid var(--border-1);
+    border-radius: var(--radius);
   }
-  .fx-refusal {
-    margin: 2px 2px 0;
-    font-size: var(--fs-caption);
-    line-height: var(--lh-snug);
-    color: var(--text-3);
-    max-width: 82ch;
-  }
-  .ub-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 0;
-    border-top: 1px solid var(--hairline);
-  }
-  .ub-text {
-    flex: 1;
-    min-width: 0;
-  }
-  .ub-chart {
-    display: block;
-    font-size: var(--fs-secondary);
+  .panel-title {
+    margin: 0;
+    font-size: var(--fs-emphasis);
+    font-weight: 600;
+    line-height: var(--lh-tight);
     color: var(--text-1);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
-  .ub-what {
-    display: block;
-    font-size: var(--fs-caption);
-    line-height: var(--lh-snug);
-    color: var(--text-3);
-  }
-  .ub-size {
-    font-size: var(--fs-caption);
-    color: var(--text-3);
-    letter-spacing: var(--ls-caps);
-    flex-shrink: 0;
-  }
-  .ub-error {
-    margin: 0 0 5px;
-    font-size: var(--fs-caption);
+  .panel-say {
+    margin: 0;
+    font-size: var(--fs-secondary);
     line-height: var(--lh-snug);
     color: var(--text-2);
-    max-width: 80ch;
-    overflow-wrap: anywhere;
   }
-  .ub-more {
-    margin-top: 8px;
+  .panel .btn {
+    margin-top: 6px;
+  }
+  .panel.clear {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 14px 18px;
+  }
+  .clear-mark {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    color: var(--success);
+    background: color-mix(in srgb, var(--success) 14%, transparent);
+  }
+  .clear-text {
+    flex: 1 1 260px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
   }
 
-  /* ── a run in flight ──────────────────────────────────────────────────── */
-  .fix-progress {
-    margin: 8px 16px 0;
-    background: var(--ground-3);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius);
-    padding: 8px 12px 10px;
-    flex-shrink: 0;
+  /* ── sections ───────────────────────────────────────────────────────────── */
+  .sections {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
   }
-  .fp-line {
+  .sec {
+    background: var(--ground-2);
+    border: 1px solid var(--border-1);
+    border-radius: var(--radius);
+    /* A jump lands the heading under the page's own padding and not against the window edge. */
+    scroll-margin-top: 12px;
+  }
+  .sec.open {
+    background: var(--ground-3);
+  }
+  .sec-h {
+    margin: 0;
+  }
+  .sec-head,
+  .list-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-width: 0;
+    text-align: left;
+    font-family: var(--font-ui);
+    color: var(--text-1);
+    background: transparent;
+    border: 0;
+    cursor: pointer;
+  }
+  .sec-head {
+    padding: 12px 16px;
+    border-radius: var(--radius);
+  }
+  .sec-head:hover .sec-title,
+  .list-head:hover .list-name {
+    color: var(--accent-text);
+  }
+  .sec-title {
+    font-size: var(--fs-body);
+    font-weight: 600;
+    line-height: var(--lh-tight);
+    white-space: nowrap;
+  }
+  /* A count is never the thing that gives way: the name beside it wraps instead. */
+  .figure {
+    flex: none;
+    margin-left: auto;
+    font-size: var(--fs-secondary);
+    line-height: var(--lh-tight);
+    color: var(--text-3);
+    text-align: right;
+    white-space: nowrap;
+  }
+  .chev {
+    flex: none;
+    color: var(--text-3);
+    transition: transform var(--t-fast) var(--ease);
+  }
+  .chev.turned {
+    transform: rotate(90deg);
+  }
+  .sec-body {
+    padding: 0 16px 14px;
+  }
+
+  .list {
+    border-bottom: 1px solid var(--row-rule);
+  }
+  .list:last-child {
+    border-bottom: 0;
+  }
+  .list-line {
     display: flex;
     align-items: center;
     gap: 10px;
   }
-  .fp-count {
-    font-size: var(--fs-caption);
-    letter-spacing: var(--ls-caps);
-    color: var(--text-1);
-    flex-shrink: 0;
-  }
-  .fp-phase {
-    font-size: var(--fs-caption);
-    color: var(--text-2);
+  .list-line .list-head {
     flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
-  .fp-path {
-    margin: 4px 0 0;
-    font-size: var(--fs-caption);
-    color: var(--text-3);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .list-head {
+    padding: 9px 0;
   }
-  .fp-track {
-    margin-top: 7px;
-    height: 3px;
-    border-radius: 2px;
-    background: var(--ground-0);
-    overflow: hidden;
-  }
-  .fp-fill {
-    height: 100%;
-    background: var(--accent-grad);
-    transition: width var(--t-fast) var(--ease);
-  }
-  .fx-failure {
-    white-space: normal;
-    line-height: var(--lh-snug);
-  }
-
-  /* ── the category filter, which sticks to the top of the list it filters ───
-     The cards above it are tall enough to scroll off, and the chips are the control for the rows
-     under them, so they travel with the rows rather than with the cards. The ground is opaque
-     because the rows pass underneath it. */
-  .filters {
-    position: sticky;
-    top: 0;
-    z-index: var(--z-raised);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    background: var(--bg);
-    border-bottom: 1px solid var(--hairline);
-    padding: 8px 0 7px;
-    margin-top: 10px;
-    flex-shrink: 0;
-  }
-  .chips {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 0 0 0 16px;
-    flex-wrap: wrap;
-    min-width: 0;
-  }
-  .chips-label {
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    letter-spacing: var(--ls-caps);
-    color: var(--text-3);
-  }
-  .chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    background: var(--ground-4);
-    border: 1px solid var(--hairline);
-    border-radius: 999px;
-    font-size: var(--fs-secondary);
-    font-family: var(--font-ui);
-    color: var(--text-2);
-    padding: 4px 11px;
-    cursor: pointer;
-    transition:
-      color var(--t-fast) var(--ease),
-      border-color var(--t-fast) var(--ease),
-      background var(--t-fast) var(--ease);
-  }
-  .chip:hover {
-    color: var(--text-1);
-    border-color: var(--border-2);
-  }
-  .chip.on {
-    color: var(--text-1);
-    border-color: var(--border-2);
-    background: var(--ground-5);
-  }
-  .chip-count {
-    font-size: var(--fs-caption);
-    color: var(--text-3);
-  }
-  .focus-name {
-    font-size: var(--fs-body);
-    font-weight: 600;
-    color: var(--text-1);
-  }
-  .totals {
-    margin: 0;
-    padding: 0 16px;
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    color: var(--text-3);
-    letter-spacing: var(--ls-caps);
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-
-  /* ── the rows ─────────────────────────────────────────────────────────── */
-  .results {
-    padding: 8px 16px 24px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .empty {
-    padding: 14px 0;
-    color: var(--text-3);
-    font-size: var(--fs-secondary);
-    line-height: var(--lh-prose);
-    max-width: 74ch;
-  }
-  .linkish {
-    background: none;
-    border: 0;
-    padding: 0;
-    color: var(--text-1);
-    font-family: var(--font-ui);
-    font-size: var(--fs-secondary);
-    text-decoration: underline;
-    cursor: pointer;
-  }
-  /* Category section: plain-language heading, then the charts it affects. */
-  .group {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    margin-top: 8px;
-  }
-  .group:first-child {
-    margin-top: 0;
-  }
-  .g-head {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-  }
-  .g-title {
-    margin: 0;
-    font-size: var(--fs-body);
-    font-weight: 600;
-    color: var(--text-1);
-  }
-  .g-count {
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    letter-spacing: var(--ls-caps);
-    color: var(--text-3);
-  }
-  .g-blurb {
-    margin: -4px 0 0;
-    font-size: var(--fs-secondary);
-    line-height: var(--lh-snug);
-    color: var(--text-2);
-  }
-  /* One card per chart: header strip + its issue rows. */
-  .chart-group {
-    background: var(--ground-2);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius);
-    overflow: hidden;
-  }
-  .chart-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 7px 12px;
-    background: var(--ground-3);
-  }
-  .chart-path {
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    color: var(--text-2);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    flex: 1;
-    min-width: 0;
-    margin-right: 8px;
-  }
-  .chart-count {
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    color: var(--text-3);
-    flex-shrink: 0;
-  }
-  .issue-row {
-    padding: 8px 12px;
-    border-top: 1px solid var(--hairline);
-  }
-  .i-head {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-  }
-  /* The human label leads; the code trails it as quiet, copyable provenance. */
-  .i-label {
+  /* Wraps and is never cut: it is the one phrase saying what the list is. */
+  .list-name {
     font-size: var(--fs-body);
     font-weight: 500;
-    color: var(--text-1);
+    line-height: var(--lh-tight);
+    min-width: 0;
   }
-  .i-code {
-    font-family: var(--font-mono);
+  .tag {
+    flex: none;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border-2);
     font-size: var(--fs-caption);
-    letter-spacing: var(--ls-caps);
-    color: var(--text-3);
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-  .i-meaning {
-    margin: 3px 0 0;
-    font-size: var(--fs-secondary);
+    line-height: var(--lh-tight);
     color: var(--text-2);
-    line-height: var(--lh-snug);
   }
-  /* scan-chart's own wording, which carries the specifics (file name, instrument, difficulty). */
-  .i-detail {
-    margin: 3px 0 0;
-    font-size: var(--fs-secondary);
-    color: var(--text-3);
+
+  /* ── rows ───────────────────────────────────────────────────────────────── */
+  .rows {
+    display: flex;
+    flex-direction: column;
+    margin: 0 0 6px;
+    padding: 0;
+    list-style: none;
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    padding: 7px 8px;
+    border-radius: var(--radius-sm);
+  }
+  .row:hover {
+    background: var(--ground-4);
+  }
+  .row.tall {
+    align-items: flex-start;
+  }
+  /* Cover and placeholder share the box, so a row's height does not depend on whether there
+     was art to show. */
+  .thumb {
+    flex: none;
+    width: 36px;
+    height: 36px;
+    border-radius: var(--radius-sm);
+    background: var(--ground-5);
+    overflow: hidden;
+  }
+  .thumb img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .who {
+    flex: 1 1 200px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .name {
+    font-size: var(--fs-body);
+    font-weight: 600;
+    line-height: var(--lh-tight);
+    color: var(--text-1);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .by {
+    font-size: var(--fs-caption);
     line-height: var(--lh-snug);
+    color: var(--text-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .what {
+    flex: 2 1 260px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .detail {
+    font-size: var(--fs-secondary);
+    line-height: var(--lh-snug);
+    color: var(--text-2);
     overflow-wrap: anywhere;
   }
-  /* A decision, drawn as one: the accent rule marks it as Encore speaking rather than scan-chart,
-     and nothing about it is warning-coloured, because nothing went wrong. */
-  .i-decision {
-    margin: 6px 0 0;
-    padding-left: 9px;
-    border-left: 2px solid var(--accent-dim);
+  /* A floor on the width, so a row with a Fix button and a row without one start their text
+     at the same place. Measured at 641px and 658px before it. */
+  .acts {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    min-width: 92px;
+    margin-left: auto;
+  }
+  /* The width of the two buttons and the folder, so a row with one button starts its columns
+     where the rows with two do. */
+  .acts.pair {
+    min-width: 230px;
+  }
+  .offer .acts {
+    min-width: 0;
+  }
+  .row-note {
+    flex-basis: 100%;
+    margin: 0 0 6px;
     font-size: var(--fs-secondary);
     line-height: var(--lh-snug);
     color: var(--text-2);
+    overflow-wrap: anywhere;
+  }
+  .row-note.bad {
+    color: var(--danger);
+  }
+  .row-note .btn {
+    margin-left: 8px;
+  }
+  .ask {
+    flex-basis: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 11px 13px;
+    border: 1px solid var(--border-2);
+    border-radius: var(--radius-sm);
+    background: var(--ground-4);
+  }
+  .ask p {
+    flex-basis: 100%;
+    margin: 0;
     max-width: 78ch;
-  }
-  .more {
-    padding: 6px 12px 10px;
-    font-size: var(--fs-caption);
-    color: var(--text-3);
-    letter-spacing: var(--ls-caps);
-  }
-
-  /* ── per-row and per-chart actions ────────────────────────────────────── */
-  .i-fix,
-  .chart-fix {
-    font-size: var(--fs-caption);
-    padding: 2px 9px;
-    margin-left: auto;
-  }
-  .chart-fix {
-    margin-left: 0;
-    margin-right: 8px;
-  }
-  .i-blocked {
-    margin: 5px 0 0;
     font-size: var(--fs-secondary);
     line-height: var(--lh-prose);
-    color: var(--text-3);
+    color: var(--text-2);
   }
-  .i-blocked button {
-    margin-left: 6px;
+  .quiet-line {
+    margin: 0;
+    padding: 6px 0;
+    font-size: var(--fs-secondary);
+    line-height: var(--lh-snug);
+    color: var(--text-3);
+    overflow-wrap: anywhere;
+  }
+  .quiet-line.bad {
+    color: var(--danger);
+  }
+  .quiet-line .btn {
+    margin-left: 8px;
+  }
+  .more {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 0 8px;
+  }
+  .btn.more {
+    margin: 2px 0 0;
   }
 
-  /* ── confirmation ─────────────────────────────────────────────────────── */
+  /* A status and the control for it on one line, wrapping when the column is narrow. */
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    padding: 2px 0 6px;
+  }
+  .bar-say {
+    flex: 1 1 240px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 7px;
+    margin: 0;
+    font-size: var(--fs-secondary);
+    line-height: var(--lh-snug);
+    color: var(--text-2);
+  }
+
+  .offers {
+    flex: 3 1 360px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .offer-note {
+    margin: 0;
+    font-size: var(--fs-caption);
+    line-height: var(--lh-snug);
+    color: var(--text-3);
+  }
+  .offer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 6px 12px;
+  }
+  .offer-text {
+    flex: 1 1 260px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .offer-facts {
+    font-size: var(--fs-caption);
+    line-height: var(--lh-snug);
+    color: var(--text-2);
+  }
+  .offer-line {
+    font-size: var(--fs-secondary);
+    line-height: var(--lh-snug);
+    color: var(--text-2);
+    overflow-wrap: anywhere;
+  }
+  .offer-line.bad {
+    color: var(--danger);
+  }
+  .offer .figure {
+    margin-left: 0;
+    color: var(--text-2);
+  }
+
+  .kinds {
+    flex: 1 1 320px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 22px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .kinds li {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+  }
+  .kind-n {
+    font-size: var(--fs-emphasis);
+    color: var(--text-1);
+  }
+  .kind-name {
+    font-size: var(--fs-secondary);
+    color: var(--text-2);
+  }
+
+  .foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    margin-top: 2px;
+  }
+  .foot-say {
+    min-width: 0;
+    font-size: var(--fs-caption);
+    color: var(--text-3);
+    overflow-wrap: anywhere;
+  }
+
+  /* ── the confirmation ───────────────────────────────────────────────────── */
   .modal {
     position: fixed;
     inset: 0;
     z-index: var(--z-modal);
-    display: flex;
-    align-items: center;
-    justify-content: center;
+    display: grid;
+    place-items: center;
     padding: 24px;
   }
   .backdrop {
     position: absolute;
     inset: 0;
-    background: rgba(0, 0, 0, 0.55);
     border: 0;
-    padding: 0;
+    background: var(--scrim);
     cursor: default;
   }
-  /* A full-viewport element cannot wear the app's focus ring without ringing the
-     whole window, so its ring is drawn just inside the edge instead. */
-  .backdrop:focus-visible {
-    outline-offset: -3px;
-  }
-  /* The card itself does NOT scroll; `.c-list` does. When the whole card was the scroller, a plan
-     with enough charts to overflow it opened already scrolled down: `confirmButton.focus()` pulls
-     the focused button into view, which on a 39-chart plan scrolled 113px and pushed "Repair 39
-     charts?" off the top. The heading and the two buttons are the parts a confirmation cannot
-     afford to hide, so they stay outside the scrolling region and the list gives way instead. */
   .c-card {
     position: relative;
-    width: min(560px, 100%);
-    max-height: 100%;
     display: flex;
     flex-direction: column;
-    overflow: hidden;
-    background: var(--ground-3);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius);
-    padding: 16px 18px 14px;
-    /* A dialog, on the elevation scale's top step with the app's four other dialogs. */
+    gap: 10px;
+    width: min(560px, 100%);
+    max-height: 100%;
+    overflow-y: auto;
+    padding: 20px 22px 18px;
+    background: var(--ground-4);
+    border: 1px solid var(--border-2);
+    border-radius: var(--radius-lg);
     box-shadow: var(--elev-4);
   }
-  /* Focused only by a click on its own text (see the markup); it is a container, not a control,
-     so it gets no ring of its own. */
-  .c-card:focus-visible {
+  .c-card:focus {
     outline: none;
   }
   .c-title {
     margin: 0;
     font-size: var(--fs-emphasis);
     font-weight: 600;
+    line-height: var(--lh-tight);
     color: var(--text-1);
   }
   .c-what {
-    margin: 4px 0 10px;
+    margin: 0;
     font-size: var(--fs-secondary);
+    line-height: var(--lh-snug);
     color: var(--text-2);
   }
   .c-list {
-    margin: 0;
-    padding: 0;
-    list-style: none;
     display: flex;
     flex-direction: column;
     gap: 8px;
-    /* The one part of the card allowed to shrink and scroll. `min-height: 0` is what permits it:
-       without it the list's automatic minimum is its full content height, and the card would grow
-       past `max-height` again instead of the list yielding. */
-    overflow-y: auto;
-    min-height: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
   }
   .c-list li {
     display: flex;
     flex-direction: column;
     gap: 2px;
-    border-left: 2px solid var(--hairline);
-    padding-left: 9px;
   }
   .c-path {
     font-size: var(--fs-caption);
-    color: var(--text-2);
-    overflow-wrap: anywhere;
-  }
-  .c-sentence {
-    font-size: var(--fs-secondary);
     line-height: var(--lh-snug);
     color: var(--text-1);
+    overflow-wrap: anywhere;
   }
-  .c-more {
-    margin: 8px 0 0;
-    font-size: var(--fs-caption);
-    letter-spacing: var(--ls-caps);
-    color: var(--text-3);
-  }
-  .c-duration {
-    margin: 10px 0 0;
+  .c-sentence,
+  .c-more,
+  .c-duration,
+  .c-safety {
+    margin: 0;
     font-size: var(--fs-secondary);
-    line-height: var(--lh-prose);
-    color: var(--text-1);
+    line-height: var(--lh-snug);
+    color: var(--text-2);
   }
   .c-safety {
-    margin: 8px 0 0;
-    font-size: var(--fs-secondary);
-    line-height: var(--lh-prose);
     color: var(--text-3);
   }
   .c-actions {
     display: flex;
     justify-content: flex-end;
     gap: 8px;
-    margin-top: 14px;
+    margin-top: 4px;
   }
 </style>

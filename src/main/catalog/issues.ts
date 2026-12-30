@@ -5,7 +5,8 @@ import { scanChartFolder } from 'scan-chart'
 import type { JobProgress } from '../../shared/schemas'
 import { isParsedByScanChart, readSngEntriesForScan } from '../downloads/sng-read-selective'
 import { cloneHeroChecksum, type ChartFileEntry } from './chart-checksum'
-import { findChartPaths } from './scanner'
+import type { ChartReading } from './health'
+import { contentStamp, findChartPaths, type FoundChart } from './scanner'
 
 export interface ChartIssueRow {
   chartPath: string
@@ -14,22 +15,15 @@ export interface ChartIssueRow {
   description: string
 }
 
-// Module-level cache for the most recent issue scan result.
-let _lastReport: ChartIssueRow[] | null = null
-
-/** Returns the result of the most recent scanIssues() call, or null if none has run. */
-export function lastIssueReport(): ChartIssueRow[] | null {
-  return _lastReport
-}
-
 const ISSUE_SCAN_CONCURRENCY = 20
 
 /**
  * The abort handle of the scan currently running, or null.
  *
  * A single slot rather than the per-chart map `fix.ts` keeps, because there is only ever one
- * library-wide scan: the Issues tab disables its button for the duration, and unlike a fix there
- * is no second copy of this job to confuse it with. Held here rather than passed in because the
+ * check reading the library at a time: `HealthRunner` (catalog/health-runner.ts) serialises the
+ * one the user asks for and the one that follows a library scan, and unlike a fix there is no
+ * second copy of this job to confuse it with. Held here rather than passed in because the
  * canceller is an IPC handler, which has no way to hold state between two invocations.
  */
 let activeScan: AbortController | null = null
@@ -224,17 +218,45 @@ async function scanOneChart(
   return { scanned: scanChartFolder(entries, { includeMd5: false, includeBTrack: false }), entries }
 }
 
+/** What `readIssues` can be told about how to go about it. */
+export interface IssueReadOptions {
+  /**
+   * After each chart that was read: how many of the total have been. A chart a cancel skipped
+   * is not counted, so the last figure a cancelled scan reports is how far it really got.
+   */
+  onProgress?: (done: number, total: number) => void
+  /**
+   * With each chart as it is read, in the order they finish. Not called for a chart a cancel
+   * skipped. This is how a check that stores as it goes gets its charts before the end.
+   */
+  onReading?: (reading: ChartReading) => void
+  /** How many charts to have open at once. Defaults to the scan's own figure. */
+  concurrency?: number
+  /**
+   * Give the event loop a turn before each chart.
+   *
+   * For the check nobody asked for. One chart's parse is synchronous and cannot be interrupted
+   * (10 ms at the median, under 200 ms at worst on the reference library), so the window is
+   * never further from its next frame than one parse either way; what this buys is that it gets
+   * that frame between every two charts, where the scan the user is watching hands the loop back
+   * only as often as its reads happen to.
+   */
+  yieldBetweenCharts?: boolean
+}
+
 /**
- * Scan all charts under the given roots for issues using scan-chart.
+ * Read these charts for issues, each one stamped before it is opened.
  *
- * Mirrors the discovery + concurrency + error-isolation pattern from scanLibrary() in
- * scanner.ts. A chart that fails to parse gets a synthetic scanFailed row instead of
- * aborting the whole scan.
+ * The loop both checks share: the full one, which hands over every chart under the library
+ * folders, and the one after a scan, which hands over only the charts that changed. Mirrors the
+ * concurrency and error isolation of scanLibrary() in scanner.ts. A chart that fails to parse
+ * gets a synthetic scanFailed row instead of aborting the rest, and no stamp, so the next check
+ * tries it again: a file that was locked for a moment must not read as broken until it changes.
  *
- * Both branches read the same way: a chart's files are all named, and only the ones scan-chart
- * parses are read. Everything else is a zero-byte placeholder, which keeps the presence-based
- * checks (noAudio, noVideo and the rest) honest without their bytes. A .sng goes one better:
- * readSngEntriesForScan never fetches those bytes off disk at all.
+ * Both chart shapes read the same way: a chart's files are all named, and only the ones
+ * scan-chart parses are read. Everything else is a zero-byte placeholder, which keeps the
+ * presence-based checks (noAudio, noVideo and the rest) honest without their bytes. A .sng goes
+ * one better: readSngEntriesForScan never fetches those bytes off disk at all.
  *
  * Like scanLibrary, this stays on the main process. M13 re-profiled both before deciding, and
  * this is the cheaper of the two: 3.4-3.6 s against that scan's 3.9-4.2 s over the same 207
@@ -242,13 +264,90 @@ async function scanOneChart(
  * writes and the album-art encoding, so there is less here to move, not more. scanLibrary carries
  * the full reasoning.
  *
- * The completed report is cached in lastIssueReport(). A CANCELLED one is not. See
- * `IssueScanCanceled` for why a partial report is never handed back at all.
+ * Rejects with `IssueScanCanceled` when cancelled. See that class for why the readings gathered
+ * so far are not the resolution; a caller that wants to keep them takes them from `onReading`.
  */
-export async function scanIssues(
+export async function readIssues(
+  charts: readonly FoundChart[],
+  options: IssueReadOptions = {}
+): Promise<ChartReading[]> {
+  const controller = new AbortController()
+  activeScan = controller
+  const { signal } = controller
+  try {
+    const limiter = new Bottleneck({
+      maxConcurrent: options.concurrency ?? ISSUE_SCAN_CONCURRENCY
+    })
+    const readings: ChartReading[] = []
+    let done = 0
+
+    await Promise.all(
+      charts.map((chart) =>
+        limiter.schedule(async () => {
+          if (options.yieldBetweenCharts) {
+            await new Promise<void>((resolve) => setImmediate(resolve))
+          }
+          // Checked when the job STARTS, not when it was queued: everything Bottleneck has not
+          // reached yet lands here and returns without opening a file, which is what makes a
+          // cancel take effect within one chart rather than one library.
+          if (signal.aborted) return
+          let reading: ChartReading
+          try {
+            // Before the read, never after. See `ChartReading.stamp`.
+            const stamp = contentStamp(chart)
+            const { scanned } = await scanOneChart(chart.path, chart.type)
+            reading = { path: chart.path, stamp, rows: flattenIssues(chart.path, scanned) }
+          } catch (err) {
+            // Per-chart isolation: one unreadable/corrupt chart must not abort the whole scan.
+            reading = {
+              path: chart.path,
+              stamp: null,
+              rows: [
+                {
+                  chartPath: chart.path,
+                  kind: 'chart',
+                  code: 'scanFailed',
+                  description: err instanceof Error ? err.message : String(err)
+                }
+              ]
+            }
+          }
+          readings.push(reading)
+          options.onReading?.(reading)
+          done++
+          // Still reported after a cancel: the charts already in flight are genuinely being
+          // finished, and a progress line frozen at the moment of the click would look like a
+          // hang. The caller's terminal event is what says the scan stopped.
+          options.onProgress?.(done, charts.length)
+        })
+      )
+    )
+
+    if (signal.aborted) throw new IssueScanCanceled()
+    return readings
+  } finally {
+    // Only ever clear our own entry, on the same reasoning as `runFix`: a scan started after this
+    // one has already replaced the slot, and dropping it would leave the newer scan uncancellable.
+    if (activeScan === controller) activeScan = null
+  }
+}
+
+/**
+ * Read every chart under the given roots for issues, reporting as the Issues view expects.
+ *
+ * The full check. It walks the library folders itself and asks the catalog nothing, so it finds
+ * a chart the library scan has never indexed and re-reads one whose stamp says nothing changed,
+ * which is the whole reason it stays available once the check after a scan exists.
+ *
+ * Nothing is stored here. `HealthRunner` stores what this resolves with, and a cancelled scan
+ * resolves with nothing: see `IssueScanCanceled`. `onCount` is the same progress as a count of
+ * charts, for a caller that draws "312 of 1,204" where the Issues view draws a percent.
+ */
+export async function scanIssueReadings(
   roots: string[],
-  onProgress: (p: JobProgress) => void
-): Promise<ChartIssueRow[]> {
+  onProgress: (p: JobProgress) => void,
+  options: { onCount?: (done: number, total: number) => void } = {}
+): Promise<ChartReading[]> {
   const report = (
     phase: string,
     percent: number | null,
@@ -256,74 +355,46 @@ export async function scanIssues(
   ): void =>
     onProgress({ jobId: 'issue-scan', kind: 'asset', phase, percent, message: null, status })
 
-  const controller = new AbortController()
-  activeScan = controller
-  const { signal } = controller
-  try {
-    report('discovering', null)
-    // Wrapped rather than point-free: flatMap passes the index as a second argument, which
-    // findChartPaths reads as `limit`, so the first root would be capped at 0 charts.
-    // Not cancellable: this is one synchronous directory walk with no point to break at. It is
-    // also the short half of the job (the per-chart parsing below is the 3.4 s), so the first
-    // thing a cancel can act on is the loop after it.
-    const found = roots.flatMap((root) => findChartPaths(root))
+  report('discovering', null)
+  // Wrapped rather than point-free: flatMap passes the index as a second argument, which
+  // findChartPaths reads as `limit`, so the first root would be capped at 0 charts.
+  // Not cancellable: this is one synchronous directory walk with no point to break at. It is
+  // also the short half of the job (the per-chart parsing below is the 3.4 s), so the first
+  // thing a cancel can act on is the loop after it.
+  const found = roots.flatMap((root) => findChartPaths(root))
 
-    if (found.length === 0) {
-      report('complete', 100, 'done')
-      _lastReport = []
-      return []
-    }
-
-    const limiter = new Bottleneck({ maxConcurrent: ISSUE_SCAN_CONCURRENCY })
-    const allRows: ChartIssueRow[] = []
-    let done = 0
-    let percent = 0
-
-    await Promise.all(
-      found.map((chart) =>
-        limiter.schedule(async () => {
-          // Checked when the job STARTS, not when it was queued: everything Bottleneck has not
-          // reached yet lands here and returns without opening a file, which is what makes a
-          // cancel take effect within one chart rather than one library.
-          if (signal.aborted) return
-          try {
-            const { scanned } = await scanOneChart(chart.path, chart.type)
-            allRows.push(...flattenIssues(chart.path, scanned))
-          } catch (err) {
-            // Per-chart isolation: one unreadable/corrupt chart must not abort the whole scan.
-            allRows.push({
-              chartPath: chart.path,
-              kind: 'chart',
-              code: 'scanFailed',
-              description: err instanceof Error ? err.message : String(err)
-            })
-          } finally {
-            done++
-            percent = Math.round((done / found.length) * 100)
-            // Still reported after a cancel: the charts already in flight are genuinely being
-            // finished, and a progress line frozen at the moment of the click would look like a
-            // hang. The terminal event below is what says the scan stopped.
-            report('scanning', percent)
-          }
-        })
-      )
-    )
-
-    if (signal.aborted) {
-      // The percent reached, not 100: a cancelled scan did not get to the end and its last
-      // event must not claim otherwise. `_lastReport` is deliberately left alone, because the
-      // previous complete report is still true, and a partial one presented as complete is the
-      // failure this whole path exists to avoid.
-      report('canceled', percent, 'canceled')
-      throw new IssueScanCanceled()
-    }
-
+  if (found.length === 0) {
     report('complete', 100, 'done')
-    _lastReport = allRows
-    return allRows
-  } finally {
-    // Only ever clear our own entry, on the same reasoning as `runFix`: a scan started after this
-    // one has already replaced the slot, and dropping it would leave the newer scan uncancellable.
-    if (activeScan === controller) activeScan = null
+    return []
   }
+
+  let percent = 0
+  try {
+    const readings = await readIssues(found, {
+      onProgress: (done, total) => {
+        percent = Math.round((done / total) * 100)
+        report('scanning', percent)
+        options.onCount?.(done, total)
+      }
+    })
+    report('complete', 100, 'done')
+    return readings
+  } catch (err) {
+    // The percent reached, not 100: a cancelled scan did not get to the end and its last event
+    // must not claim otherwise.
+    if (err instanceof IssueScanCanceled) report('canceled', percent, 'canceled')
+    throw err
+  }
+}
+
+/**
+ * The same full check, as the flat list of rows the Issues view and the CSV export take.
+ *
+ * In the order the charts finished, which is not the order they were found in.
+ */
+export async function scanIssues(
+  roots: string[],
+  onProgress: (p: JobProgress) => void
+): Promise<ChartIssueRow[]> {
+  return (await scanIssueReadings(roots, onProgress)).flatMap((reading) => reading.rows)
 }

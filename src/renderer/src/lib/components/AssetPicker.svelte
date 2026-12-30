@@ -316,7 +316,7 @@
     transition: border-color var(--t-fast) var(--ease);
   }
   input:focus {
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   input.half {
     flex: 1 1 0;
@@ -337,7 +337,7 @@
   }
   .hairline:hover:not(:disabled) {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--border-hover);
   }
   .hairline:disabled {
     opacity: 0.4;
@@ -349,7 +349,7 @@
     border: 0;
     border-radius: 6px;
     background: var(--accent-grad);
-    color: #fff;
+    color: var(--on-accent);
     font-weight: 600;
     font-size: var(--fs-secondary);
     padding: 5px 13px;
@@ -371,7 +371,7 @@
     align-items: center;
     gap: 10px;
     padding: 6px 0;
-    border-top: 1px solid rgba(255, 255, 255, 0.035);
+    border-top: 1px solid var(--row-rule);
   }
   .thumb {
     width: 64px;

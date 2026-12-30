@@ -1,0 +1,107 @@
+# The five gates, the harness check and the smoke test, on every push and pull request.
+#
+# It builds no installer and publishes nothing. Releases are still cut by hand, with
+# `npm run build:linux` and `npm run build:win` and the hooks those two carry.
+name: CI
+
+on:
+  # Branches only. A tag is pushed beside the commit it names, and that commit has already run.
+  push:
+    branches: ['**']
+  pull_request:
+
+# Read the repository and nothing else. No step here writes to it, comments on it or releases
+# from it, so the token is not given the means to.
+permissions:
+  contents: read
+
+# A second push to a branch makes the first run's answer worthless, so stop it. Not on main:
+# main is what gets released, and every commit there should have an answer of its own.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  gates:
+    name: Gates and smoke test
+    # A pull request from a branch of this repository has already been run by its push, on the
+    # same commit, and the result shows on the pull request. Only a fork's has not.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    # Named, not `ubuntu-latest`: the Electron sandbox step below is about how this image is set
+    # up, and should be reread when the image changes rather than break on a day nobody chose.
+    runs-on: ubuntu-24.04
+    # The whole job is expected to take about five minutes. This is for the run that hangs.
+    timeout-minutes: 20
+
+    steps:
+      # Actions are pinned to a commit, with the release it is in beside it. A tag can be moved
+      # to different code after the fact; a commit cannot.
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Nothing after this step talks to the repository, so the token is not left in .git.
+          persist-credentials: false
+
+      # Node 22 is what the repository says it is written for: package.json types the main
+      # process against @types/node 22, and Electron 39, which is what runs that code, embeds
+      # Node 22. There is no .nvmrc and no `engines` field to read it from instead.
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+
+      # Electron's install script downloads a 110 MB zip from GitHub's release storage, which is
+      # the slowest and least reliable thing `npm ci` does. The script looks here before it
+      # downloads, so a hit turns that into an unzip.
+      - name: Cache the Electron download
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+
+      # A plain install, scripts and all: Electron fetches its own binary here, and the
+      # project's postinstall runs `electron-builder install-app-deps`. It resolves at all only
+      # because of the two `overrides` in package.json: scan-chart asks for
+      # stream-audio-fingerprint from a GitHub repository that now answers 404, and that package
+      # asks for dsp.js from a second git URL. The overrides pin the registry copies of both.
+      - name: Install
+        run: npm ci
+
+      - name: Test
+        run: npm run test
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Check formatting
+        run: npx prettier --check .
+
+      - name: Check the measurement harnesses
+        run: node scripts/check-harnesses.mjs
+
+      # Chromium will not start without a sandbox, and on this image it cannot make one out of
+      # user namespaces: AppArmor restricts them for unprivileged programs. Its other sandbox is
+      # the setuid helper Electron ships, which has to be owned by root and setuid to count. That
+      # is what Electron's own documentation prescribes, and it keeps the sandbox on, which
+      # `--no-sandbox` would not.
+      - name: Let Electron's sandbox helper do its job
+        run: |
+          sudo chown root:root node_modules/electron/dist/chrome-sandbox
+          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
+
+      # The image ships Xvfb today. This is for the day it does not, and costs nothing until then.
+      - name: Make sure Xvfb is installed
+        run: command -v xvfb-run || (sudo apt-get update && sudo apt-get install --yes xvfb)
+
+      # Against the out/ the build step just made: the real app, muted, with no network, on a
+      # generated library in a scratch directory. The script starts an Xvfb of its own and will
+      # not run without one, so the `xvfb-run` here is a second layer and not the only one.
+      - name: Smoke test
+        run: xvfb-run -a npm run smoke

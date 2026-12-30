@@ -51,6 +51,55 @@ const SETLISTS = [
   }
 ]
 
+const COMPOSITION = {
+  chartCount: 0,
+  charterCount: 0,
+  totalLengthMs: 0,
+  chartsWithLength: 0,
+  genres: { top: [], otherValues: 0, otherCharts: 0, unknownCharts: 0 },
+  charters: { top: [], otherValues: 0, otherCharts: 0, unknownCharts: 0 },
+  decades: { known: [], unknownCharts: 0 },
+  lengths: { buckets: [], unknownCharts: 0 },
+  intensity: []
+}
+
+const STORAGE = { chartCount: 3, measuredCharts: 3, totalBytes: 4096, videoBytes: 1024 }
+
+const HEALTH_SUMMARY = {
+  checkedAt: 1_798_000_000_000,
+  checkedKind: 'incremental',
+  chartsChecked: 3,
+  chartsWithFindings: 1,
+  brokenCharts: 1,
+  attentionCharts: 1,
+  bySeverity: {
+    blocking: { charts: 1, findings: 1 },
+    quality: { charts: 0, findings: 0 },
+    portability: { charts: 0, findings: 0 }
+  },
+  fixable: { charts: 0, findings: 0 },
+  running: null
+}
+
+const HEALTH_BREAKDOWN = {
+  byGroup: [{ group: 'missing', severity: 'blocking', charts: 1, findings: 1 }],
+  byCode: [
+    { code: 'noAudio', group: 'missing', severity: 'blocking', charts: 1, findings: 1, fixable: 0 }
+  ]
+}
+
+const UPDATE_STATUS = {
+  lastRunAt: null,
+  lastOutcome: null,
+  lastCompleteAt: null,
+  checkable: 3,
+  checked: 0,
+  outdated: 0,
+  due: 3,
+  running: null,
+  nextAutoAt: null
+}
+
 const deps = (): IpcDeps => ({
   getSettings: vi.fn().mockReturnValue({ downloadFormat: 'sng' }),
   setSettings: vi.fn(),
@@ -74,6 +123,8 @@ const deps = (): IpcDeps => ({
     totalCharts: 0,
     unidentifiedCharts: 0
   }),
+  libraryComposition: vi.fn().mockReturnValue(COMPOSITION),
+  libraryStorage: vi.fn().mockResolvedValue(STORAGE),
   revealChart: vi.fn(),
   removeChart: vi.fn().mockResolvedValue({ path: '/library/Rush - YYZ', outcome: 'trashed' }),
   checkUpdates: vi.fn().mockResolvedValue({ verdicts: [], failed: 0, requests: 0 }),
@@ -91,6 +142,7 @@ const deps = (): IpcDeps => ({
   pickFolder: vi.fn().mockResolvedValue('/picked'),
   pickExecutable: vi.fn().mockResolvedValue('/opt/clonehero/Clone Hero'),
   gameExecutableReport: vi.fn().mockReturnValue({
+    game: 'cloneHero',
     path: '/opt/clonehero/Clone Hero',
     platform: 'linux',
     supported: true,
@@ -251,7 +303,23 @@ const deps = (): IpcDeps => ({
     found: ['scoredata.bin', 'scoresext.bin'],
     quarantined: [],
     usable: true
-  })
+  }),
+  importAdd: vi.fn().mockReturnValue(2),
+  importPick: vi.fn().mockResolvedValue(1),
+  importKeepBoth: vi.fn().mockReturnValue(true),
+  importCancel: vi.fn(),
+  importList: vi.fn().mockReturnValue({ sources: [], busy: false }),
+  importClearFinished: vi.fn(),
+  healthSummary: vi.fn().mockReturnValue(HEALTH_SUMMARY),
+  healthBreakdown: vi.fn().mockReturnValue(HEALTH_BREAKDOWN),
+  healthMarks: vi.fn().mockReturnValue([]),
+  healthRows: vi.fn().mockReturnValue({ rows: [], total: 0, charts: 0 }),
+  checkHealth: vi.fn().mockResolvedValue(HEALTH_SUMMARY),
+  updateLibraryStatus: vi.fn().mockReturnValue(UPDATE_STATUS),
+  checkLibraryUpdates: vi.fn().mockResolvedValue(UPDATE_STATUS),
+  cancelLibraryUpdateCheck: vi.fn(),
+  outdatedCharts: vi.fn().mockReturnValue([]),
+  updateMarks: vi.fn().mockReturnValue([])
 })
 
 describe('registerIpc', () => {
@@ -326,6 +394,60 @@ describe('registerIpc', () => {
       unidentifiedCharts: 0
     })
     expect(d.duplicateCharts).toHaveBeenCalledTimes(1)
+  })
+
+  it('routes catalog:composition to deps, naming five when the caller does not say', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    expect(await ipc.invoke(IPC.catalogComposition)).toEqual(COMPOSITION)
+    expect(d.libraryComposition).toHaveBeenLastCalledWith({ top: 5 })
+    await ipc.invoke(IPC.catalogComposition, {})
+    expect(d.libraryComposition).toHaveBeenLastCalledWith({ top: 5 })
+    await ipc.invoke(IPC.catalogComposition, { top: 12 })
+    expect(d.libraryComposition).toHaveBeenLastCalledWith({ top: 12 })
+  })
+
+  it('refuses a composition asked for with a top that names nothing or names everything', async () => {
+    // Refused, not clamped: the buckets a screen draws are counted from this number, so a caller
+    // that sent 0 or 5000 has a bug and should hear about it.
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    for (const top of [0, -1, 101, 2.5, '5', null]) {
+      await expect(ipc.invoke(IPC.catalogComposition, { top })).rejects.toThrow()
+    }
+    expect(d.libraryComposition).not.toHaveBeenCalled()
+  })
+
+  it('routes catalog:storage to deps', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    expect(await ipc.invoke(IPC.catalogStorage)).toEqual(STORAGE)
+    expect(d.libraryStorage).toHaveBeenCalledTimes(1)
+  })
+
+  it('accepts the added sort and the added window on catalog:query and catalog:count', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.catalogQuery, { sort: 'added', direction: 'desc', addedWithinDays: 7 })
+    expect(d.queryCharts).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sort: 'added', direction: 'desc', addedWithinDays: 7 })
+    )
+    await ipc.invoke(IPC.catalogCount, { addedWithinDays: 30 })
+    expect(d.countCharts).toHaveBeenLastCalledWith(expect.objectContaining({ addedWithinDays: 30 }))
+  })
+
+  it('refuses an added window that is not a whole number of days in range', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    for (const addedWithinDays of [0, -3, 1.5, 3651, '7']) {
+      await expect(ipc.invoke(IPC.catalogCount, { addedWithinDays })).rejects.toThrow()
+    }
+    expect(d.countCharts).not.toHaveBeenCalled()
   })
 
   it('refuses to reveal a chart named by nothing at all', async () => {
@@ -1317,30 +1439,68 @@ describe('registerIpc', () => {
     const ipc = fakeIpc()
     const d = deps()
     registerIpc(ipc as never, d)
+    // A payload that names no game is about Clone Hero, which is what it meant before YARG.
     await ipc.invoke(IPC.gameExecutable, { path: '/opt/clonehero/Clone Hero' })
-    expect(d.gameExecutableReport).toHaveBeenCalledWith({ path: '/opt/clonehero/Clone Hero' })
+    expect(d.gameExecutableReport).toHaveBeenCalledWith({
+      path: '/opt/clonehero/Clone Hero',
+      game: 'cloneHero'
+    })
     // No payload, and an empty path, are the same question: what do you make of what is stored.
     // The Settings row asks it on mount, before anyone has picked anything.
     await ipc.invoke(IPC.gameExecutable, undefined)
-    expect(d.gameExecutableReport).toHaveBeenLastCalledWith({ path: '' })
+    expect(d.gameExecutableReport).toHaveBeenLastCalledWith({ path: '', game: 'cloneHero' })
     // Not a string is not a path. Parsed rather than trusted, like every other payload here.
     await expect(ipc.invoke(IPC.gameExecutable, { path: 42 })).rejects.toThrow()
   })
 
-  /**
-   * The launch takes no payload, and that is the security property rather than a convenience.
-   *
-   * A channel that accepted a path would be a channel for running any program on the machine
-   * from the renderer. This one runs the stored setting, which main read from its own file and
-   * checked itself, so there is nothing here a compromised renderer could name.
-   */
-  it('runs the stored game and refuses to carry a path from the renderer', async () => {
+  it('routes game:executable for YARG, and refuses a game it has never heard of', async () => {
     const ipc = fakeIpc()
     const d = deps()
     registerIpc(ipc as never, d)
-    await ipc.invoke(IPC.gameLaunch, '/bin/sh')
-    expect(d.launchGame).toHaveBeenCalledTimes(1)
-    expect(d.launchGame).toHaveBeenCalledWith()
+    await ipc.invoke(IPC.gameExecutable, { path: '/opt/yarg/YARG', game: 'yarg' })
+    expect(d.gameExecutableReport).toHaveBeenCalledWith({ path: '/opt/yarg/YARG', game: 'yarg' })
+    // The game picks a field out of the settings record in main, so it is one of the two names
+    // or it is nothing: a third would index the record with a key nobody chose.
+    await expect(ipc.invoke(IPC.gameExecutable, { path: '', game: 'gamePath' })).rejects.toThrow()
+    expect(d.gameExecutableReport).toHaveBeenCalledTimes(1)
+  })
+
+  /**
+   * The launch takes a game and no path, and that is the security property rather than a
+   * convenience.
+   *
+   * A channel that accepted a path would be a channel for running any program on the machine
+   * from the renderer. This one runs a stored setting, which main read from its own file and
+   * checked itself, so the most a compromised renderer can name is which of two programs the
+   * user already chose.
+   */
+  it('starts the game it is asked for, and Clone Hero when it is asked for nothing', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.gameLaunch, { game: 'yarg' })
+    expect(d.launchGame).toHaveBeenLastCalledWith('yarg')
+    await ipc.invoke(IPC.gameLaunch, { game: 'cloneHero' })
+    expect(d.launchGame).toHaveBeenLastCalledWith('cloneHero')
+    // What the title bar sent before there were two games, and what it still sends until it is
+    // taught the second.
+    await ipc.invoke(IPC.gameLaunch)
+    expect(d.launchGame).toHaveBeenLastCalledWith('cloneHero')
+    expect(d.launchGame).toHaveBeenCalledTimes(3)
+  })
+
+  /**
+   * Mutation: `z.object` in place of `z.strictObject` strips the path and starts YARG, which
+   * fails the second expectation; dropping the parse altogether fails all three.
+   */
+  it('refuses to carry a path from the renderer, in any of the shapes one could arrive in', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await expect(ipc.invoke(IPC.gameLaunch, '/bin/sh')).rejects.toThrow()
+    await expect(ipc.invoke(IPC.gameLaunch, { game: 'yarg', path: '/bin/sh' })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.gameLaunch, { game: '/bin/sh' })).rejects.toThrow()
+    expect(d.launchGame).not.toHaveBeenCalled()
   })
 
   it('lets a refused launch reach the renderer as a rejection', async () => {
@@ -1391,5 +1551,190 @@ describe('registerIpc', () => {
       ipc.invoke(IPC.saveTextFile, { defaultName: 'test.csv', content: oversized })
     ).rejects.toThrow()
     expect(d.saveTextFile).not.toHaveBeenCalled()
+  })
+
+  it('routes import:add to deps.importAdd with the dropped paths', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    const paths = ['/home/u/Downloads/pack.zip', '/home/u/Downloads/A Chart']
+    expect(await ipc.invoke(IPC.importAdd, { paths })).toBe(2)
+    expect(d.importAdd).toHaveBeenCalledWith({ paths })
+  })
+
+  it('refuses an import:add that names nothing, or names something that is not a path', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await expect(ipc.invoke(IPC.importAdd, undefined)).rejects.toThrow()
+    await expect(ipc.invoke(IPC.importAdd, { paths: [] })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.importAdd, { paths: [''] })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.importAdd, { paths: [42] })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.importAdd, { paths: '/a/b' })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.importAdd, ['/a/b'])).rejects.toThrow()
+    expect(d.importAdd).not.toHaveBeenCalled()
+  })
+
+  it('carries nothing through import:add but the paths', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    // A drop can only ever do the cautious thing: there is no key that makes it keep both
+    // versions or write over anything, and one sent anyway does not reach main.
+    await ipc.invoke(IPC.importAdd, { paths: ['/a/b'], keepBoth: true, overwrite: true })
+    expect(d.importAdd).toHaveBeenCalledWith({ paths: ['/a/b'] })
+  })
+
+  it('caps how many paths, and how long a path, one import:add may name', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.importAdd, { paths: new Array(5000).fill('/a/b') })
+    expect(d.importAdd).toHaveBeenCalledTimes(1)
+    await expect(
+      ipc.invoke(IPC.importAdd, { paths: new Array(5001).fill('/a/b') })
+    ).rejects.toThrow()
+    await expect(ipc.invoke(IPC.importAdd, { paths: [`/${'a'.repeat(32_767)}`] })).rejects.toThrow()
+    expect(d.importAdd).toHaveBeenCalledTimes(1)
+  })
+
+  it('routes import:pick with which dialog and the sender, defaulting to files', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    expect(await ipc.invoke(IPC.importPick, 'folder')).toBe(1)
+    expect(d.importPick).toHaveBeenLastCalledWith('folder', { id: 1 })
+    await ipc.invoke(IPC.importPick)
+    expect(d.importPick).toHaveBeenLastCalledWith('files', { id: 1 })
+    // Which dialog is a closed choice. A path here would be the renderer naming what to import.
+    await expect(ipc.invoke(IPC.importPick, '/etc')).rejects.toThrow()
+    expect(d.importPick).toHaveBeenCalledTimes(2)
+  })
+
+  it('routes import:keep-both by source id and refuses anything that is not one', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    expect(await ipc.invoke(IPC.importKeepBoth, 7)).toBe(true)
+    expect(d.importKeepBoth).toHaveBeenCalledWith(7)
+    for (const bad of [0, -1, 1.5, '7', '/home/u/pack.zip', null, undefined]) {
+      await expect(ipc.invoke(IPC.importKeepBoth, bad)).rejects.toThrow()
+    }
+    expect(d.importKeepBoth).toHaveBeenCalledTimes(1)
+  })
+
+  it('routes import:cancel, import:list and import:clear-finished', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.importCancel)
+    expect(d.importCancel).toHaveBeenCalledTimes(1)
+    expect(await ipc.invoke(IPC.importList)).toEqual({ sources: [], busy: false })
+    await ipc.invoke(IPC.importClearFinished)
+    expect(d.importClearFinished).toHaveBeenCalledTimes(1)
+  })
+
+  it('routes health:summary, health:breakdown and health:check to deps, with no payload to name', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    expect(await ipc.invoke(IPC.healthSummary)).toEqual(HEALTH_SUMMARY)
+    expect(await ipc.invoke(IPC.healthBreakdown)).toEqual(HEALTH_BREAKDOWN)
+    expect(await ipc.invoke(IPC.healthCheck)).toEqual(HEALTH_SUMMARY)
+    expect(d.checkHealth).toHaveBeenCalledTimes(1)
+  })
+
+  it('routes health:marks with the paths of one page, and caps how many', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.healthMarks, { paths: ['/lib/a', '/lib/b.sng'] })
+    expect(d.healthMarks).toHaveBeenCalledWith(['/lib/a', '/lib/b.sng'])
+    // A page with no charts on it asks for nothing, and that is legal.
+    await ipc.invoke(IPC.healthMarks, { paths: [] })
+    expect(d.healthMarks).toHaveBeenLastCalledWith([])
+    // 250 is the cap: past it one call is an unbounded IN clause.
+    await ipc.invoke(IPC.healthMarks, { paths: new Array(250).fill('/lib/a') })
+    expect(d.healthMarks).toHaveBeenCalledTimes(3)
+    await expect(
+      ipc.invoke(IPC.healthMarks, { paths: new Array(251).fill('/lib/a') })
+    ).rejects.toThrow()
+    await expect(ipc.invoke(IPC.healthMarks, { paths: [''] })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.healthMarks, ['/lib/a'])).rejects.toThrow()
+    await expect(ipc.invoke(IPC.healthMarks, undefined)).rejects.toThrow()
+    expect(d.healthMarks).toHaveBeenCalledTimes(3)
+  })
+
+  it('gives health:rows its defaults, and treats no payload as the first page of everything', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.healthRows, undefined)
+    expect(d.healthRows).toHaveBeenLastCalledWith({ offset: 0, limit: 100 })
+    await ipc.invoke(IPC.healthRows, {
+      severity: 'blocking',
+      group: 'missing',
+      codes: ['noAudio'],
+      fixable: false,
+      path: '/lib/a',
+      offset: 100,
+      limit: 0
+    })
+    expect(d.healthRows).toHaveBeenLastCalledWith({
+      severity: 'blocking',
+      group: 'missing',
+      codes: ['noAudio'],
+      fixable: false,
+      path: '/lib/a',
+      offset: 100,
+      limit: 0
+    })
+  })
+
+  it('refuses a health:rows request that names a severity or a page it cannot have', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await expect(ipc.invoke(IPC.healthRows, { severity: 'fatal' })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.healthRows, { group: 'everything' })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.healthRows, { limit: 501 })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.healthRows, { offset: -1 })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.healthRows, { fixable: 'yes' })).rejects.toThrow()
+    expect(d.healthRows).not.toHaveBeenCalled()
+  })
+
+  it('routes the library-wide update status, list and cancel to deps', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    expect(await ipc.invoke(IPC.updatesLibraryStatus)).toEqual(UPDATE_STATUS)
+    expect(await ipc.invoke(IPC.updatesOutdated)).toEqual([])
+    await ipc.invoke(IPC.updatesLibraryCancel)
+    expect(d.cancelLibraryUpdateCheck).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks only about what is due unless updates:library-check says full', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.updatesLibraryCheck, undefined)
+    expect(d.checkLibraryUpdates).toHaveBeenLastCalledWith({ full: false })
+    await ipc.invoke(IPC.updatesLibraryCheck, { full: true })
+    expect(d.checkLibraryUpdates).toHaveBeenLastCalledWith({ full: true })
+    await expect(ipc.invoke(IPC.updatesLibraryCheck, { full: 'yes' })).rejects.toThrow()
+    expect(d.checkLibraryUpdates).toHaveBeenCalledTimes(2)
+  })
+
+  it('routes updates:marks with the paths of one page, and caps how many', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.updatesMarks, { paths: ['/lib/a.sng'] })
+    expect(d.updateMarks).toHaveBeenCalledWith(['/lib/a.sng'])
+    await expect(
+      ipc.invoke(IPC.updatesMarks, { paths: new Array(251).fill('/lib/a.sng') })
+    ).rejects.toThrow()
+    await expect(ipc.invoke(IPC.updatesMarks, { paths: [7] })).rejects.toThrow()
+    expect(d.updateMarks).toHaveBeenCalledTimes(1)
   })
 })

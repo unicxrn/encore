@@ -16,24 +16,53 @@
   import { SvelteSet } from 'svelte/reactivity'
   import { albumArtUrl } from '../api/enchor'
   import { artUrl } from '../../../../shared/art'
-  import { msToTime, fallbackChartName, stripRichText } from '../../../../shared/format'
-  import { issueSummary, issueTitle } from '../issue-summary'
+  import { fallbackChartName, stripRichText } from '../../../../shared/format'
+  import { COMPOSITION_TOP_DEFAULT } from '../../../../shared/library-stats'
+  import type { RecentPlay } from '../../../../shared/play'
+  import { addedLabel, addedTitle } from '../added-label'
+  import { dayPart } from '../day-part'
+  import { libraryGap } from '../empty-state'
+  import { playCharts } from '../preview/queue-entry'
+  import {
+    count,
+    healthTile,
+    libraryTile,
+    storageTile,
+    updatesTile,
+    type Tile
+  } from '../home-tiles'
   import { encore } from '../stores/bridge'
-  import { globalQuery } from '../stores/global-search'
-  import { latestCharts, loadLatestCharts } from '../stores/latest-charts'
+  import { charterUploads, loadCharterUploads } from '../stores/charter-uploads'
+  import { healthCheck, healthError, healthSummary, initHealth } from '../stores/health'
+  import { openImport } from '../stores/import'
+  import { initJumpBack, jumpBack, jumpBackError } from '../stores/jump-back'
+  import {
+    composition,
+    compositionError,
+    initComposition,
+    loadComposition
+  } from '../stores/library-composition'
+  import { clearedFilters, libraryFilter } from '../stores/library-filter'
+  import { initStorage, storage, storageError, storageLoading } from '../stores/library-storage'
+  import { initLibraryUpdates, updateStatus, updateStatusError } from '../stores/library-updates'
+  import {
+    initRecentlyAdded,
+    RECENTLY_ADDED_COUNT,
+    recentlyAdded,
+    recentlyAddedError
+  } from '../stores/recently-added'
   import { cancelScan, scanProgress, startScan } from '../stores/scan'
   import { settings } from '../stores/settings'
-  import { libraryGap } from '../empty-state'
-  import DiffPips from './DiffPips.svelte'
+  import Icon from './Icon.svelte'
   import type { ViewId } from './Sidebar.svelte'
 
   /**
-   * A row hands its chart to the preview rail, exactly as an Explore row does.
+   * A row hands its chart to the panel, exactly as an Explore row does.
    *
-   * Home is the other place charts are scanned rather than read, so it answers a row the same
-   * way Explore does: the rail takes the chart, the page stays where it is, and the route to the
-   * chart page is the rail's own control beside it. App is what decides between the two, because
-   * App owns the rail, and below the shell's breakpoint there is no rail to fill.
+   * Home is a place charts are glanced at, so it answers a click the way Explore does: the panel
+   * takes the chart, the page stays where it is, and the route to the chart page is the panel's
+   * own control. App is what decides between the two, because App owns the panel, and below the
+   * shell's breakpoint there is no panel to fill.
    */
   let {
     onNavigate,
@@ -43,673 +72,700 @@
     onSelectChart: (target: ChartTarget) => void
   } = $props()
 
-  const ARTIST_COUNT = 8
   /**
-   * How many charts each chart row lists.
+   * The clock, read once per visit.
    *
-   * Six rather than the ten the stores hold, because a Home row is a sample and not a list: at
-   * 55px a row, ten of them twice over is 1100px of chart under a hero, and the box Home gets at
-   * the default 1280x800 window is 680px tall once the topbar and the player bar have taken
-   * theirs. Measured at six, at that window: the first chart's row ends 256px in and the artists
-   * strip's heading at 551px, both on screen, and the page is 1090px in the 680px box. See all
-   * is the way to the rest, which is what the whole list is for.
+   * Every "2 h ago" on the page is measured against this one instant, so two rows added a minute
+   * apart cannot land on either side of an hour boundary because they rendered a tick apart.
+   * App recreates Home on every navigation, which is as often as the labels need to move.
    */
-  const ROW_COUNT = 6
+  const now = Date.now()
 
-  /**
-   * The three parts a row draws, in Explore's order, so the two lists read the same.
-   *
-   * Explore draws five and this draws three, for the reason Library.svelte's own list records:
-   * Explore's row folds the difficulty onto a line of its own when its column is narrow and
-   * this one never does, so five groups here come straight off the title at every width. The
-   * price is written down beside the track width below.
-   */
-  const ROW_PARTS: readonly { key: string; label: string }[] = [
-    { key: 'guitar', label: 'Guitar' },
-    { key: 'bass', label: 'Bass' },
-    { key: 'drums', label: 'Drums' }
-  ]
-
-  // `explainIssue` needs to know which machine this is, because badVideo is a fault on Linux and
-  // a portability note everywhere else. Read once: it cannot change while the app runs.
-  const platform = encore().platform
-
-  // The latest-charts row lives in a module store: App recreates Home on every
-  // navigation back to it, and a component-owned fetch spent one of the API's
-  // 50 requests/minute on each visit.
-  const latest = $derived($latestCharts.charts)
-  const latestLoading = $derived($latestCharts.loading)
-  const latestError = $derived($latestCharts.error)
-  // Total charts the API reports for the wildcard query, which is the only honest
-  // number for the hero's third figure. Stays null (and the figure is omitted) when
-  // the request fails or the field is missing.
-  const totalCharts = $derived($latestCharts.total)
-
-  let local = $state<ChartRecord[]>([])
-  let localLoading = $state(true)
-  let localError = $state<string | null>(null)
-
-  /**
-   * The two numbers the hero is about, and why they are these two.
-   *
-   * `libraryTotal` is the whole catalog rather than `local.length`, which stops at ROW_COUNT.
-   * `needWork` is the count Asset Studio lists: a chart missing any of album art, background,
-   * video or lyrics. Both are `catalogCount` over SQL the catalog already indexes, so the pair
-   * costs two counts and no row bodies whatever the library's size.
-   *
-   * What the hero deliberately does NOT draw, having looked:
-   *
-   * - Play data. It moved to its own tab and Home stopped asking for it; a hero figure would put
-   *   a bridge subscription and a read back on a view that draws no play block.
-   * - An issue count. `issuesLast` is a main-process cache that is null until the Issues tab has
-   *   run a scan in THIS launch, so the figure would be absent on nearly every visit, and
-   *   reading it copies the whole report across IPC to count its rows.
-   * - When the library was last scanned. Nothing persists that: no catalog column and no
-   *   setting records a scan's time, so the only honest answer is the live one already here,
-   *   which is whether a scan is running now.
-   */
-  let libraryTotal = $state<number | null>(null)
-  let needWork = $state<number | null>(null)
-
-  // Art that 404'd or failed to decode; keyed by md5 so a failed image falls back to the
-  // surface-2 placeholder instead of a broken icon.
-  const artFailed = new SvelteSet<string>()
-  // Local covers get their own set: the same md5 can name a remote cover on the CDN and a
-  // cached local one, and the two are fetched from different places, so one being gone says
-  // nothing about the other.
+  // Covers that would not load, by md5, so a failed image falls back to the placeholder and not
+  // to a broken-image icon. Two sets because the same md5 can name a cover on the Chorus CDN and
+  // one in the local art cache, and one being gone says nothing about the other.
+  const remoteArtFailed = new SvelteSet<string>()
   const localArtFailed = new SvelteSet<string>()
 
   const scanning = $derived($scanProgress?.status === 'running')
 
   /**
+   * How many charts the catalog holds, and null while nobody knows.
+   *
+   * Off the store that also holds the newest charts, which is module-scoped: on every visit but
+   * the first the count is here before the first frame. The composition's own count is the
+   * fallback for the visit where that read fails and Insights has already counted the library.
+   */
+  const total = $derived($recentlyAdded?.total ?? $composition?.chartCount ?? null)
+
+  /**
    * Why the library is empty, `null` when it is not, and `undefined` while nobody knows yet.
    *
-   * The third state is the one that had to exist. App recreates Home on every navigation back to
-   * it, so the count is re-asked every visit, and a gap computed from a count of zero before the
-   * count has answered would flash "nothing scanned yet" across the top of a full library each
-   * time. Treating unknown as empty is the same guess App refuses to make between Home and the
-   * folder picker, for the same reason.
-   *
-   * `libraryTotal` is the count with nothing filtering it, which is what libraryGap asks for: both
-   * rows bottom out on this catalog, so no second query is needed to tell an empty library from
-   * an emptied one.
+   * The third state has to exist. A gap worked out from a count of zero before the count has
+   * answered would draw the first-run screen over a full library for a frame on a cold start.
    */
   const gap = $derived(
-    libraryTotal === null
+    total === null
       ? undefined
       : libraryGap({
           folderCount: $settings.libraryFolders.length,
-          libraryTotal,
+          libraryTotal: total,
           scanFinished: $scanProgress?.status === 'done'
         })
   )
 
-  /**
-   * Whether the hero's button asks for a folder or offers a scan.
-   *
-   * Decided on the folder list alone rather than on `gap`, which waits for the catalog. App only
-   * renders Home once settings have loaded, so this is known on the first frame and the button
-   * does not change under the pointer a moment after the page appears.
-   */
-  const noFolder = $derived($settings.libraryFolders.length === 0)
+  // ─── the four tiles ───────────────────────────────────────────────────────
+  // home-tiles.ts decides what each one says; this only says where each one goes. Health and
+  // Updates both open Health, because that is the view that lists the charts behind both counts.
+  const tiles = $derived<{ id: string; label: string; to: ViewId; opens: string; tile: Tile }[]>([
+    {
+      id: 'library',
+      label: 'Library',
+      to: 'library',
+      opens: 'Open Library',
+      tile: libraryTile(total, $composition, $compositionError)
+    },
+    {
+      id: 'health',
+      label: 'Health',
+      to: 'tools',
+      opens: 'Open Health',
+      tile: healthTile($healthSummary, $healthCheck, $healthError)
+    },
+    {
+      id: 'updates',
+      label: 'Updates',
+      to: 'tools',
+      opens: 'Open Health',
+      tile: updatesTile($updateStatus, $updateStatusError, now)
+    },
+    {
+      id: 'storage',
+      label: 'Storage',
+      to: 'stats',
+      opens: 'Open Insights',
+      tile: storageTile($storage, $storageLoading, $storageError)
+    }
+  ])
 
+  // ─── jump back in ─────────────────────────────────────────────────────────
   /**
-   * One shape for a chart row, whichever side the chart came from.
+   * Where the plays come from, for the hover on the section's tag.
    *
-   * The remote row and the local row differ in four fields and in nothing else the eye can see,
-   * so they are normalized here and drawn once. Two copies of the row markup is how one of them
-   * comes to claim something the other does not.
+   * Encore's log starts the first time it saw Clone Hero finish a song. A reader who played a
+   * chart last month, before installing Encore, deserves to know why it is not here, and that
+   * is one line on a hover and not a paragraph on the page.
    */
-  interface Row {
-    key: string
-    target: ChartTarget
-    /** Which failure set a broken cover belongs in; see the two sets above. */
-    scope: 'remote' | 'local'
-    md5: string | null
-    name: string
-    /** Artist, album and year on one line, with the separators of the empty fields dropped. */
-    meta: string
-    charter: string
-    /**
-     * The song's running time, or null where the chart does not say.
-     *
-     * A string rather than the number, because the row draws it and nothing here sorts on it.
-     * Null rather than `msToTime`'s dash: the length is a chip in the band now, and a bordered
-     * box holding a placeholder is a box saying nothing at all. Explore's band guards the same
-     * field the same way.
-     */
-    length: string | null
-    instruments: readonly string[]
-    tiers: Record<string, number | null>
-    /**
-     * What the chart's own issues amount to, or null when nobody has looked.
-     *
-     * Only the remote side can fill this. Chorus runs scan-chart over everything it ingests and
-     * sends the findings with each search result, so a latest-charts row knows for free. A
-     * scanned local folder carries no such record: the Issues view's report is a per-launch
-     * cache in main, so a dot on a library row would be absent far more often than it was right.
-     */
-    health: string | null
-    /** Breakage rather than a charting note, which is the difference the dot's shape carries. */
-    broken: boolean
+  const PLAY_SOURCE =
+    "From Encore's own log: the plays it has watched Clone Hero finish since it was installed. Anything played before that is not in it."
+
+  /** Why there is no play to show. None of these is a fault the user has to fix. */
+  const NO_PLAYS: Record<string, string> = {
+    ok: 'No plays recorded yet. Finish a song in Clone Hero and it lands here.',
+    noFile: 'No plays recorded yet. Finish a song in Clone Hero and it lands here.',
+    unknownPlatform: 'Encore does not know where Clone Hero keeps its scores on this system.',
+    unreadable: "Clone Hero's score file could not be read just now."
   }
 
-  /** `msToTime` with its placeholder read back as the absence it stands for; see `Row.length`. */
-  const lengthOf = (ms: number | null | undefined): string | null =>
-    ms == null || ms < 0 ? null : msToTime(ms)
+  const capitalised = (word: string | null): string =>
+    word === null || word === '' ? '' : word[0].toUpperCase() + word.slice(1).toLowerCase()
 
-  const joined = (parts: (string | number | null | undefined)[]): string =>
+  /**
+   * What a play was played on, for the card's hover: "Expert Guitar, " and the date and time.
+   *
+   * The card itself says the difficulty and how long ago. The instrument and the exact moment
+   * are the two things a 150px line has no room for, so they are one hover away.
+   */
+  function playedTitle(play: RecentPlay): string {
+    const as = [capitalised(play.difficulty), capitalised(play.instrument)]
+      .filter(Boolean)
+      .join(' ')
+    const at = Date.parse(play.playedAt)
+    const on = Number.isNaN(at) ? '' : new Date(at).toLocaleString()
+    return [as, on].filter(Boolean).join(', ')
+  }
+
+  /**
+   * Play the Jump back in row as a queue, starting at the card that was pressed.
+   *
+   * The whole row and not the one chart, so Next in the player bar walks the cards in the order
+   * they are drawn. Each chart is asked for on the instrument and difficulty of the card that
+   * was pressed, which is what was last played there; a chart without that track falls back by
+   * the queue's own rule. It plays in the bar's lane, so the page and the panel stay as they are.
+   */
+  function playFrom(index: number): void {
+    if ($jumpBack?.kind !== 'plays') return
+    const play = $jumpBack.entries[index].play
+    void playCharts(
+      $jumpBack.entries.map(({ record }) => ({ kind: 'local', record })),
+      index,
+      {
+        instrument: play.instrument?.toLowerCase() || undefined,
+        difficulty: play.difficulty?.toLowerCase() || undefined
+      }
+    )
+  }
+
+  /** When a play happened, on the scale the rest of the page uses. Empty for an unparsable date. */
+  function playedLabel(play: RecentPlay): string {
+    const at = Date.parse(play.playedAt)
+    return Number.isNaN(at) ? '' : addedLabel(at, now)
+  }
+
+  // ─── new from charters ────────────────────────────────────────────────────
+  const UPLOAD_COUNT = RECENTLY_ADDED_COUNT
+
+  /** The charters the library holds most charts from, and null until the composition answers. */
+  const topCharters = $derived($composition?.charters.top.map((entry) => entry.value) ?? null)
+
+  /**
+   * Whether the section is drawn at all.
+   *
+   * Not for a library that names no charter, and not when the composition could not be read:
+   * there is nobody to ask Chorus about, and a card saying so would be a card about nothing.
+   * While the composition is still on its way the card is drawn, waiting, so the list beside it
+   * does not start at full width and jump to half.
+   */
+  const showUploads = $derived(
+    topCharters === null ? $compositionError === null : topCharters.length > 0
+  )
+
+  const uploads = $derived($charterUploads.charts.slice(0, UPLOAD_COUNT))
+
+  /**
+   * One request to Chorus Encore per visit, and none without a library.
+   *
+   * The store sends at most one request per call, so the whole budget is that this runs once
+   * for each time Home is mounted. The flag is a plain variable on purpose: it is not something
+   * to redraw for, and a rune would make the effect that sets it depend on it.
+   *
+   * It waits for two answers. `gap` has to say the library holds charts, since an empty library
+   * asks nothing. And the composition has to name the charters, which on any visit after the
+   * first it already does.
+   */
+  let askedChorus = false
+  $effect(() => {
+    if (askedChorus || gap !== null || topCharters === null) return
+    askedChorus = true
+    if (topCharters.length > 0) void loadCharterUploads(topCharters)
+  })
+
+  /** When Chorus says an upload last changed, on the page's scale. Empty when it does not say. */
+  function uploadedLabel(chart: ChartData): string {
+    const at = typeof chart.modifiedTime === 'string' ? Date.parse(chart.modifiedTime) : NaN
+    return Number.isNaN(at) ? '' : addedLabel(at, now)
+  }
+
+  /**
+   * The charts queued from this page, by chart id, so a row that was pressed says so.
+   *
+   * Not persistence: the downloads panel is where a queue lives, and a chart that finishes
+   * downloading drops out of this list on the next visit because the library then holds it.
+   */
+  const queued = new SvelteSet<number>()
+  let downloadError = $state<string | null>(null)
+
+  async function download(chart: ChartData): Promise<void> {
+    downloadError = null
+    queued.add(chart.chartId)
+    try {
+      await encore().downloadAdd({
+        md5: chart.md5,
+        hasVideoBackground: chart.hasVideoBackground,
+        meta: { name: chart.name, artist: chart.artist, charter: chart.charter }
+      })
+    } catch {
+      // Taken back out, so the button offers the action again and does not claim it is done.
+      queued.delete(chart.chartId)
+      downloadError = `Encore could not queue "${stripRichText(chart.name)}". Try again.`
+    }
+  }
+
+  // ─── wiring ───────────────────────────────────────────────────────────────
+  onMount(() => {
+    // Every one of these is a read of something main already holds. None of them starts a
+    // check, a scan or a request to Chorus: the tiles report, and the views they open act.
+    const stops = [
+      initRecentlyAdded(),
+      initJumpBack(),
+      initHealth(),
+      initLibraryUpdates(),
+      initStorage(),
+      initComposition()
+    ]
+    // The default `top`, which is the one Insights asks with: the store remembers the last
+    // number it was asked for, and two screens asking for different ones would take turns.
+    void loadComposition(COMPOSITION_TOP_DEFAULT)
+    return () => stops.forEach((stop) => stop())
+  })
+
+  /** See all, for the newest charts: the Library, on the tab that lists them, with nothing else
+   *  narrowing it. A filter left over from an earlier visit would make "all" a lie. */
+  function seeRecent(): void {
+    libraryFilter.update((state) => ({ ...clearedFilters(state), tab: 'recent' }))
+    onNavigate('library')
+  }
+
+  const localName = (record: ChartRecord): string =>
+    stripRichText(record.name) || fallbackChartName(record.path)
+
+  const joined = (parts: (string | null | undefined)[]): string =>
     parts
-      .map((part) => stripRichText(part === null || part === undefined ? '' : String(part)))
+      .map((part) => stripRichText(part))
       .filter(Boolean)
       .join(' · ')
 
-  const latestRows = $derived.by(() =>
-    latest.slice(0, ROW_COUNT).map((chart): Row => {
-      const summary = issueSummary(chart, platform)
-      return {
-        key: String(chart.chartId),
-        target: { kind: 'remote', chart },
-        scope: 'remote',
-        md5: chart.albumArtMd5,
-        name: stripRichText(chart.name),
-        meta: joined([chart.artist, chart.album, chart.year]),
-        charter: stripRichText(chart.charter),
-        length: lengthOf(chart.song_length),
-        instruments: chart.notesData?.instruments ?? [],
-        tiers: {
-          guitar: chart.diff_guitar,
-          bass: chart.diff_bass,
-          drums: chart.diff_drums
-        },
-        health: summary.worst === null ? null : issueTitle(summary, 'Chorus'),
-        broken: summary.worst === 'blocking'
-      }
-    })
-  )
-
-  const localRows = $derived.by(() =>
-    local.slice(0, ROW_COUNT).map((record): Row => ({
-      key: record.path,
-      target: { kind: 'local', record },
-      scope: 'local',
-      md5: record.albumArtMd5,
-      name: stripRichText(record.name) || fallbackChartName(record.path),
-      meta: joined([record.artist, record.album, record.year]),
-      charter: stripRichText(record.charter),
-      length: lengthOf(record.songLength),
-      instruments: record.instruments,
-      tiers: {
-        guitar: record.diffGuitar,
-        bass: record.diffBass,
-        drums: record.diffDrums
-      },
-      health: null,
-      broken: false
-    }))
-  )
-
-  // One entry per artist in first-seen order, carrying that artist's first
-  // chart so the card can reuse its album art as the avatar.
-  const artists = $derived.by(() => {
-    // Plain array lookup rather than a Set: at most LATEST_COUNT entries, and a
-    // Set here would be flagged as non-reactive state inside a derived.
-    const seen: string[] = []
-    const out: { name: string; chart: ChartData }[] = []
-    for (const chart of latest) {
-      const name = chart.artist?.trim()
-      if (!name || seen.includes(name.toLowerCase())) continue
-      seen.push(name.toLowerCase())
-      out.push({ name, chart })
-      if (out.length === ARTIST_COUNT) break
-    }
-    return out
-  })
-
-  /** Every asset the Asset Studio can add. A chart missing any one of them is a chart it lists. */
-  const NEEDS_WORK = ['albumArt', 'background', 'video', 'lyrics'] as const
-
-  async function loadLocal(): Promise<void> {
-    localLoading = true
-    localError = null
-    try {
-      // One round trip each, in parallel: the page is three independent facts about the same
-      // catalog and serializing them would show the hero settling a figure at a time.
-      const [rows, total, missing] = await Promise.all([
-        encore().catalogQuery({ search: '', offset: 0, limit: ROW_COUNT }),
-        encore().catalogCount({}),
-        encore().catalogCount({ missing: [...NEEDS_WORK], missingMode: 'any' })
-      ])
-      local = rows
-      libraryTotal = total
-      needWork = missing
-    } catch (err) {
-      localError = err instanceof Error ? err.message : String(err)
-    } finally {
-      localLoading = false
-    }
+  function localArt(md5: string | null): string | null {
+    return md5 === null || localArtFailed.has(md5) ? null : artUrl(md5)
   }
 
-  // A scan that has stopped changes the catalog under us; refresh just that row.
-  // The `mounted` guard keeps a already-'done' scan status from firing a second
-  // loadLocal() on top of the onMount one.
-  //
-  // 'canceled' counts too: a cancelled scan keeps every row it wrote, so the catalog really has
-  // moved and this row would otherwise sit stale until the next full scan.
-  let mounted = false
-  $effect(() => {
-    const status = $scanProgress?.status
-    if (mounted && (status === 'done' || status === 'canceled')) void loadLocal()
-  })
-
-  onMount(() => {
-    // Independent: a network failure must still leave the library row rendered.
-    // loadLatestCharts is a no-op while its cached row is fresh.
-    void loadLatestCharts()
-    void loadLocal()
-    mounted = true
-  })
-
-  function openArtist(name: string): void {
-    globalQuery.set(name)
-    onNavigate('browse')
+  function remoteArt(md5: string | null | undefined): string | null {
+    return typeof md5 !== 'string' || md5 === '' || remoteArtFailed.has(md5)
+      ? null
+      : albumArtUrl(md5)
   }
 
   /**
-   * The cover, or null for a chart with none and for one whose cover would not load.
-   *
-   * The art protocol answers 404 when a row's md5 has no cached file (cache cleared, or a
-   * sweep raced the catalog row) and 400 when the md5 is malformed; both arrive here as a
-   * failed load, so local covers need the same failure bookkeeping as remote ones.
+   * A list row is a plain container and the title inside it is the real button, for the reason
+   * Explore's row is built that way: Enter and Space have one target, and a screen reader is
+   * handed one control per chart and not a control wrapping a control. This widens the mouse
+   * target back out to the whole row, and stands aside for a control inside it that has
+   * already answered the click.
    */
-  function artFor(row: Row): string | null {
-    if (row.md5 === null) return null
-    const failed = row.scope === 'remote' ? artFailed : localArtFailed
-    if (failed.has(row.md5)) return null
-    return row.scope === 'remote' ? albumArtUrl(row.md5) : artUrl(row.md5)
-  }
-
-  function noteArtFailed(row: Row): void {
-    if (row.md5 === null) return
-    ;(row.scope === 'remote' ? artFailed : localArtFailed).add(row.md5)
-  }
-
-  function remoteArtFor(chart: ChartData): string | null {
-    if (!chart.albumArtMd5 || artFailed.has(chart.albumArtMd5)) return null
-    return albumArtUrl(chart.albumArtMd5)
-  }
-
-  /**
-   * A row is a plain container rather than a button, for the reason Explore's is: the title
-   * inside it is the real button, so Enter and Space have one target and a screen reader is
-   * handed one control per chart instead of a control wrapping a control. This widens the mouse
-   * target back out to the whole row, and stands aside for any control inside that has already
-   * answered the click.
-   */
-  function onRowClick(row: Row, e: MouseEvent): void {
+  function onRowClick(target: ChartTarget, e: MouseEvent): void {
     if (e.target instanceof Element && e.target.closest('button, input, a, select')) return
-    onSelectChart(row.target)
+    onSelectChart(target)
   }
 
-  /** Every alternate version of a song repeats its title, so the charter is what tells them apart. */
-  function rowLabel(row: Row): string {
-    const attribution = [row.meta, row.charter ? `charted by ${row.charter}` : '']
-      .filter(Boolean)
-      .join(', ')
-    return attribution ? `${row.name} ${attribution}` : row.name
+  /** Every version of a song repeats its title, so the charter is what tells them apart. */
+  function rowLabel(name: string, artist: string, charter: string): string {
+    const attribution = [artist, charter ? `charted by ${charter}` : ''].filter(Boolean).join(', ')
+    return attribution ? `${name} ${attribution}` : name
   }
 </script>
 
-<!-- The one row shape, rendered by both chart rows. -->
-{#snippet chartRow(row: Row)}
-  {@const art = artFor(row)}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="row" onclick={(e) => onRowClick(row, e)}>
-    {#if art}
-      <img class="cover" src={art} alt="" loading="lazy" onerror={() => noteArtFailed(row)} />
-    {:else}
-      <div class="cover placeholder"></div>
-    {/if}
-    <span class="song">
-      <span class="title">
-        <button class="name" aria-label={rowLabel(row)} onclick={() => onSelectChart(row.target)}
-          >{row.name}</button
-        >
-      </span>
-      <span class="meta">{row.meta}</span>
-      <!-- The band under the subtitle, which is Explore's: length, then the charter. Both used
-           to be tracks at the far end of the row, which is where a column of grey text goes to
-           be read last; as chips they are next to the name they belong to and the row has an
-           edge in it below the title. What it costs and what it bought is written beside `.row`. -->
-      <span class="badges">
-        {#if row.length}
-          <span class="badge mono length">{row.length}</span>
-        {/if}
-        {#if row.charter}
-          <span class="badge mono charter">{row.charter}</span>
-        {/if}
-      </span>
-    </span>
-    <span class="diffs">
-      {#each ROW_PARTS as part (part.key)}
-        <DiffPips
-          instrument={part.key}
-          label={part.label}
-          instruments={row.instruments}
-          tier={row.tiers[part.key]}
-          icon
+<!-- A square of the chart's cover, or the placeholder when it has none or it would not load.
+     One snippet for all three lists, so a cover is the same drawing wherever a chart is met. -->
+{#snippet cover(src: string | null, onerror: () => void)}
+  {#if src}
+    <img class="cover" {src} alt="" loading="lazy" {onerror} />
+  {:else}
+    <span class="cover placeholder" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor">
+        <path
+          d="M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM21 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"
         />
-      {/each}
+      </svg>
     </span>
-    <!-- Nothing at all for a clean chart, which is most of them. A mark on every row is a mark
-         that means nothing; this one only appears where there is something to say. -->
-    <span class="health">
-      {#if row.health !== null}
-        <span
-          class="dot"
-          class:broken={row.broken}
-          role="img"
-          aria-label={row.health}
-          title={row.health}
-        ></span>
-      {/if}
-    </span>
-  </div>
+  {/if}
+{/snippet}
+
+<!-- The few glyphs this page needs that the app's icon set does not carry, drawn to the same
+     24-unit grid and stroke so they sit beside its icons without one looking heavier. -->
+{#snippet glyph(d: string, size: number)}
+  <svg
+    class="glyph"
+    viewBox="0 0 24 24"
+    width={size}
+    height={size}
+    fill="none"
+    stroke="currentColor"
+    aria-hidden="true"
+  >
+    <path {d} />
+  </svg>
 {/snippet}
 
 <div class="home selectable">
-  <!-- The hero is the state of the library rather than a wordmark: the first thing on screen is
-       what you have, what still needs something done to it, and how big the catalog you can pull
-       from is. Each figure is a count the app can actually produce; see `libraryTotal` for the
-       three that were considered and left out. -->
-  <section class="hero" aria-labelledby="hero-heading">
-    <div class="hero-main">
-      <h1 id="hero-heading">YOUR LIBRARY</h1>
-      {#if gap === undefined}
-        <!-- The count has not answered. The line keeps its height (see .figure) so the hero does
-             not grow under the pointer when it does, and says nothing until it can say something
-             true. -->
-        <p class="figure"></p>
-      {:else if gap === null && libraryTotal !== null}
-        <p class="figure">
-          <span class="n">{libraryTotal.toLocaleString()}</span>
-          <span class="unit">{libraryTotal === 1 ? 'chart' : 'charts'}</span>
-        </p>
-      {:else}
-        <!-- Every empty case reads as a starting point rather than as a failure: it says what
-             there is so far, and the button beside it is the next step. The row below carries
-             the long form, naming the folder and the scan; two copies of that paragraph on one
-             screen is one too many. -->
-        <p class="figure">
-          <span class="n none">
-            {#if gap === 'no-folder'}
-              No folder yet
-            {:else if gap === 'scan-found-nothing'}
-              No charts found
-            {:else}
-              Nothing scanned yet
-            {/if}
-          </span>
-        </p>
-      {/if}
-      <p class="facts">
-        {#if scanning}
-          <span class="live"
-            >Scanning, <span class="mono">{$scanProgress?.percent ?? 0}</span>%</span
-          >
-        {:else if gap === null && needWork !== null && needWork > 0}
-          <button class="fact-link" onclick={() => onNavigate('assets')}>
-            <span class="mono">{needWork.toLocaleString()}</span> missing art, video or lyrics
-          </button>
-        {:else if gap === null && needWork === 0}
-          <!-- Plain text, not a link: there is nowhere useful to send someone whose library has
-               nothing left to add to it. -->
-          <span>Every chart has its art, video and lyrics.</span>
-        {/if}
-        {#if totalCharts !== null}
-          <button class="fact-link" onclick={() => onNavigate('browse')}>
-            <span class="mono">{totalCharts.toLocaleString()}</span> on Chorus Encore
-          </button>
-        {/if}
-      </p>
-    </div>
-    <div class="hero-actions">
-      {#if noFolder}
-        <button class="btn-primary" onclick={() => onNavigate('settings')}>Add your folder</button>
-      {:else}
-        <button class="btn-primary" disabled={scanning} onclick={() => void startScan()}>
-          {scanning ? 'Scanning…' : 'Scan library'}
-        </button>
-      {/if}
-      <!-- Only while a scan is in flight. This is the view a first-run user is on for the
-           whole of their first scan (Welcome closes as soon as the scan has started), so it
-           needs its own way out rather than sending them to the Installed tab to find one. -->
+  <header class="head">
+    <h1>Home</h1>
+    <p class="lede">
       {#if scanning}
-        <button class="btn-ghost" onclick={() => void cancelScan()}>Cancel</button>
+        <span role="status"
+          >Scanning your library, <span class="mono">{$scanProgress?.percent ?? 0}</span>%</span
+        >
+      {:else if gap === null && total !== null}
+        {dayPart(new Date(now))}, {count(total)}
+        {total === 1 ? 'chart' : 'charts'} ready
+      {:else}
+        {dayPart(new Date(now))}
       {/if}
-      <button class="btn-ghost" onclick={() => onNavigate('browse')}>Explore charts</button>
-    </div>
-  </section>
-
-  <!-- Each row is a labelled region. A <section> with no accessible name is not
-       a landmark at all, so without this the page is one undifferentiated run of
-       cards and the headings are decoration. -->
-  <section class="row-block" aria-labelledby="row-latest">
-    <header class="row-head">
-      <h2 id="row-latest">LATEST CHARTS</h2>
-      <button class="see-all" onclick={() => onNavigate('browse')}>See all</button>
-    </header>
-    <!-- These three swap for one another as an async request settles, with
-         nothing on screen to tell you it happened. role="status" is the polite
-         one: it waits for a gap rather than interrupting. -->
-    {#if latestLoading}
-      <p class="status" role="status">LOADING…</p>
-    {:else if latestError}
-      <p class="err" role="status">Encore could not load the latest charts: {latestError}</p>
-    {:else if latest.length === 0}
-      <!-- The request succeeded and the catalog answered with nothing, which for a wildcard
-           query means the service, not the user. Retrying is automatic and worth saying:
-           loadLatestCharts only holds a cached row when it has charts in it, so an empty one is
-           re-requested on the next visit rather than kept for the five-minute TTL. -->
-      <p class="err" role="status">
-        Chorus Encore returned no charts just now. This row asks again each time you open Home.
-      </p>
-    {:else}
-      <div class="rows">
-        {#each latestRows as row (row.key)}
-          {@render chartRow(row)}
-        {/each}
-      </div>
+    </p>
+    <!-- Only while a scan is running. This is the view a first-run user is on for the whole of
+         their first scan, because Welcome closes as soon as the scan has started, so the way to
+         stop one has to be here and not a view away. -->
+    {#if scanning}
+      <button class="btn quiet" onclick={() => void cancelScan()}>Cancel scan</button>
     {/if}
-  </section>
+  </header>
 
-  {#if artists.length > 0}
-    <section class="row-block" aria-labelledby="row-artists">
-      <header class="row-head">
-        <h2 id="row-artists">ARTISTS</h2>
-      </header>
-      <!-- The one row that stays a strip of covers rather than a list. An artist is a name and a
-           face, with none of the six facts a chart row carries, so a full-width row per artist
-           would be eight lines of white space with a word in each. -->
-      <div class="scroller">
-        {#each artists as entry (entry.name)}
-          {@const art = remoteArtFor(entry.chart)}
-          <button class="artist-card" onclick={() => openArtist(entry.name)}>
-            {#if art}
-              <img
-                class="avatar"
-                src={art}
-                alt=""
-                loading="lazy"
-                onerror={() => entry.chart.albumArtMd5 && artFailed.add(entry.chart.albumArtMd5)}
-              />
-            {:else}
-              <div class="avatar placeholder"></div>
-            {/if}
-            <span class="a-name">{stripRichText(entry.name)}</span>
+  {#if gap === undefined}
+    <!-- The catalog has not answered. Nothing is claimed about the library until it has: not
+         four tiles of guesses and not the first-run screen. A read that failed says so. -->
+    {#if $recentlyAddedError}
+      <p class="note" role="status" title={$recentlyAddedError}>
+        Encore could not read the catalog.
+      </p>
+    {/if}
+  {:else if gap !== null}
+    <!-- One composed screen for a library with nothing in it, in place of four tiles that would
+         each have to say so separately. The heading names which kind of empty this is, and the
+         three cards are the three ways out of it. -->
+    <section class="first-run" aria-labelledby="first-run-title">
+      <div class="stack" aria-hidden="true">
+        <span></span><span></span><span></span>
+      </div>
+      <h2 id="first-run-title" class="fr-title">
+        {#if scanning}
+          Reading your library
+        {:else if gap === 'no-folder'}
+          No library folder yet
+        {:else if gap === 'scan-found-nothing'}
+          No charts found
+        {:else}
+          Nothing scanned yet
+        {/if}
+      </h2>
+      <p class="fr-line">
+        {#if scanning}
+          Your charts appear here as soon as the scan finishes.
+        {:else if gap === 'no-folder'}
+          Point Encore at the folder Clone Hero reads its songs from, or start a new one.
+        {:else if gap === 'scan-found-nothing'}
+          <span
+            title="A chart is a folder holding notes.chart, notes.mid or song.ini, or a .sng file."
+            >That scan found no charts in your library folder.</span
+          >
+        {:else}
+          Your library folder is set. A scan reads every chart in it.
+        {/if}
+      </p>
+      {#if scanning}
+        <div
+          class="fr-progress"
+          role="progressbar"
+          aria-label="Library scan"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow={$scanProgress?.percent ?? 0}
+        >
+          <span style:width="{$scanProgress?.percent ?? 0}%"></span>
+        </div>
+      {/if}
+      <div class="ways">
+        {#if gap === 'empty-catalog'}
+          <button class="way lead" disabled={scanning} onclick={() => void startScan()}>
+            <span class="way-icon">{@render glyph('M20 11a8 8 0 1 0-2.3 6M20 5v6h-6', 18)}</span>
+            <span class="way-text">
+              <span class="way-title">{scanning ? 'Scanning' : 'Scan library'}</span>
+              <span class="way-sub">Read the folder you chose</span>
+            </span>
           </button>
-        {/each}
+        {:else}
+          <button class="way lead" onclick={() => onNavigate('settings')}>
+            <span class="way-icon"><Icon name="folder" size={18} /></span>
+            <span class="way-text">
+              <span class="way-title"
+                >{gap === 'no-folder' ? 'Add a folder' : 'Check the folder'}</span
+              >
+              <span class="way-sub">Library folders, in Settings</span>
+            </span>
+          </button>
+        {/if}
+        <button class="way" onclick={() => onNavigate('browse')}>
+          <span class="way-icon"
+            >{@render glyph('m21 21-4.3-4.3M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z', 18)}</span
+          >
+          <span class="way-text">
+            <span class="way-title">Find charts</span>
+            <span class="way-sub">Search Chorus Encore, in Explore</span>
+          </span>
+        </button>
+        <button class="way" onclick={openImport}>
+          <span class="way-icon"
+            >{@render glyph(
+              'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7ZM14 2v4a2 2 0 0 0 2 2h4M12 18v-6M9 15l3 3 3-3',
+              18
+            )}</span
+          >
+          <span class="way-text">
+            <span class="way-title">Import a file</span>
+            <span class="way-sub">A .zip, a .sng or a chart folder</span>
+          </span>
+        </button>
       </div>
     </section>
-  {/if}
+  {:else}
+    <!-- Four figures, each a real count and each the way into the view that owns it. A tile
+         whose figure is not known says so in a word; see home-tiles.ts. -->
+    <div class="tiles" role="group" aria-label="Your library at a glance">
+      {#each tiles as { id, label, to, opens, tile } (id)}
+        <button
+          class="tile {tile.tone}"
+          data-tile={id}
+          title={tile.title || opens}
+          onclick={() => onNavigate(to)}
+        >
+          <span class="t-top">
+            <span class="t-label">{label}</span>
+            <span class="t-go">{@render glyph('M7 7h10v10M7 17 17 7', 14)}</span>
+          </span>
+          <span class="t-value" class:words={tile.words}>{tile.value}</span>
+          <span class="t-line">{tile.line}</span>
+          {#if tile.progress !== null}
+            <span class="t-progress" aria-hidden="true">
+              <span style:width="{Math.round(tile.progress * 100)}%"></span>
+            </span>
+          {/if}
+        </button>
+      {/each}
+    </div>
 
-  <section class="row-block" aria-labelledby="row-library">
-    <header class="row-head">
-      <h2 id="row-library">IN YOUR LIBRARY</h2>
-      <button class="see-all" onclick={() => onNavigate('library')}>See all</button>
-    </header>
-    {#if localLoading}
-      <p class="status" role="status">LOADING…</p>
-    {:else if localError}
-      <p class="err" role="status">Encore could not read the catalog: {localError}</p>
-    {:else if local.length === 0}
-      <p class="err" role="status">
-        {#if gap === 'no-folder'}
-          No library folder yet. Add your Clone Hero Songs folder in Settings, then use Scan library
-          above.
-        {:else if gap === 'scan-found-nothing'}
-          That scan found no charts in your library folder. A chart is a folder holding notes.chart,
-          notes.mid or song.ini, or a .sng file.
+    <!-- Each block is a labelled region. A <section> with no accessible name is not a landmark
+         at all, so without this the page is one run of cards and the headings are decoration. -->
+    <section class="block" aria-labelledby="home-jump">
+      <header class="block-head">
+        <h2 id="home-jump">Jump back in</h2>
+        <span class="source" title={PLAY_SOURCE}>from Encore's play log</span>
+        <button class="link" onclick={() => onNavigate('stats')}>Play history</button>
+      </header>
+      {#if $jumpBack === null}
+        <p class="strip" role="status" title={$jumpBackError ?? undefined}>
+          {$jumpBackError ? 'Encore could not read the play log.' : 'Reading the play log'}
+        </p>
+      {:else if $jumpBack.kind === 'none'}
+        <p class="strip" role="status">{NO_PLAYS[$jumpBack.reason]}</p>
+      {:else if $jumpBack.entries.length === 0}
+        <p class="strip" role="status">
+          Your latest plays were of charts this library no longer holds.
+        </p>
+      {:else}
+        <div class="jumps">
+          {#each $jumpBack.entries as { record, play }, index (record.path)}
+            {@const name = localName(record)}
+            {@const artist = stripRichText(record.artist)}
+            {@const as = capitalised(play.difficulty)}
+            {@const when = playedLabel(play)}
+            {@const target = { kind: 'local', record } satisfies ChartTarget}
+            <!-- A container for the reason a list row is one: the card holds a second control,
+                 and a button cannot hold a button. The name is the one that opens the chart. -->
+            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+            <div class="jump" onclick={(e) => onRowClick(target, e)}>
+              {@render cover(localArt(record.albumArtMd5), () => {
+                if (record.albumArtMd5) localArtFailed.add(record.albumArtMd5)
+              })}
+              <span class="j-text">
+                <button
+                  class="j-name"
+                  aria-label={rowLabel(name, artist, stripRichText(record.charter))}
+                  onclick={() => onSelectChart(target)}>{name}</button
+                >
+                <span class="j-artist">{artist || 'Unknown artist'}</span>
+                <span class="j-play">
+                  {#if play.isPfc}
+                    <span class="chip good" title="Perfect full combo">PFC</span>
+                  {:else if play.isFc}
+                    <span class="chip good" title="Full combo">FC</span>
+                  {:else if play.accuracy !== null}
+                    <span class="chip" title="Notes hit on the last play"
+                      >{Math.floor(play.accuracy * 100)}%</span
+                    >
+                  {/if}
+                  <span class="j-note" title={playedTitle(play) || undefined}
+                    >{[as, when].filter(Boolean).join(' · ') || 'Played'}</span
+                  >
+                </span>
+              </span>
+              <button class="j-go" aria-label="Play {name}" onclick={() => playFrom(index)}>
+                {@render glyph('M8 5.5v13L19 12z', 14)}
+              </button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </section>
+
+    <div class="lists" class:single={!showUploads}>
+      <section class="card" aria-labelledby="home-recent">
+        <header class="block-head">
+          <h2 id="home-recent">Recently added</h2>
+          <button class="link" onclick={seeRecent}>See all</button>
+        </header>
+        {#if $recentlyAdded === null}
+          <p class="note" role="status" title={$recentlyAddedError ?? undefined}>
+            {$recentlyAddedError ? 'Encore could not read the catalog.' : 'Reading the catalog'}
+          </p>
         {:else}
-          Nothing scanned yet. Scan library above reads every chart in your library folder.
+          <div class="rows">
+            {#each $recentlyAdded.charts as record (record.path)}
+              {@const name = localName(record)}
+              {@const artist = stripRichText(record.artist)}
+              {@const charter = stripRichText(record.charter)}
+              {@const target = { kind: 'local', record } satisfies ChartTarget}
+              <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+              <div class="row" onclick={(e) => onRowClick(target, e)}>
+                {@render cover(localArt(record.albumArtMd5), () => {
+                  if (record.albumArtMd5) localArtFailed.add(record.albumArtMd5)
+                })}
+                <span class="r-text">
+                  <button
+                    class="r-name"
+                    aria-label={rowLabel(name, artist, charter)}
+                    onclick={() => onSelectChart(target)}>{name}</button
+                  >
+                  <span class="r-meta">{joined([record.artist, record.charter])}</span>
+                </span>
+                <span class="r-when" title={addedTitle(record.addedAt)}
+                  >{addedLabel(record.addedAt, now)}</span
+                >
+              </div>
+            {/each}
+          </div>
         {/if}
-      </p>
-    {:else}
-      <div class="rows">
-        {#each localRows as row (row.key)}
-          {@render chartRow(row)}
-        {/each}
-      </div>
-    {/if}
-  </section>
+      </section>
+
+      {#if showUploads}
+        <section class="card" aria-labelledby="home-uploads">
+          <header class="block-head">
+            <h2
+              id="home-uploads"
+              title={$charterUploads.ownershipChecked
+                ? undefined
+                : 'Encore could not check which of these you already have.'}
+            >
+              New from charters in your library
+            </h2>
+            <button class="link" onclick={() => onNavigate('browse')}>Explore</button>
+          </header>
+          {#if uploads.length > 0}
+            <div class="rows">
+              {#each uploads as chart (chart.chartId)}
+                {@const name = stripRichText(chart.name) || 'Unnamed chart'}
+                {@const artist = stripRichText(chart.artist)}
+                {@const charter = stripRichText(chart.charter)}
+                {@const target = { kind: 'remote', chart } satisfies ChartTarget}
+                {@const when = uploadedLabel(chart)}
+                <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+                <div class="row" onclick={(e) => onRowClick(target, e)}>
+                  {@render cover(remoteArt(chart.albumArtMd5), () => {
+                    if (chart.albumArtMd5) remoteArtFailed.add(chart.albumArtMd5)
+                  })}
+                  <span class="r-text">
+                    <button
+                      class="r-name"
+                      aria-label={rowLabel(name, artist, charter)}
+                      onclick={() => onSelectChart(target)}>{name}</button
+                    >
+                    <span class="r-meta">{joined([chart.artist, chart.charter])}</span>
+                  </span>
+                  {#if when}
+                    <span class="r-when uploaded" title="Last changed on Chorus Encore">{when}</span
+                    >
+                  {/if}
+                  {#if queued.has(chart.chartId)}
+                    <span class="btn small done"><Icon name="check" size={14} />Queued</span>
+                  {:else}
+                    <button
+                      class="btn small"
+                      aria-label="Download {name}"
+                      onclick={() => void download(chart)}
+                    >
+                      {@render glyph(
+                        'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3',
+                        14
+                      )}Download
+                    </button>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+            {#if downloadError}
+              <p class="note" role="alert">{downloadError}</p>
+            {/if}
+          {:else if $charterUploads.status === 'failed'}
+            <!-- One line, and the reason on its hover. A wall of error text here would be about a
+                 list nobody was waiting for. -->
+            <p class="note" role="status" title={$charterUploads.error ?? undefined}>
+              Chorus Encore did not answer. Home asks again the next time you open it.
+            </p>
+          {:else if $charterUploads.status === 'ready'}
+            <p class="note" role="status">
+              Nothing from {$charterUploads.charters.join(', ')} that your library does not already hold.
+            </p>
+          {:else}
+            <p class="note" role="status">Asking Chorus Encore</p>
+          {/if}
+        </section>
+      {/if}
+    </div>
+  {/if}
 </div>
 
 <style>
-  /* A container rather than a media query, for the reason Explore's results column is one: the
-     window's width does not tell you how wide this column is. The rail is 374px and shows only
-     above 1120px, so the view is 882px at a 1120px window and 509px at a 1121px one, and a media
-     query would have to encode that backwards step. */
+  /* A container and not a media query, because the window's width does not say how wide this
+     column is. The chart panel is 374px and is drawn only while a chart is selected and the
+     window is wider than 1120px, so the page is 908px wide at a 1120px window and 535px at a
+     1121px one with a chart open. Every multi-column rule below asks the page. */
   .home {
-    padding: 16px 20px 26px;
+    padding: 22px 24px 26px;
     display: flex;
     flex-direction: column;
-    gap: 20px;
-    container-type: inline-size;
-    container-name: home;
+    gap: 22px;
+    container: home / inline-size;
   }
   .mono {
     font-family: var(--font-mono);
   }
+  .glyph,
+  .placeholder svg {
+    display: block;
+    flex-shrink: 0;
+    stroke-width: 1.75;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
 
-  /* Hero: accent gradient with a left-weighted dark overlay so the figures and the heading keep
-     large-text contrast.
-
-     It is the one block on this page whose height answers to nothing but its own content, so it
-     is the one that can push the first chart off the window. Measured across every width the
-     shell supports: 121px at 960, 1120 and 1920 wide, 144px at 1280 where the two facts wrap to
-     a second line, and 173px at 1121, the narrowest column there is, where the buttons stack
-     under the figures. The worst of those still leaves the first row ending 285px into a 480px
-     box at the shortest window the shell allows. */
-  .hero {
-    position: relative;
-    display: flex;
-    align-items: flex-end;
-    gap: 20px;
-    border-radius: var(--radius);
-    background: var(--accent-grad);
-    overflow: hidden;
-    isolation: isolate;
-    padding: 16px 20px 18px;
-  }
-  .hero::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(90deg, rgba(0, 0, 0, 0.62) 0%, rgba(0, 0, 0, 0.18) 100%);
-    z-index: -1;
-  }
-  .hero-main {
-    min-width: 0;
-    flex: 1;
-  }
-  /* The same mono micro-caps the row heads below use, so the hero is labelled the way the
-     sections are rather than shouting in a second voice. */
-  h1 {
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    font-weight: 500;
-    letter-spacing: var(--ls-caps);
-    line-height: var(--lh-tight);
-    color: rgba(255, 255, 255, 0.72);
-  }
-  /* 46px is the 40px figure at its own leading, so the line is the same height before the count
-     lands as after it. */
-  .figure {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    min-height: 46px;
-    margin-top: 4px;
-    color: #fff;
-  }
-  .n {
-    font-size: var(--fs-hero);
-    font-weight: 700;
-    line-height: var(--lh-display);
-    letter-spacing: var(--ls-tighter);
-  }
-  /* An empty library says a phrase where a full one says a number, and a phrase set at 40px
-     wraps the hero onto a second line at every width below 1120. One step down fits. */
-  .n.none {
-    font-size: var(--fs-display);
-    letter-spacing: var(--ls-tight);
-  }
-  .unit {
-    font-size: var(--fs-emphasis);
-    color: rgba(255, 255, 255, 0.78);
-  }
-  .facts {
+  /* ── the title ─────────────────────────────────────────────────────────── */
+  .head {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    gap: 6px 14px;
-    margin-top: 6px;
-    font-size: var(--fs-secondary);
-    line-height: var(--lh-tight);
-    color: rgba(255, 255, 255, 0.78);
+    gap: 4px 12px;
+    /* The section gap is 22px and the title belongs to the tiles more than they belong to each
+       other, so it sits 8px closer. */
+    margin-bottom: -8px;
+    min-height: 28px;
   }
-  /* A figure that leads somewhere is a button, and one that does not is text. The two are drawn
-     alike on purpose: both are facts about the library, and only one of them has an answer to
-     act on, which the underline on hover is what says. */
-  .fact-link {
-    background: none;
-    border: 0;
-    padding: 0;
+  h1 {
+    font-size: var(--fs-heading);
+    font-weight: 700;
+    letter-spacing: var(--ls-tight);
+    line-height: var(--lh-display);
+  }
+  .lede {
+    font-size: var(--fs-secondary);
+    color: var(--text-3);
+  }
+  .head .btn {
+    margin-left: auto;
+    align-self: center;
+  }
+
+  /* ── buttons ───────────────────────────────────────────────────────────── */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 12px;
+    border: 1px solid var(--border-2);
+    border-radius: var(--radius-sm);
+    background: var(--ground-4);
+    color: var(--text-1);
     font-family: var(--font-ui);
     font-size: var(--fs-secondary);
-    line-height: var(--lh-tight);
-    color: rgba(255, 255, 255, 0.78);
-    cursor: pointer;
-    transition: color var(--t-fast) var(--ease);
-  }
-  .fact-link:hover {
-    color: #fff;
-    text-decoration: underline;
-  }
-  .live {
-    color: #fff;
-  }
-  .hero-actions {
-    display: flex;
-    gap: 8px;
-    flex-shrink: 0;
-  }
-  .btn-primary,
-  .btn-ghost {
-    border-radius: 7px;
-    padding: 8px 16px;
-    font-family: var(--font-ui);
-    font-size: var(--fs-secondary);
+    font-weight: 600;
     white-space: nowrap;
     cursor: pointer;
     transition:
@@ -717,317 +773,564 @@
       border-color var(--t-fast) var(--ease),
       color var(--t-fast) var(--ease);
   }
-  .btn-primary {
-    background: var(--text-1);
-    border: 1px solid var(--text-1);
-    color: var(--bg);
-    font-weight: 600;
+  .btn:hover {
+    background: var(--ground-5);
+    border-color: var(--border-hover);
   }
-  .btn-primary:hover:not(:disabled) {
-    background: #fff;
+  .btn.small {
+    height: 28px;
+    padding: 0 10px;
+    font-size: var(--fs-caption);
   }
-  .btn-primary:disabled {
-    opacity: 0.6;
+  /* What a pressed Download becomes: the same box, so the row does not shift, saying it is done
+     in the colour that means done and no longer answering the pointer. */
+  .btn.done {
+    background: transparent;
+    border-color: var(--border-1);
+    color: var(--success);
     cursor: default;
   }
-  .btn-ghost {
-    background: transparent;
-    border: 1px solid rgba(255, 255, 255, 0.34);
-    color: #fff;
-  }
-  .btn-ghost:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.12);
-    border-color: rgba(255, 255, 255, 0.55);
-  }
-
-  /* Rows */
-  .row-head {
-    display: flex;
-    align-items: baseline;
-    gap: 10px;
-    margin-bottom: 6px;
-  }
-  h2 {
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    font-weight: 500;
-    letter-spacing: var(--ls-caps);
-    text-transform: uppercase;
-    color: var(--text-3);
-  }
-  .see-all {
+  .link {
     margin-left: auto;
-    background: none;
-    border: 0;
     padding: 0;
+    border: 0;
+    background: none;
     font-family: var(--font-ui);
     font-size: var(--fs-secondary);
-    color: var(--text-2);
+    color: var(--accent-text);
+    white-space: nowrap;
     cursor: pointer;
-    transition: color var(--t-fast) var(--ease);
   }
-  .see-all:hover {
-    color: var(--accent-hi);
+  .link:hover {
+    text-decoration: underline;
   }
-  .status,
-  .err {
-    font-size: var(--fs-secondary);
-    padding: 10px 0;
+
+  /* ── the four tiles ────────────────────────────────────────────────────── */
+  .tiles,
+  .jumps {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
   }
-  .status {
-    font-family: var(--font-mono);
-    /* Exception: 0.1em, wider than --ls-caps. A single mono status word set alone on a
-       line, where the caps tracking used for inline labels reads too tight. */
-    letter-spacing: 0.1em;
+  .tile {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    min-width: 0;
+    padding: 14px 16px 16px;
+    border: 1px solid var(--border-1);
+    border-radius: var(--radius);
+    background: var(--ground-3);
+    color: var(--text-1);
+    font-family: var(--font-ui);
+    text-align: left;
+    overflow: hidden;
+    cursor: pointer;
+    transition:
+      background var(--t-fast) var(--ease),
+      border-color var(--t-fast) var(--ease);
+  }
+  .tile:hover,
+  .jump:hover {
+    background: var(--ground-4);
+    border-color: var(--border-2);
+  }
+  .t-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .t-label {
+    font-size: var(--fs-caption);
     color: var(--text-3);
   }
-  .err {
+  /* The mark that says a tile leads somewhere. Quiet at rest, because four arrows in a row are
+     four things asking to be looked at; it takes the accent when the tile is the one pointed at. */
+  .t-go {
+    color: var(--text-3);
+    opacity: 0.6;
+    transition:
+      color var(--t-fast) var(--ease),
+      opacity var(--t-fast) var(--ease),
+      transform var(--t-fast) var(--ease);
+  }
+  .tile:hover .t-go,
+  .tile:focus-visible .t-go {
+    color: var(--accent-text);
+    opacity: 1;
+    transform: translate(1px, -1px);
+  }
+  /* The figure's line is one height whether it holds a number or the word standing in for one,
+     so four tiles in different states still put their lines on one baseline. */
+  .t-value {
+    display: flex;
+    align-items: center;
+    height: calc(var(--fs-display) * var(--lh-display));
+    margin: 6px 0 4px;
+    font-family: var(--font-mono);
+    font-size: var(--fs-display);
+    font-weight: 500;
+    letter-spacing: var(--ls-tighter);
+    white-space: nowrap;
+  }
+  /* A word where a figure would be is set as a word: the interface face, smaller, and in the
+     second text colour, so nobody reads "Not checked" as a result. */
+  .t-value.words {
+    font-family: var(--font-ui);
+    font-size: var(--fs-emphasis);
+    font-weight: 600;
+    letter-spacing: normal;
     color: var(--text-2);
-    line-height: var(--lh-prose);
-    max-width: 60ch;
+  }
+  .tile.good .t-value:not(.words) {
+    color: var(--success);
+  }
+  .tile.warn .t-value:not(.words) {
+    color: var(--warning);
+  }
+  .tile.accent .t-value:not(.words) {
+    color: var(--accent-text);
+  }
+  .t-line {
+    font-size: var(--fs-caption);
+    line-height: var(--lh-snug);
+    color: var(--text-2);
+  }
+  /* A check that is running, as a rule along the tile's bottom edge. Inside the border so the
+     corner radius clips it, and 2px so it reads as the tile's own edge filling up. */
+  .t-progress {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    background: var(--border-1);
+  }
+  .t-progress span,
+  .fr-progress span {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    transition: width var(--t-med) var(--ease);
   }
 
-  /* Explore's row, at Explore's proportions, and now at its size as well: a 52px cover in a
-     71px row, the name over its metadata, a band of chips under that, the three parts as rings
-     and a mark only where there is something to say. Home carries no checkbox, no index and no
-     per-row action, so its grid is Explore's with those tracks taken out: the action a row
-     leads to is the rail's, beside the chart it is showing, which is the arrangement Explore
-     settled on.
+  /* ── section heads ─────────────────────────────────────────────────────── */
+  .block-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 20px;
+    margin-bottom: 10px;
+  }
+  h2 {
+    font-size: var(--fs-secondary);
+    font-weight: 600;
+    color: var(--text-2);
+  }
+  /* Where the plays beside it come from. A few quiet words and the rest on the hover: the
+     caveat has to be findable, and it must not be louder than the heading it qualifies. */
+  .source {
+    font-size: var(--fs-caption);
+    color: var(--text-3);
+    cursor: help;
+  }
 
-     The charter and the length used to be tracks of their own at the far end of the row. They
-     are chips in a band under the subtitle now, which is where Explore puts them, and dropping
-     the two tracks is what pays for the rest. A row is 55px and a 40px cover is what sets that
-     height; with a band under the subtitle the text is 56px on its own, so the row is 71px and
-     a 52px cover sits inside it costing nothing. The band is the whole price: 16px a row,
-     measured at every width the shell supports, and the cover rides along at zero.
+  /* One line where a list would be. The strip is as tall as a card so the lists below do not
+     move when the plays arrive; the note is a line inside a card that already has its height. */
+  .strip,
+  .note {
+    font-size: var(--fs-secondary);
+    line-height: var(--lh-snug);
+    color: var(--text-3);
+  }
+  .strip {
+    display: flex;
+    align-items: center;
+    min-height: 82px;
+    padding: 12px 16px;
+    border: 1px dashed var(--border-2);
+    border-radius: var(--radius);
+  }
+  .note {
+    padding: 8px 8px 12px;
+  }
 
-     What it costs, in the unit the user meets it in: six whole rows below the first row's top
-     in an 800px window rather than seven, five rather than six at 1121. The page stops fitting
-     that window and scrolls 26px, 78px at 1121. Six rows a section, so a section is 96px taller.
+  /* ── covers ────────────────────────────────────────────────────────────── */
+  /* Fixed and never aspect-ratio: a square that takes its height from its width changes the
+     row's height when the column does. The background fills the box for a placeholder and for
+     an image that has not decoded yet alike, so nothing flashes a transparent square. */
+  .cover {
+    flex: none;
+    width: 44px;
+    height: 44px;
+    border-radius: var(--radius-sm);
+    object-fit: cover;
+    display: block;
+    background: var(--ground-4);
+  }
+  .cover.placeholder {
+    display: grid;
+    place-items: center;
+    color: var(--text-3);
+    border: 1px solid var(--border-1);
+  }
+  .jump .cover {
+    width: 56px;
+    height: 56px;
+  }
+  .jump .cover.placeholder,
+  .row:hover .cover.placeholder {
+    background: var(--ground-5);
+  }
 
-     What it bought is wider than what the band cost tall. The title box, `MODE=full
-     scripts/measure-home.mjs` at the six widths the shell supports, before and after:
+  /* ── jump back in ──────────────────────────────────────────────────────── */
+  .jump {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+    padding: 12px;
+    border: 1px solid var(--border-1);
+    border-radius: var(--radius);
+    background: var(--ground-3);
+    cursor: pointer;
+    transition:
+      background var(--t-fast) var(--ease),
+      border-color var(--t-fast) var(--ease);
+  }
+  .j-text {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    min-width: 0;
+    flex: 1;
+  }
+  /* The one filled control on the page, because playing is what this row is for. A circle so
+     it cannot be read as one more chip, and the accent so it is found without being looked for. */
+  .j-go {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 34px;
+    height: 34px;
+    padding: 0 0 0 1px;
+    border: 0;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--on-accent);
+    cursor: pointer;
+    transition:
+      background var(--t-fast) var(--ease),
+      transform var(--t-fast) var(--ease);
+  }
+  .j-go:hover {
+    background: var(--accent-hi);
+    transform: scale(1.06);
+  }
+  .j-go .glyph {
+    fill: currentColor;
+  }
+  .j-name,
+  .j-artist,
+  .j-note,
+  .r-name,
+  .r-meta {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .j-name {
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-1);
+    font-family: var(--font-ui);
+    font-size: var(--fs-body);
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+  }
+  .j-artist {
+    max-width: 100%;
+    font-size: var(--fs-secondary);
+    color: var(--text-3);
+  }
+  .j-play {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    max-width: 100%;
+    margin-top: 6px;
+  }
+  .chip {
+    flex: none;
+    padding: 2px 6px;
+    border: 1px solid var(--border-1);
+    border-radius: var(--radius-sm);
+    background: var(--ground-4);
+    font-family: var(--font-mono);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-tight);
+    color: var(--text-1);
+  }
+  .jump:hover .chip {
+    background: var(--ground-5);
+    border-color: var(--border-2);
+  }
+  .chip.good {
+    color: var(--success);
+  }
+  .j-note {
+    font-size: var(--fs-caption);
+    color: var(--text-3);
+  }
 
-       960   342 to 435      1120  502 to 595      1121  269 to 222
-       1280  288 to 381      1600  512 to 701      1920  832 to 1021
-
-     1121 is the one that shrank, and it is the width where the row gained the most: the charter
-     and the health mark were both folded away there and neither is now, so 47px of title bought
-     back a field that tells two versions of a song apart. The charter's own box went from a
-     110px track ellipsised on 6 of 6 rows at 960, 1120 and 1280 to a chip that ellipsises on
-     none of them.
-
-     Three parts rather than Explore's five, and the band does not change that answer. 124px of
-     difficulty is 3 groups of 34px plus 2 gaps of 9px, which is 120px drawn with the four spare
-     pixels Explore leaves at 210px for five. Five groups want that 210px, and this row never
-     folds the difficulty onto a line of its own, so all 86px comes off the title at every
-     width. Measured on this row, with the band already in it: 435 to 349 at 960, 595 to 509 at
-     1120, 222 to 136 at 1121, 381 to 295 at 1280, 701 to 615 at 1600 and 1021 to 935 at 1920.
-     The name crosses at 1280, 0 of 6 rows ellipsised against 2 of 6, and at 1121 the charter
-     chip goes from 171px to 85px. A 136px title on the page whose whole job is to show you six
-     charts is the measurement that settled this before at 168px, and the band moved it the
-     wrong way rather than making five affordable. */
+  /* ── the two lists ─────────────────────────────────────────────────────── */
+  .lists {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    align-items: start;
+  }
+  .lists.single {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .card {
+    min-width: 0;
+    padding: 14px 8px 8px;
+    border: 1px solid var(--border-1);
+    border-radius: var(--radius);
+    background: var(--ground-3);
+    /* The rows fold on the card's own width and not the page's: the card is half the page at
+       one width and all of it at the next one down. */
+    container: card / inline-size;
+  }
+  .card .block-head {
+    padding: 0 8px;
+  }
   .rows {
     display: flex;
     flex-direction: column;
   }
   .row {
-    display: grid;
-    grid-template-columns: 52px minmax(0, 1fr) 124px 10px;
-    gap: 10px;
+    display: flex;
     align-items: center;
-    width: 100%;
-    padding: 7px 8px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.035);
+    gap: 12px;
+    min-width: 0;
+    padding: 8px;
+    border-radius: var(--radius-sm);
     cursor: pointer;
-    /* On the row, not on `:hover`: declared only under the hover rule, the fade played on the
-       way in and snapped on the way out. */
+    /* On the row and not on `:hover`: declared only under the hover rule, the fade plays on the
+       way in and snaps on the way out. */
     transition: background var(--t-fast) var(--ease);
   }
   .row:hover {
-    background: var(--surface-1);
+    background: var(--ground-4);
   }
-  /* Fixed rather than aspect-ratio: a square that takes its height from its width is a square
-     that changes the row's height when the column does, and rows of two heights are the thing
-     the eye trips over when scanning a list. The background fills the box for a placeholder and
-     for a lazy image that has not decoded yet alike, so a row never flashes a transparent
-     square as the page scrolls. */
-  .cover {
-    width: 52px;
-    height: 52px;
-    /* --radius-sm rather than the 5px this was: 5px is not a step in the scale, and the row is
-       the last place in the app still spelling one of its own. */
-    border-radius: var(--radius-sm);
-    object-fit: cover;
-    display: block;
-    background: var(--surface-2);
-  }
-  .song {
+  .r-text {
     display: flex;
     flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
     min-width: 0;
+    flex: 1;
   }
-  .title {
-    display: flex;
-    align-items: center;
-    min-width: 0;
-    overflow: hidden;
+  .r-name {
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-1);
+    font-family: var(--font-ui);
     font-size: var(--fs-body);
     font-weight: 600;
-    line-height: var(--lh-tight);
-    color: var(--text-1);
-  }
-  /* The title is the row's own button and the row around it is a plain container; see
-     `onRowClick`. Reset to look like the text it replaced, and carrying the ellipsis rules
-     that were on that text. */
-  .name {
-    background: none;
-    border: 0;
-    padding: 0;
-    font: inherit;
-    color: inherit;
     text-align: left;
     cursor: pointer;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    min-width: 64px;
-    flex: 0 1 auto;
   }
-  .meta {
+  .r-meta {
+    max-width: 100%;
     font-size: var(--fs-secondary);
-    line-height: var(--lh-tight);
-    color: var(--text-2);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    color: var(--text-3);
   }
-  /* The band under the subtitle, drawn the way Explore's is, for the reason Explore's is drawn
-     that way: one line that does not wrap, because a band that takes two lines on the rows
-     carrying a long charter and one on the rest is a list of two row heights. The charter is
-     what gives, and an ellipsis on a name is what an ellipsis is for. */
-  .badges {
-    display: flex;
-    flex-wrap: nowrap;
-    align-items: center;
-    gap: 6px;
-    margin-top: 5px;
-    min-width: 0;
-    overflow: hidden;
-  }
-  /* Explore's chip, to the pixel, because a chart met in both lists has to read the same in
-     both. --lh-tight and no vertical padding, so the chip is 17px and the band is one text line
-     rather than a line the box grew. Declared before `.badge`, which sets `flex-shrink: 0`, so
-     this two-class selector is what makes the charter the one thing in the band that shrinks. */
-  .badges .charter {
-    flex: 0 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .badge {
-    flex-shrink: 0;
-    border: 1px solid var(--hairline);
-    border-radius: 3px;
-    padding: 0 4px;
+  .r-when {
+    flex: none;
     font-size: var(--fs-caption);
-    letter-spacing: var(--ls-caps);
-    line-height: var(--lh-tight);
     color: var(--text-3);
     white-space: nowrap;
   }
-  /* 9px between the groups, the gap Explore's row uses, so the pips read as groups and not as
-     one run. `nowrap` because the width of this thing is the information it carries. */
-  .diffs {
-    display: flex;
-    flex-wrap: nowrap;
-    gap: 9px;
+  .row:hover .btn.small:not(.done) {
+    background: var(--ground-5);
   }
-  .health {
-    display: flex;
-    justify-content: center;
+  /* The upload's age gives way before the title does. Under 440px of card the row is a cover,
+     a name and a button, and a fourth thing in it is the one that costs the name its room. */
+  @container card (max-width: 440px) {
+    .r-when.uploaded {
+      display: none;
+    }
   }
-  /* Explore's mark, drawn the same way here: hollow for a charting note, filled for breakage.
-     A ring and a disc differ in shape and not only in colour, which is what keeps the two apart
-     for a red-green colour blind reader. Same mark, same meaning, in both lists. */
-  .dot {
-    display: block;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    border: 1.5px solid var(--text-3);
-    cursor: help;
-  }
-  .dot.broken {
-    border-color: var(--danger);
-    background: var(--danger);
-  }
-  .scroller {
-    display: flex;
-    gap: 12px;
-    overflow-x: auto;
-    overflow-y: hidden;
-    padding: 4px 0 8px;
-    /* No scrollbar rules of its own: the thin, hairline-thumbed scrollbar is set once on
-       `html` in tokens.css and inherits here. The `--surface-2` thumb this row used to paint
-       measured 1.3:1 against --bg, a scrollbar that was there and could not be seen. */
-  }
-  .artist-card {
-    flex: 0 0 96px;
-    width: 96px;
+
+  /* ── an empty library ──────────────────────────────────────────────────── */
+  .first-run {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 8px;
-    background: none;
-    border: 0;
-    padding: 4px 0;
-    color: inherit;
-    font-family: var(--font-ui);
-    cursor: pointer;
+    width: 100%;
+    max-width: 860px;
+    margin: 0 auto;
+    padding: 44px 0 8px;
+    text-align: center;
   }
-  .avatar {
+  /* Three blank covers, fanned: the shelf with nothing on it yet. Decoration, and drawn from the
+     ground steps and the accent so it is the same picture in every theme. */
+  .stack {
+    position: relative;
+    width: 132px;
+    height: 76px;
+    margin-bottom: 22px;
+  }
+  .stack span {
+    position: absolute;
+    top: 6px;
+    left: 34px;
     width: 64px;
     height: 64px;
-    border-radius: 50%;
-    object-fit: cover;
-    border: 1px solid var(--hairline);
-    display: block;
-    transition: border-color var(--t-fast) var(--ease);
+    border: 1px solid var(--border-2);
+    border-radius: var(--radius);
+    background: var(--ground-4);
   }
-  .avatar.placeholder {
-    background: var(--surface-2);
+  .stack span:nth-child(1) {
+    transform: translateX(-34px) rotate(-9deg);
+    background: var(--ground-3);
   }
-  .artist-card:hover .avatar {
-    border-color: var(--accent);
+  .stack span:nth-child(2) {
+    transform: translateX(34px) rotate(9deg);
+    background: var(--ground-3);
   }
-  .a-name {
-    font-size: var(--fs-secondary);
-    color: var(--text-2);
-    text-align: center;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    transition: color var(--t-fast) var(--ease);
+  .stack span:nth-child(3) {
+    top: 0;
+    border-color: transparent;
+    background: var(--accent-grad);
+    box-shadow: var(--elev-2);
   }
-  .artist-card:hover .a-name {
+  .fr-title {
+    font-size: var(--fs-display);
+    font-weight: 700;
+    letter-spacing: var(--ls-tight);
+    line-height: var(--lh-display);
     color: var(--text-1);
   }
+  .fr-line {
+    margin-top: 8px;
+    font-size: var(--fs-body);
+    line-height: var(--lh-snug);
+    color: var(--text-2);
+  }
+  .fr-progress {
+    width: min(360px, 100%);
+    height: 4px;
+    margin-top: 18px;
+    border-radius: var(--radius-sm);
+    background: var(--ground-4);
+    overflow: hidden;
+  }
+  .ways {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    width: 100%;
+    margin-top: 30px;
+  }
+  .way {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+    padding: 14px;
+    border: 1px solid var(--border-1);
+    border-radius: var(--radius);
+    background: var(--ground-3);
+    color: var(--text-1);
+    font-family: var(--font-ui);
+    text-align: left;
+    cursor: pointer;
+    transition:
+      background var(--t-fast) var(--ease),
+      border-color var(--t-fast) var(--ease);
+  }
+  .way:hover:not(:disabled) {
+    background: var(--ground-4);
+    border-color: var(--border-2);
+  }
+  .way:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+  .way-icon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 36px;
+    height: 36px;
+    border-radius: var(--radius-sm);
+    background: var(--ground-4);
+    color: var(--text-2);
+  }
+  /* The first way is the one this kind of empty calls for, so it is the one in the accent. */
+  .way.lead {
+    border-color: var(--accent);
+  }
+  .way.lead .way-icon {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  .way-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .way-title {
+    font-size: var(--fs-body);
+    font-weight: 600;
+  }
+  .way-sub {
+    font-size: var(--fs-secondary);
+    color: var(--text-3);
+  }
 
-  /* The one width where this page has to give something up, and the row is no longer part of
-     it. The charter and the length were tracks at 899px of column and folded there; they are
-     chips inside the song column now, so the row's four tracks hold at every width the shell
-     supports and there is nothing left to fold. What is left is the hero, which has its own
-     reason: at 509px of column its two buttons stack under the figures rather than squeezing
-     to fit beside them.
+  /* ── narrower pages ────────────────────────────────────────────────────── */
+  /* The widths asked about below are the page inside its padding, which is what a container
+     query measures: 48px less than the column, and 15px less again once the page scrolls.
 
-     509px is a 1121px window with the rail back in it, the narrowest this page is ever asked
-     to be, and it is not the smallest window. */
-  @container home (max-width: 559px) {
-    .hero {
-      flex-direction: column;
-      align-items: stretch;
+     Four cards of a cover, three lines and a play button want about 285px each: less, and
+     the line under the artist cannot say "Expert · 3 days ago" whole. Under 1160px they do not
+     get it, so the row becomes two by two. That is the 1280px window, and the four across
+     begin at about 1420px. */
+  @container home (max-width: 1159px) {
+    .jumps {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  /* The two lists side by side leave each row under 200px of title below this. */
+  @container home (max-width: 819px) {
+    .lists {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  /* Four tiles across need their lines to fit, and the longest is about 170px. Under 720px a
+     tile is narrower than that, which is the 960px window and every width with the chart panel
+     open up to about 1390px. Two by two keeps each line whole. */
+  @container home (max-width: 719px) {
+    .tiles {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .ways {
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 </style>

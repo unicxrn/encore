@@ -16,15 +16,15 @@ import { defaultSettings } from '../../../../shared/settings-defaults'
  */
 
 /** The heading of each screen, in order. The count is derived from this, not hardcoded twice. */
-const TITLES = ['What Encore does', 'Installed', 'Explore', 'Issues', 'Asset Studio', 'Statistics']
+const TITLES = ['What Encore does', 'Library', 'Explore', 'Health', 'Asset Studio', 'Insights']
 
 /** The view each screen from the second on describes, by the id App switches on. */
 const DOORS: readonly [title: string, view: string][] = [
-  ['Installed', 'library'],
+  ['Library', 'library'],
   ['Explore', 'browse'],
-  ['Issues', 'tools'],
+  ['Health', 'tools'],
   ['Asset Studio', 'assets'],
-  ['Statistics', 'stats']
+  ['Insights', 'stats']
 ]
 
 type Props = { onclose?: () => void; onopen?: (view: string) => void }
@@ -153,20 +153,40 @@ describe('WelcomeTour contents', () => {
     return text
   }
 
-  it('covers Stats, which is where the play data went', async () => {
+  it('keeps every screen to a couple of lines of copy', async () => {
+    // The card is one width and its footer is pinned for a two-line body, so a body that grows
+    // moves Next under the pointer. Whether a body is two lines is a measurement, made by
+    // scripts/measure-first-run.mjs; this is the cheap half, that none has grown past the length
+    // the longest two-line body measured there has.
+    for (const title of TITLES) {
+      const body = await bodyOf(title)
+      expect(body.trim().length, title).toBeGreaterThan(40)
+      expect(body.trim().length, title).toBeLessThanOrEqual(140)
+    }
+  })
+
+  it('writes the count in the case it is read in', () => {
+    mount()
+    // It was upper-cased in CSS, which jsdom would not have seen; the rule itself is what is
+    // pinned, with the text.
+    expect(dialog().querySelector('.count')?.textContent).toBe(`1 of ${TITLES.length}`)
+    expect(/\.count\s*\{[^}]*text-transform/.test(tourSource)).toBe(false)
+  })
+
+  it('covers Insights, which is where the play data went', async () => {
     // Home drew the plays in 0.3.1 and no longer does. A tour that stopped at the four older
     // views would leave the one screen that answers "where did my play counts go" unnamed.
-    const body = await bodyOf('Statistics')
+    const body = await bodyOf('Insights')
     expect(body).toMatch(/score files/i)
     // The claim src/main/play/read-only.test.ts is the guard for. Nothing in that directory may
     // write, and this is the screen that tells the user so.
     expect(body).toMatch(/only reads/i)
   })
 
-  it('describes Installed and Explore as they are now, not as 0.3.1 had them', async () => {
-    // Installed's one filter box became a header of them, and an Explore row stopped opening a
+  it('describes Library and Explore as they are now, not as 0.3.1 had them', async () => {
+    // Library's one filter box became a header of them, and an Explore row stopped opening a
     // chart page: it fills the preview beside the list instead. Both screens said otherwise.
-    expect(await bodyOf('Installed')).toMatch(/filters/i)
+    expect(await bodyOf('Library')).toMatch(/filters/i)
     const explore = await bodyOf('Explore')
     expect(explore).toMatch(/hear it before you download/i)
     expect(explore).not.toMatch(/\bopen\b/i)
@@ -176,7 +196,7 @@ describe('WelcomeTour contents', () => {
 describe('WelcomeTour doors', () => {
   it('opens no view on a first run, when there is no library folder to show one on', async () => {
     // Loaded, and loaded with nothing: the state under the folder picker. A door here would open
-    // an empty Installed over the picker the user has not answered yet.
+    // an empty Library over the picker the user has not answered yet.
     settingsLoaded.set(true)
     mount()
     for (let i = 0; i < TITLES.length; i += 1) {
@@ -215,7 +235,7 @@ describe('WelcomeTour doors', () => {
     mount()
     await next(TITLES.length - 1)
     expect(screen.getByRole('button', { name: 'Skip tour' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Open Statistics' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Open Insights' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy()
     expect(dialog().textContent).toMatch(/any time for shortcuts/i)
   })

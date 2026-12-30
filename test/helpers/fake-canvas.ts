@@ -124,25 +124,72 @@ export const FAKE_TOKENS: Record<string, string> = {
 }
 
 /**
- * A document with just enough of one to build a lane skin against: `createElement('canvas')` and a
- * `getComputedStyle` that answers for the tokens in `tokens`.
+ * What the same four names hold on the ROOT of a Light window. The lane skin must never read
+ * these: the highway is not themed, and a lane painted from them has a white floor.
+ */
+export const FAKE_LIGHT_ROOT: Record<string, string> = {
+  '--ground-0': '#ffffff',
+  '--ground-3': '#efedf9',
+  '--accent': '#7c3aed',
+  '--accent-tint': '#4c1d95'
+}
+
+/** The element the lane skin makes to resolve its tokens on, and takes away again. */
+export interface FakeProbe {
+  className: string
+  hidden: boolean
+  attached: boolean
+  remove(): void
+}
+
+/**
+ * A document with just enough of one to build a lane skin against: `createElement('canvas')`, the
+ * probe element the skin resolves its tokens on, and a `getComputedStyle` that answers the way
+ * tokens.css does.
+ *
+ * That last part is the point of the fake. `tokens` is what an element of class `fixed-dark`
+ * computes, and only while it is in the document; `root` is what anything else computes, the
+ * root included. A lane skin that went back to reading the root is handed `root`, which is empty
+ * unless a test says otherwise, so it fails here the same way it would paint wrong there.
  */
 export function makeFakeDocument(
   tokens: Record<string, string> = FAKE_TOKENS,
-  supported = true
-): { doc: Document; canvases: FakeCanvas[] } {
+  supported = true,
+  root: Record<string, string> = {}
+): { doc: Document; canvases: FakeCanvas[]; probes: FakeProbe[] } {
   const canvases: FakeCanvas[] = []
+  const probes: FakeProbe[] = []
   const doc = {
-    documentElement: {},
+    documentElement: {
+      append: (probe: FakeProbe) => {
+        probe.attached = true
+      }
+    },
     createElement: (tag: string) => {
+      if (tag === 'span') {
+        const probe: FakeProbe = {
+          className: '',
+          hidden: false,
+          attached: false,
+          remove: () => {
+            probe.attached = false
+          }
+        }
+        probes.push(probe)
+        return probe
+      }
       if (tag !== 'canvas') throw new Error(`fake document: no ${tag}`)
       const canvas = makeFakeCanvas(supported)
       canvases.push(canvas)
       return canvas
     },
     defaultView: {
-      getComputedStyle: () => ({ getPropertyValue: (name: string) => tokens[name] ?? '' })
+      getComputedStyle: (el: Partial<FakeProbe>) => {
+        const scoped = el.className === 'fixed-dark' && el.attached === true
+        const answers = scoped ? tokens : root
+        return { getPropertyValue: (name: string) => answers[name] ?? '' }
+      }
     }
   }
-  return { doc: doc as unknown as Document, canvases }
+  return { doc: doc as unknown as Document, canvases, probes }
 }

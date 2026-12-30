@@ -2,7 +2,7 @@
  * Human-readable names for the issue codes scan-chart reports.
  *
  * The raw codes (`noAudio`, `isDefaultBPM`, `missingValue`, …) are precise but meaningless
- * to anyone who hasn't read scan-chart's source, so the Issues view leads with these labels
+ * to anyone who hasn't read scan-chart's source, so every list of findings leads with these labels
  * and keeps the code as secondary, greppable detail.
  *
  * `label` names the problem; `meaning` says why the user should care, in terms of what
@@ -20,8 +20,8 @@ import type { ChartIssueType, FolderIssueType, MetadataIssueType } from 'scan-ch
 export type IssueGroupId = 'missing' | 'chart' | 'damaged' | 'metadata' | 'other' | 'portability'
 
 /**
- * `blocking`: Clone Hero cannot play this chart, or will show it wrong. Worth acting on.
- * `quality`: the chart plays fine; this is a note about how it was charted.
+ * `blocking`: a file the chart needs is missing or cannot be read. Worth acting on.
+ * `quality`: the chart plays. Not listed anywhere unless Encore has a repair for it.
  * `portability`: not a fault on the machine reading it, but it would matter on another platform
  * Clone Hero runs on. Counted among neither the faults nor the charting notes, because it is
  * about where the chart is played rather than about the chart.
@@ -78,12 +78,41 @@ export const ISSUE_GROUPS: { id: IssueGroupId; label: string; blurb: string }[] 
 type IssueCode = FolderIssueType | MetadataIssueType | ChartIssueType | 'scanFailed'
 
 /**
- * The codes that are charting craft rather than breakage. Everything absent from this map is
- * treated as blocking, so a code added by a scan-chart upgrade shows up rather than hiding.
+ * The codes a chart plays in spite of. Everything absent from this map is treated as blocking, so
+ * a code added by a scan-chart upgrade shows up rather than hiding.
  * Partial<Record<IssueCode, …>> keeps the keys typo-checked without demanding exhaustiveness.
+ *
+ * No screen lists these. Every one is here for one of two reasons, and both end in the same
+ * place: there would be a row saying something is wrong and nothing for the reader to press.
+ *
+ * - It describes the notes. Changing them changes the file Clone Hero matches charts by, so a
+ *   repair would cost the chart its multiplayer, and only its charter can answer it anyway.
+ * - It is already offered somewhere that can deal with it. Missing covers are counted with the
+ *   other missing assets, blank details are read off the catalog, and the four codes with a
+ *   repair are listed by that repair (see `fixForRow`), whatever their severity.
  */
 const QUALITY_CODES: Partial<Record<IssueCode, true>> = {
+  // Repairable, and listed as repairs.
   albumArtSize: true,
+  invalidIni: true,
+  multipleIniFiles: true,
+  // Harmless extras: the chart loads with the file Clone Hero picks. Every chart in the
+  // reference library with two chart files holds a notes.mid and the notes.chart it was made
+  // from, and the checksum Clone Hero recorded is the notes.mid's.
+  multipleChart: true,
+  multipleAudio: true,
+  multipleAlbumArt: true,
+  multipleVideo: true,
+  invalidAudio: true,
+  badIniLine: true,
+  // A setting Encore will not write: most of the keys this is raised for are the gameplay keys
+  // that go into the hash Clone Hero matches charts by.
+  invalidValue: true,
+  badStarPower: true,
+  misalignedTimeSignature: true,
+  // Offered as missing assets and missing details.
+  noAlbumArt: true,
+  missingValue: true,
   // Both emission sites are "song.ini rates an instrument this chart doesn't have", a
   // Rock Band conversion artifact. Nothing is rejected and nothing displays wrong.
   extraValue: true,
@@ -111,13 +140,13 @@ const QUALITY_CODES: Partial<Record<IssueCode, true>> = {
  * heuristic:
  *
  *   ini-scanner.ts:214  `Metadata is missing the "<prop>" property.`  where <prop> is name,
- *                        artist, album, genre, year or charter. Clone Hero really does display
- *                        these wrong.
+ *                        artist, album, genre, year or charter. Clone Hero shows these blank,
+ *                        and the metadata editor can fill them in.
  *   index.ts:49,63      `Metadata is missing a "diff_<instrument>" value.`  An unset difficulty
  *                        rating. Cosmetic; the chart plays and reads correctly.
  *
- * None of the six required properties begins with `diff_`, so the two cannot collide. When no
- * description is available the code stays blocking, the safer default of the two.
+ * None of the six required properties begins with `diff_`, so the two cannot collide. Neither
+ * stops a chart playing, so the text decides the wording and not the severity.
  */
 const MISSING_DIFFICULTY_RATING = /missing a "diff_/
 
@@ -396,7 +425,9 @@ const VIDEO_PLAYS_PLATFORM = 'win32'
  */
 function badVideoExplanation(platform: string): IssueExplanation {
   if (platform === VERIFIED_BROKEN_PLATFORM) {
-    return { ...EXPLANATIONS.badVideo, severity: 'blocking' }
+    // Not `blocking`: the chart plays and only its background is lost. The conversion is a
+    // repair here, and repairs are listed whatever their severity.
+    return { ...EXPLANATIONS.badVideo, severity: 'quality' }
   }
   // The label is true on every platform, so it does not move. Only what it MEANS for the person
   // reading it does.
@@ -448,7 +479,7 @@ export function humanizeCode(code: string): string {
  * Never returns null: an unknown code falls back to a humanized label under "Other problems".
  *
  * `description` is scan-chart's own text for this specific row. It only affects `missingValue`,
- * the one code whose severity cannot be decided from the code alone, and is `undefined` for the
+ * the one code whose wording cannot be decided from the code alone, and is `undefined` for the
  * callers that have no description to hand.
  *
  * `platform` is required rather than defaulted because `badVideo` means different things on
@@ -475,6 +506,6 @@ export function explainIssue(
   return {
     ...explanation,
     meaning: cosmeticRating ? MISSING_DIFFICULTY_MEANING : explanation.meaning,
-    severity: QUALITY_CODES[code] || cosmeticRating ? 'quality' : 'blocking'
+    severity: QUALITY_CODES[code] ? 'quality' : 'blocking'
   }
 }

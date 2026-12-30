@@ -12,6 +12,7 @@ import type { ChartRemoval } from '../shared/chart-removal'
 import type { Favourite } from '../shared/favourites'
 import type { Setlist } from '../shared/setlists'
 import type { DuplicateReport } from '../shared/duplicates'
+import type { LibraryComposition, LibraryStorage } from '../shared/library-stats'
 import type { AlbumArtResult } from '../main/assets/art'
 import type { LibraryCandidate } from '../main/catalog/detect-library'
 import type { ChartIssueRow } from '../main/catalog/issues'
@@ -26,7 +27,20 @@ import type { LyricsSearchResult } from '../main/assets/lyrics'
 import type { LyricLinesResult } from '../main/catalog/lyric-lines'
 import type { SidecarName, SidecarStatus } from '../main/sidecars/manager'
 import type { VideoSearchResult } from '../main/sidecars/ytdlp'
-import type { ChartVerdict, UpdateCheckSummary } from '../shared/updates'
+import type {
+  ChartVerdict,
+  OutdatedChart,
+  UpdateCheckSummary,
+  UpdateLibraryStatus,
+  UpdateMark
+} from '../shared/updates'
+import type {
+  HealthBreakdown,
+  HealthMark,
+  HealthRowsPage,
+  HealthRowsRequest,
+  HealthSummary
+} from '../shared/health'
 import type { AppUpdateStatus } from '../shared/app-update'
 import type {
   ChartPlaySummary,
@@ -36,7 +50,9 @@ import type {
   PlayStats
 } from '../shared/play'
 import type { ScoreFolderReport } from '../shared/score-folder'
-import type { GameExecutableReport } from '../shared/game-launch'
+import type { GameExecutableReport, GameId } from '../shared/game-launch'
+import { webUtils } from 'electron'
+import { IMPORT_MAX_PATHS, type ImportPickKind, type ImportSnapshot } from '../shared/import'
 
 type Unsubscribe = () => void
 
@@ -146,6 +162,16 @@ const api = {
   // catalog, so it answers in a few tens of milliseconds on a library of any size and needs no
   // scan first; charts the scanner has not reached are simply not in it.
   catalogDuplicates: (): Promise<DuplicateReport> => ipcRenderer.invoke(IPC.catalogDuplicates),
+  // What the library is made of: totals, and counts by genre, charter, decade, length and
+  // intensity, all computed in SQL in one statement. `top` is how many genres and charters are
+  // named before the rest are summed, and defaults to five. Ask on mount and after a scan,
+  // never per keystroke: it reads every row.
+  catalogComposition: (request: { top?: number } = {}): Promise<LibraryComposition> =>
+    ipcRenderer.invoke(IPC.catalogComposition, request),
+  // How big the library is and how much of it is video. Usually one SUM over stored sizes. The
+  // first ask after upgrading measures every chart that has never been measured before it
+  // resolves, which takes seconds on a large library, so draw a waiting state and not a zero.
+  catalogStorage: (): Promise<LibraryStorage> => ipcRenderer.invoke(IPC.catalogStorage),
   downloadAdd: (r: DownloadRequest): Promise<void> => ipcRenderer.invoke(IPC.downloadAdd, r),
   downloadCancel: (md5: string): Promise<void> => ipcRenderer.invoke(IPC.downloadCancel, md5),
   downloadRetry: (md5: string): Promise<void> => ipcRenderer.invoke(IPC.downloadRetry, md5),
@@ -154,7 +180,7 @@ const api = {
   windowControl: (action: 'minimize' | 'maximize' | 'close'): Promise<void> =>
     ipcRenderer.invoke(IPC.windowControl, action),
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke(IPC.dialogPickFolder),
-  // A file dialog, for the program Clone Hero is started by. Separate from pickFolder because it
+  // A file dialog, for the program a game is started by. Separate from pickFolder because it
   // opens on a file and because the filter it offers depends on the platform. Returns the chosen
   // path, or null if the dialog was cancelled. Choosing a path does not store it: pass it to
   // gameExecutable first, which is what refuses one that could not run.
@@ -162,14 +188,17 @@ const api = {
   // What Encore makes of one path: whether anything is there, whether it is a file, and whether
   // it is one this platform could start. Call it with a path the user has just picked to find out
   // whether it is any use before storing it, or with '' to be told about the stored one.
+  // `game` says whose path it is, 'cloneHero' or 'yarg', and is Clone Hero when left out.
   // `describeGameExecutable` in shared/game-launch.ts turns the answer into the sentence to show.
-  gameExecutable: (path: string): Promise<GameExecutableReport> =>
-    ipcRenderer.invoke(IPC.gameExecutable, { path }),
-  // Starts Clone Hero from the stored path and lets go of it: the game outlives Encore, and
-  // quitting Encore does not take it with it. Resolves once the operating system has accepted the
-  // process, and rejects with a sentence to show when the path cannot be run or the spawn failed.
-  // Takes no path, deliberately: the setting is what it runs.
-  gameLaunch: (): Promise<void> => ipcRenderer.invoke(IPC.gameLaunch),
+  gameExecutable: (path: string, game: GameId = 'cloneHero'): Promise<GameExecutableReport> =>
+    ipcRenderer.invoke(IPC.gameExecutable, { path, game }),
+  // Starts Clone Hero or YARG from its stored path and lets go of it: the game outlives Encore,
+  // and quitting Encore does not take it with it. Resolves once the operating system has accepted
+  // the process, and rejects with a sentence to show when the path cannot be run or the spawn
+  // failed. Takes the game and no path, deliberately: the setting is what it runs. Clone Hero
+  // when called with nothing, which is what the call meant before there were two.
+  gameLaunch: (game: GameId = 'cloneHero'): Promise<void> =>
+    ipcRenderer.invoke(IPC.gameLaunch, { game }),
   // Structured clone copies the file buffers across the IPC boundary, which is fine at
   // chart scale (tens of MB worst case).
   chartReadFiles: (req: {
@@ -259,7 +288,7 @@ const api = {
   // A returned candidate may have chartCount 0: the folder is there but holds no charts.
   libraryDetect: (): Promise<LibraryCandidate[]> => ipcRenderer.invoke(IPC.libraryDetect),
   // Issue scanning: scans all configured library folders; progress arrives on
-  // onAssetProgress. issuesLast returns the cached result from the last scan.
+  // onAssetProgress. issuesLast returns the stored report, null until a check has finished.
   issuesScan: (): Promise<ChartIssueRow[]> => ipcRenderer.invoke(IPC.issuesScan),
   // Stops the running scan. Resolves once main has fired the abort, not once the scan has
   // unwound. The scan's own promise is where that lands, and it REJECTS rather than resolving
@@ -365,7 +394,101 @@ const api = {
   // Fires when a NEW play is recorded, and when an import of the score files writes something.
   // Never for the repeated reads of an unchanged file, which is almost every read either watcher
   // makes. Carries no payload: re-read whichever of the calls above you are drawing.
-  onPlayRecorded: subscribe(IPC.evPlayRecorded)
+  onPlayRecorded: subscribe(IPC.evPlayRecorded),
+  // Import what was dropped on the window. Takes the File objects off the drop itself and not
+  // paths, and that is the point of it: `webUtils.getPathForFile` is the supported way to learn
+  // where a dropped file is (the `path` property a File used to carry was removed in Electron
+  // 32), it only works here in the preload, and doing the lookup here means the page never holds
+  // a path and cannot name one that was not dragged in. A File with nothing on disk behind it,
+  // which is what dragging an image out of a web page gives, has no path and is left out.
+  //
+  // Resolves with how many items were queued, so 0 means nothing dropped was a file on this
+  // computer. It does not wait for the import; watch onImportUpdate. Main checks every path
+  // again before reading it.
+  importDropped: (files: readonly File[]): Promise<number> => {
+    const paths: string[] = []
+    for (const file of files) {
+      let path = ''
+      try {
+        path = webUtils.getPathForFile(file)
+      } catch {
+        // Not a File at all. Whatever handed it over, it names nothing to import.
+      }
+      if (path !== '') paths.push(path)
+    }
+    if (paths.length === 0) return Promise.resolve(0)
+    return ipcRenderer.invoke(IPC.importAdd, { paths: paths.slice(0, IMPORT_MAX_PATHS) })
+  },
+  // Opens a system dialog and imports what is chosen: 'files' for .zip and .sng, 'folder' for a
+  // chart folder or a folder of them. Two dialogs because only macOS has one that offers both.
+  // Resolves with how many items were queued, 0 when the dialog was dismissed. The chosen paths
+  // stay in main.
+  importPick: (kind: ImportPickKind = 'files'): Promise<number> =>
+    ipcRenderer.invoke(IPC.importPick, kind),
+  // Imports a finished source again and this time lands the charts that were skipped as a
+  // different version of one already in the library, beside the one that is there. `id` is the
+  // source's own from the snapshot. False when it names nothing that was skipped that way.
+  importKeepBoth: (id: number): Promise<boolean> => ipcRenderer.invoke(IPC.importKeepBoth, id),
+  // Stops the running import and drops what is queued behind it. Charts that had already landed
+  // stay in the library.
+  importCancel: (): Promise<void> => ipcRenderer.invoke(IPC.importCancel),
+  importList: (): Promise<ImportSnapshot> => ipcRenderer.invoke(IPC.importList),
+  importClearFinished: (): Promise<void> => ipcRenderer.invoke(IPC.importClearFinished),
+  onImportUpdate: subscribe(IPC.evImportUpdate),
+  // The library's health as counts: how many charts are broken, repairable or noted, by
+  // severity, with when the library was last checked, against how many charts, and the check
+  // running now. One small object however large the report is, so this is what a badge or a
+  // tile reads. Null `checkedAt` means no check has ever finished.
+  healthSummary: (): Promise<HealthSummary> => ipcRenderer.invoke(IPC.healthSummary),
+  // The same findings counted by group and by code, for a page that lists the library's
+  // problems by kind. Costs more than the summary on a large library, so ask for it where it
+  // is drawn and not at launch.
+  healthBreakdown: (): Promise<HealthBreakdown> => ipcRenderer.invoke(IPC.healthBreakdown),
+  // What each of these charts carries: its counts, the worst severity among them and up to
+  // three findings to name. Call it once per page of rows, never per row; at most 250 paths.
+  // A chart nobody has checked is left out of the answer, which is not the same as a clean
+  // one: a clean chart has a mark whose `worst` is null.
+  healthMarks: (paths: string[]): Promise<HealthMark[]> =>
+    ipcRenderer.invoke(IPC.healthMarks, { paths }),
+  // One page of findings, worst first, each with its grade, the action that repairs it and the
+  // chart's catalog row. Every field of the request narrows; `limit: 0` answers with the two
+  // counts and no rows, which is how a card gets its number. A row's first four fields are what
+  // `issuesFix` takes.
+  healthRows: (req: Partial<HealthRowsRequest> = {}): Promise<HealthRowsPage> =>
+    ipcRenderer.invoke(IPC.healthRows, req),
+  // Read every chart and replace the report, resolving with the new summary. The check
+  // `issuesScan` runs, without its 24,000 rows. Progress arrives on onHealth, and on
+  // onAssetProgress under jobId 'issue-scan' as it always has. Stopped by `issuesScanCancel`,
+  // and then it REJECTS, as `issuesScan` does: treat that as the cancel you asked for.
+  healthCheck: (): Promise<HealthSummary> => ipcRenderer.invoke(IPC.healthCheck),
+  // Where the library-wide check against Chorus stands: when it last ran and how it ended, how
+  // many charts have an answer, how many are outdated, how many are due, and the run in flight.
+  // Costs no request.
+  updatesLibraryStatus: (): Promise<UpdateLibraryStatus> =>
+    ipcRenderer.invoke(IPC.updatesLibraryStatus),
+  // Run the check now. Resolves with the status the run ended on and never rejects: read
+  // `lastOutcome`. Without `full` it asks only about charts that are due, which after a first
+  // run is a handful; with it, about every chart again. A first run of a large library is
+  // minutes to hours of paced requests, so show `running` from onUpdatesLibrary meanwhile.
+  updatesLibraryCheck: (full = false): Promise<UpdateLibraryStatus> =>
+    ipcRenderer.invoke(IPC.updatesLibraryCheck, { full }),
+  // Stops the running check. What it had learned is kept, and the rest is still due.
+  updatesLibraryCancel: (): Promise<void> => ipcRenderer.invoke(IPC.updatesLibraryCancel),
+  // Every chart Chorus no longer serves the notes of, with the uploads on offer for each. An
+  // offer carries the request `downloadAdd` takes and says whether its destination is already
+  // taken, in which case that download is refused until the old copy has been moved or removed.
+  // Nothing here downloads, removes or replaces anything.
+  updatesOutdated: (): Promise<OutdatedChart[]> => ipcRenderer.invoke(IPC.updatesOutdated),
+  // The stored verdict for each of these charts, once per page of rows; at most 250 paths. A
+  // chart that has not been checked against the notes it holds now is left out.
+  updatesMarks: (paths: string[]): Promise<UpdateMark[]> =>
+    ipcRenderer.invoke(IPC.updatesMarks, { paths }),
+  // Fires when the issue check starts, moves or ends, and when the stored report changes. The
+  // payload is `{ check, changed }`: the check running now or null, and whether to read
+  // `healthSummary` again. See shared/health.ts.
+  onHealth: subscribe(IPC.evHealth),
+  // Fires with the whole status whenever the library-wide update check moves.
+  onUpdatesLibrary: subscribe(IPC.evUpdatesLibrary)
 }
 
 export type EncoreApi = typeof api
