@@ -37,8 +37,9 @@
  *   steady     Dirtying a field moves no other field: the line under each box is always there.
  *   sideways   Neither the pane nor the document is wider than its own box, in any state.
  *
- * What it touches: nothing. The preload answers every call from memory, a save included, and
- * the covers are drawn here.
+ * What it touches: nothing. The preload answers every call from memory, a save included, the
+ * covers are drawn here, and the one request the renderer makes on its own, Home's to Chorus
+ * Encore, is answered in the preload too.
  */
 import { app, BrowserWindow, protocol } from 'electron'
 import fs from 'node:fs'
@@ -206,6 +207,17 @@ const answers = {
       listMove: null
     }
   }
+}
+// Home asks Chorus Encore for its latest charts on mount, and that endpoint allows 50 requests
+// a minute. Answered here with an empty page, so a run costs none of them and reaches no host.
+const realFetch = window.fetch.bind(window)
+window.fetch = (input, init) => {
+  const url = typeof input === 'string' ? input : input && input.url
+  if (typeof url === 'string' && url.includes('api.enchor.us')) {
+    const body = JSON.stringify({ found: 0, out_of: 0, page: 1, data: [] })
+    return Promise.resolve(new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } }))
+  }
+  return realFetch(input, init)
 }
 window.encore = new Proxy(
   {},
