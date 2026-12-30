@@ -54,6 +54,7 @@ import type { ChartVerdict, UpdateCheckSummary } from '../shared/updates'
 import { UpdateCheckRequestSchema } from '../shared/updates'
 import type { SidecarName, SidecarStatus } from './sidecars/manager'
 import { VIDEO_ID_RE, type VideoSearchResult } from './sidecars/ytdlp'
+import { IMPORT_MAX_PATHS, type ImportPickKind, type ImportSnapshot } from '../shared/import'
 
 export interface IpcDeps {
   getSettings: () => Settings
@@ -381,6 +382,33 @@ export interface IpcDeps {
    * overridden anything.
    */
   scoreFolderReport: (req: ScoreFolderRequest) => ScoreFolderReport
+  /**
+   * Chart import (main/import). Six entries over one importer.
+   *
+   * `importAdd` queues what was dropped and answers with how many items it queued. It does not
+   * wait for the import: that can take minutes, and its progress and its results arrive as
+   * snapshots on ev:import-update. Nothing here rejects for a bad path. A path that is not
+   * absolute, is not there, or is not something an import reads becomes a source that was
+   * refused, with a sentence saying why, because the user dropped it and is owed an answer in
+   * the same list as everything else they dropped.
+   *
+   * `importPick` shows a system dialog, queues whatever was chosen and answers with how many,
+   * which is zero when the dialog was dismissed. `sender` attaches the dialog to the calling
+   * window, as pickFolder's does.
+   *
+   * `importKeepBoth` imports a finished source again, this time landing the charts that were
+   * skipped as a different version of one the library holds. False when the id names nothing
+   * that was skipped that way.
+   *
+   * `importCancel` stops the running batch and drops what is queued. Charts that had already
+   * been moved into the library stay there.
+   */
+  importAdd: (req: ImportAddRequest) => number
+  importPick: (kind: ImportPickKind, sender: unknown) => Promise<number>
+  importKeepBoth: (id: number) => boolean
+  importCancel: () => void
+  importList: () => ImportSnapshot
+  importClearFinished: () => void
 }
 
 /**
@@ -576,6 +604,24 @@ const SaveTextFileSchema = z.object({
     }),
   content: z.string().max(10_000_000)
 })
+
+/**
+ * What was dropped, as the preload is allowed to name it.
+ *
+ * Paths, and nothing about what to do with them: there is no flag here for overwriting or for
+ * keeping a second copy, so a drop can only ever do the cautious thing. Each string is capped at
+ * a length no filesystem accepts anyway, and the list at `IMPORT_MAX_PATHS`. Nothing else is
+ * checked here on purpose. Whether a path is absolute, exists, and is something an import
+ * reads is decided in main/import/importer.ts, which answers with a sentence per path; a schema
+ * that rejected the whole call for one bad path would lose the other four hundred.
+ */
+const ImportAddSchema = z.object({
+  paths: z.array(z.string().min(1).max(32_767)).min(1).max(IMPORT_MAX_PATHS)
+})
+export type ImportAddRequest = z.infer<typeof ImportAddSchema>
+const ImportPickSchema = z.enum(['files', 'folder'])
+/** A source id is a counter main started at 1. Anything else names nothing. */
+const ImportIdSchema = z.number().int().positive()
 
 export function registerIpc(ipcMain: IpcMain, deps: IpcDeps): void {
   ipcMain.handle(IPC.settingsGet, () => deps.getSettings())
@@ -773,4 +819,14 @@ export function registerIpc(ipcMain: IpcMain, deps: IpcDeps): void {
     const { defaultName, content } = SaveTextFileSchema.parse(raw)
     return deps.saveTextFile({ defaultName, content }, e.sender)
   })
+  ipcMain.handle(IPC.importAdd, (_e, raw) => deps.importAdd(ImportAddSchema.parse(raw)))
+  // An absent payload is the ordinary press of an Import button, which means files.
+  ipcMain.handle(IPC.importPick, (e, raw) =>
+    deps.importPick(ImportPickSchema.parse(raw ?? 'files'), e.sender)
+  )
+  ipcMain.handle(IPC.importKeepBoth, (_e, raw) => deps.importKeepBoth(ImportIdSchema.parse(raw)))
+  // No payload on these three: there is one importer and one list.
+  ipcMain.handle(IPC.importCancel, () => deps.importCancel())
+  ipcMain.handle(IPC.importList, () => deps.importList())
+  ipcMain.handle(IPC.importClearFinished, () => deps.importClearFinished())
 }

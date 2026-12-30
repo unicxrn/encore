@@ -193,5 +193,26 @@ export const IPC = {
   // reads above it is drawing, and a payload would be a fourth shape of the same data to keep in
   // step. Fires only for a play that was NEW, never for the re-reads of an unchanged file that
   // make up almost every filesystem event the play watcher sees.
-  evPlayRecorded: 'ev:play-recorded'
+  evPlayRecorded: 'ev:play-recorded',
+  // Chart import: something dropped on the window or picked from a dialog, landed in the default
+  // library folder. One importer in main runs one batch at a time; everything about it reaches
+  // the renderer as a whole snapshot on ev:import-update, the way the download queue does.
+  //
+  // `importAdd` is the drop. It is only ever invoked by the preload, with paths the preload read
+  // off dropped File objects itself (webUtils.getPathForFile), so the renderer has no way to name
+  // a path that was not dragged onto the window. Main checks every one again regardless.
+  // `importPick` opens a system dialog in main and queues the answer there, so a picked path
+  // never crosses to the renderer at all; it takes which dialog, files or a folder, because no
+  // platform but macOS has one that offers both. `importKeepBoth` names a finished source by the
+  // id main gave it, for the same reason: it re-imports a path main already holds.
+  importAdd: 'import:add',
+  importPick: 'import:pick',
+  importKeepBoth: 'import:keep-both',
+  importCancel: 'import:cancel',
+  importList: 'import:list',
+  importClearFinished: 'import:clear-finished',
+  // The import snapshot after every change: each source, where it has got to, and what became of
+  // each chart in it. Throttled in main while a pack is going through; a change of status is
+  // sent at once.
+  evImportUpdate: 'ev:import-update'
 } as const

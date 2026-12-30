@@ -267,7 +267,13 @@ const deps = (): IpcDeps => ({
     found: ['scoredata.bin', 'scoresext.bin'],
     quarantined: [],
     usable: true
-  })
+  }),
+  importAdd: vi.fn().mockReturnValue(2),
+  importPick: vi.fn().mockResolvedValue(1),
+  importKeepBoth: vi.fn().mockReturnValue(true),
+  importCancel: vi.fn(),
+  importList: vi.fn().mockReturnValue({ sources: [], busy: false }),
+  importClearFinished: vi.fn()
 })
 
 describe('registerIpc', () => {
@@ -1461,5 +1467,86 @@ describe('registerIpc', () => {
       ipc.invoke(IPC.saveTextFile, { defaultName: 'test.csv', content: oversized })
     ).rejects.toThrow()
     expect(d.saveTextFile).not.toHaveBeenCalled()
+  })
+
+  it('routes import:add to deps.importAdd with the dropped paths', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    const paths = ['/home/u/Downloads/pack.zip', '/home/u/Downloads/A Chart']
+    expect(await ipc.invoke(IPC.importAdd, { paths })).toBe(2)
+    expect(d.importAdd).toHaveBeenCalledWith({ paths })
+  })
+
+  it('refuses an import:add that names nothing, or names something that is not a path', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await expect(ipc.invoke(IPC.importAdd, undefined)).rejects.toThrow()
+    await expect(ipc.invoke(IPC.importAdd, { paths: [] })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.importAdd, { paths: [''] })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.importAdd, { paths: [42] })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.importAdd, { paths: '/a/b' })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.importAdd, ['/a/b'])).rejects.toThrow()
+    expect(d.importAdd).not.toHaveBeenCalled()
+  })
+
+  it('carries nothing through import:add but the paths', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    // A drop can only ever do the cautious thing: there is no key that makes it keep both
+    // versions or write over anything, and one sent anyway does not reach main.
+    await ipc.invoke(IPC.importAdd, { paths: ['/a/b'], keepBoth: true, overwrite: true })
+    expect(d.importAdd).toHaveBeenCalledWith({ paths: ['/a/b'] })
+  })
+
+  it('caps how many paths, and how long a path, one import:add may name', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.importAdd, { paths: new Array(5000).fill('/a/b') })
+    expect(d.importAdd).toHaveBeenCalledTimes(1)
+    await expect(
+      ipc.invoke(IPC.importAdd, { paths: new Array(5001).fill('/a/b') })
+    ).rejects.toThrow()
+    await expect(ipc.invoke(IPC.importAdd, { paths: [`/${'a'.repeat(32_767)}`] })).rejects.toThrow()
+    expect(d.importAdd).toHaveBeenCalledTimes(1)
+  })
+
+  it('routes import:pick with which dialog and the sender, defaulting to files', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    expect(await ipc.invoke(IPC.importPick, 'folder')).toBe(1)
+    expect(d.importPick).toHaveBeenLastCalledWith('folder', { id: 1 })
+    await ipc.invoke(IPC.importPick)
+    expect(d.importPick).toHaveBeenLastCalledWith('files', { id: 1 })
+    // Which dialog is a closed choice. A path here would be the renderer naming what to import.
+    await expect(ipc.invoke(IPC.importPick, '/etc')).rejects.toThrow()
+    expect(d.importPick).toHaveBeenCalledTimes(2)
+  })
+
+  it('routes import:keep-both by source id and refuses anything that is not one', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    expect(await ipc.invoke(IPC.importKeepBoth, 7)).toBe(true)
+    expect(d.importKeepBoth).toHaveBeenCalledWith(7)
+    for (const bad of [0, -1, 1.5, '7', '/home/u/pack.zip', null, undefined]) {
+      await expect(ipc.invoke(IPC.importKeepBoth, bad)).rejects.toThrow()
+    }
+    expect(d.importKeepBoth).toHaveBeenCalledTimes(1)
+  })
+
+  it('routes import:cancel, import:list and import:clear-finished', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.importCancel)
+    expect(d.importCancel).toHaveBeenCalledTimes(1)
+    expect(await ipc.invoke(IPC.importList)).toEqual({ sources: [], busy: false })
+    await ipc.invoke(IPC.importClearFinished)
+    expect(d.importClearFinished).toHaveBeenCalledTimes(1)
   })
 })
