@@ -244,6 +244,12 @@ describe('Asset Studio on a Library selection', () => {
     return stub
   }
 
+  /**
+   * `waitFor` with room. Its default second is enough for any of these alone, and was not once
+   * the whole suite was running beside them: drawing a hundred rows takes most of it.
+   */
+  const eventually = (check: () => void): Promise<void> => waitFor(check, { timeout: 8000 })
+
   const listed = (): string[] =>
     [...document.querySelectorAll('.list .row .title')].map((t) => t.textContent?.trim() ?? '')
   const banner = (): string =>
@@ -268,7 +274,7 @@ describe('Asset Studio on a Library selection', () => {
     const api = bridge()
     render(Assets, { props: { scopeCharts: [needsAll, needsArt, complete] } })
 
-    await waitFor(() => expect(listed()).toEqual(['Alpha', 'Bravo']))
+    await eventually(() => expect(listed()).toEqual(['Alpha', 'Bravo']))
     expect(banner()).toContain('Showing 3 charts from your Library selection')
     expect(banner()).toContain('1 of 3 has everything')
     // The row still says what that one chart is missing, not what the selection is.
@@ -288,7 +294,7 @@ describe('Asset Studio on a Library selection', () => {
   it('hands Complete missing the selected charts and nothing outside them', async () => {
     const api = bridge()
     render(Assets, { props: { scopeCharts: [needsAll, needsArt, complete] } })
-    await waitFor(() => expect(listed()).toEqual(['Alpha', 'Bravo']))
+    await eventually(() => expect(listed()).toEqual(['Alpha', 'Bravo']))
 
     expect(batchButton().textContent?.trim()).toBe('Complete missing (2)')
     await fireEvent.click(batchButton())
@@ -324,7 +330,7 @@ describe('Asset Studio on a Library selection', () => {
 
     // They were counted, not dropped: asking for all charts draws both.
     await fireEvent.click(screen.getByRole('button', { name: 'All charts' }))
-    await waitFor(() => expect(listed()).toEqual(['Charlie', 'Alpha']))
+    await eventually(() => expect(listed()).toEqual(['Charlie', 'Alpha']))
     expect(api.catalogQuery).not.toHaveBeenCalled()
   })
 
@@ -332,14 +338,14 @@ describe('Asset Studio on a Library selection', () => {
     // The catalog has Alpha, with its assets filled in by the batch, and has lost Bravo.
     const api = bridge([finished(needsAll), OUTSIDER])
     render(Assets, { props: { scopeCharts: [needsAll, needsArt] } })
-    await waitFor(() => expect(listed()).toEqual(['Alpha', 'Bravo']))
+    await eventually(() => expect(listed()).toEqual(['Alpha', 'Bravo']))
 
     await fireEvent.click(batchButton())
     batchIs('running')
-    await waitFor(() => expect(batchButton().textContent?.trim()).toBe('Cancel batch'))
+    await eventually(() => expect(batchButton().textContent?.trim()).toBe('Cancel batch'))
     batchIs('done')
 
-    await waitFor(() => expect(banner()).toContain('1 no longer in your library'))
+    await eventually(() => expect(banner()).toContain('1 no longer in your library'))
     expect(api.rescanCharts).toHaveBeenCalledWith(['/library/A', '/library/B'])
     expect(banner()).toContain('Showing 1 chart from your Library selection')
     expect(banner()).toContain('1 of 1 has everything')
@@ -351,15 +357,15 @@ describe('Asset Studio on a Library selection', () => {
     const api = bridge()
     api.rescanCharts.mockImplementation(() => Promise.resolve([needsAll, needsArt, OUTSIDER]))
     render(Assets, { props: { scopeCharts: [needsAll, needsArt] } })
-    await waitFor(() => expect(listed()).toEqual(['Alpha', 'Bravo']))
+    await eventually(() => expect(listed()).toEqual(['Alpha', 'Bravo']))
 
     await fireEvent.click(batchButton())
     batchIs('running')
-    await waitFor(() => expect(batchButton().textContent?.trim()).toBe('Cancel batch'))
+    await eventually(() => expect(batchButton().textContent?.trim()).toBe('Cancel batch'))
     batchIs('done')
 
-    await waitFor(() => expect(api.rescanCharts).toHaveBeenCalled())
-    await waitFor(() => expect(batchButton().textContent?.trim()).toBe('Complete missing (2)'))
+    await eventually(() => expect(api.rescanCharts).toHaveBeenCalled())
+    await eventually(() => expect(batchButton().textContent?.trim()).toBe('Complete missing (2)'))
     expect(listed()).toEqual(['Alpha', 'Bravo'])
   })
 
@@ -375,10 +381,10 @@ describe('Asset Studio on a Library selection', () => {
       () => new Promise<ChartRecord[]>((resolve) => (answer = resolve))
     )
     const { rerender } = render(Assets)
-    await waitFor(() => expect(api.catalogQuery).toHaveBeenCalledTimes(1))
+    await eventually(() => expect(api.catalogQuery).toHaveBeenCalledTimes(1))
 
     await rerender({ scopeCharts: [needsAll] })
-    await waitFor(() => expect(listed()).toEqual(['Alpha']))
+    await eventually(() => expect(listed()).toEqual(['Alpha']))
     answer([OUTSIDER])
     // Long enough for the late answer to have been applied, had it been going to be.
     await new Promise((resolve) => setTimeout(resolve, 20))
@@ -401,7 +407,7 @@ describe('Asset Studio on a Library selection', () => {
 
     await rerender({ scopeCharts: [needsAll] })
 
-    await waitFor(() => expect(listed()).toEqual(['Alpha']))
+    await eventually(() => expect(listed()).toEqual(['Alpha']))
     expect(document.querySelector('.d-title')).toBeNull()
     expect(document.querySelector('.detail button')).toBeNull()
   })
@@ -409,7 +415,7 @@ describe('Asset Studio on a Library selection', () => {
   it('completes one selected chart from the inspector, and only that one', async () => {
     const api = bridge()
     render(Assets, { props: { scopeCharts: [needsAll, needsArt] } })
-    await waitFor(() => expect(listed()).toEqual(['Alpha', 'Bravo']))
+    await eventually(() => expect(listed()).toEqual(['Alpha', 'Bravo']))
 
     await fireEvent.click([...document.querySelectorAll('.list .row')][1])
     await fireEvent.click(screen.getByRole('button', { name: 'Complete' }))
@@ -421,20 +427,20 @@ describe('Asset Studio on a Library selection', () => {
   it('filters inside the selection with the chips and the search box', async () => {
     const api = bridge()
     render(Assets, { props: { scopeCharts: [needsAll, needsArt, complete] } })
-    await waitFor(() => expect(listed()).toEqual(['Alpha', 'Bravo']))
+    await eventually(() => expect(listed()).toEqual(['Alpha', 'Bravo']))
 
     // Missing video: Bravo has one, so only Alpha is left.
     await fireEvent.click(screen.getByRole('button', { name: 'Video' }))
-    await waitFor(() => expect(listed()).toEqual(['Alpha']))
+    await eventually(() => expect(listed()).toEqual(['Alpha']))
     await fireEvent.click(screen.getByRole('button', { name: 'Video' }))
-    await waitFor(() => expect(listed()).toEqual(['Alpha', 'Bravo']))
+    await eventually(() => expect(listed()).toEqual(['Alpha', 'Bravo']))
 
     // The start of a word of the artist, typed without its accent, as the catalog would match.
     const box = screen.getByRole('textbox', { name: 'Filter charts' })
     await fireEvent.input(box, { target: { value: 'motor' } })
-    await waitFor(() => expect(listed()).toEqual(['Bravo']))
+    await eventually(() => expect(listed()).toEqual(['Bravo']))
     await fireEvent.input(box, { target: { value: 'nobody' } })
-    await waitFor(() => expect(listed()).toEqual([]))
+    await eventually(() => expect(listed()).toEqual([]))
     expect(
       screen.getByText(
         'No charts in this selection match. Change the filters, or switch to All charts.'
@@ -450,21 +456,21 @@ describe('Asset Studio on a Library selection', () => {
     )
     render(Assets, { props: { scopeCharts: many } })
 
-    await waitFor(() => expect(listed()).toHaveLength(100))
+    await eventually(() => expect(listed()).toHaveLength(100))
     expect(batchButton().textContent?.trim()).toBe('Complete missing (100)')
     await fireEvent.click(batchButton())
     expect(api.assetCompleteCharts).toHaveBeenCalledWith(many.slice(0, 100).map((c) => c.path))
 
     await fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
-    await waitFor(() => expect(listed()).toHaveLength(150))
+    await eventually(() => expect(listed()).toHaveLength(150))
     expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
-  })
+  }, 30000)
 
   it('counts a chart handed over twice once', async () => {
     bridge()
     render(Assets, { props: { scopeCharts: [needsAll, needsAll, complete] } })
 
-    await waitFor(() => expect(listed()).toEqual(['Alpha']))
+    await eventually(() => expect(listed()).toEqual(['Alpha']))
     expect(banner()).toContain('Showing 2 charts from your Library selection')
   })
 
@@ -472,11 +478,11 @@ describe('Asset Studio on a Library selection', () => {
     const api = bridge()
     const onClearScope = vi.fn()
     render(Assets, { props: { scopeCharts: [needsAll], onClearScope } })
-    await waitFor(() => expect(listed()).toEqual(['Alpha']))
+    await eventually(() => expect(listed()).toEqual(['Alpha']))
 
     await fireEvent.click(screen.getByRole('button', { name: 'Show whole library' }))
 
-    await waitFor(() => expect(listed()).toEqual(['Nobody ticked this']))
+    await eventually(() => expect(listed()).toEqual(['Nobody ticked this']))
     expect(onClearScope).toHaveBeenCalledTimes(1)
     expect(document.querySelector('.scope-note')).toBeNull()
     expect(api.catalogQuery).toHaveBeenCalledTimes(1)
@@ -485,11 +491,11 @@ describe('Asset Studio on a Library selection', () => {
   it('goes back to the whole library for an owner that passed no callback', async () => {
     bridge()
     render(Assets, { props: { scopeCharts: [needsAll] } })
-    await waitFor(() => expect(listed()).toEqual(['Alpha']))
+    await eventually(() => expect(listed()).toEqual(['Alpha']))
 
     await fireEvent.click(screen.getByRole('button', { name: 'Show whole library' }))
 
-    await waitFor(() => expect(listed()).toEqual(['Nobody ticked this']))
+    await eventually(() => expect(listed()).toEqual(['Nobody ticked this']))
     expect(document.querySelector('.scope-note')).toBeNull()
   })
 })
