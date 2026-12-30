@@ -32,7 +32,7 @@ import Detail from './Detail.svelte'
 // column rules; scripts/measure-detail.mjs is where the pixels are read.
 import detailSource from './Detail.svelte?raw'
 
-// U+2014. What Detail renders for "we do not know", in both the stat cards and the ABOUT rows.
+// U+2014. What Detail renders for "we do not know" in the About and On disk rows.
 const EM_DASH = '—'
 
 /**
@@ -164,11 +164,11 @@ function featureState(label: string): string {
 }
 
 /**
- * The value rendered beside a label, for both the stat cards (`<span>`/`<span>`) and the ABOUT
- * list (`<dt>`/`<dd>`). In each the value is the label's next element sibling.
+ * The value rendered beside a label in the About and On disk lists (`<dt>`/`<dd>`), where the
+ * value is the label's next element sibling.
  *
- * Only safe for labels that appear once: LENGTH and YEAR are both a stat and an ABOUT row, so
- * this would match whichever came first. NOTES, INSTRUMENTS and VOCALS are unique.
+ * Only safe for labels that appear once on the page. "Pro drums" is the one to watch: it is a
+ * row of the chart's features, which is why the rating of the same name is "Pro drums rating".
  */
 function valueBeside(label: string): string {
   const value = screen.getByText(label).nextElementSibling
@@ -389,9 +389,9 @@ describe('Detail: what is in the chart', () => {
     })
 
     expect(await screen.findByRole('table')).toBeTruthy()
-    expect(featureState('2x kick')).toBe('YES')
-    expect(featureState('Tap notes')).toBe('NO')
-    expect(featureState('Pro drums')).toBe('YES')
+    expect(featureState('2x kick')).toBe('Yes')
+    expect(featureState('Tap notes')).toBe('No')
+    expect(featureState('Pro drums')).toBe('Yes')
   })
 
   /**
@@ -406,8 +406,8 @@ describe('Detail: what is in the chart', () => {
     })
 
     expect(await screen.findByText('2x kick')).toBeTruthy()
-    expect(featureState('2x kick')).toBe('UNKNOWN')
-    expect(featureState('Flex lanes')).toBe('UNKNOWN')
+    expect(featureState('2x kick')).toBe('Unknown')
+    expect(featureState('Flex lanes')).toBe('Unknown')
   })
 
   // Each remote flag is separately optional on notesData, and the API omits the two drum ones
@@ -421,8 +421,8 @@ describe('Detail: what is in the chart', () => {
     })
 
     expect(await screen.findByRole('table')).toBeTruthy()
-    expect(featureState('2x kick')).toBe('YES')
-    expect(featureState('Solo sections')).toBe('NO')
+    expect(featureState('2x kick')).toBe('Yes')
+    expect(featureState('Solo sections')).toBe('No')
     // Not reported by the search API on any result, so a row for it would be permanently blank.
     expect(screen.queryByText('Pro drums')).toBeNull()
   })
@@ -439,9 +439,9 @@ describe('Detail: on disk', () => {
       record: localRecord({ path: '/library/Rush - YYZ', name: 'YYZ', chartType: 'folder' })
     })
 
-    expect(await screen.findByText('FORMAT')).toBeTruthy()
-    expect(valueBeside('FORMAT')).toBe('Folder')
-    expect(valueBeside('PATH')).toBe('/library/Rush - YYZ')
+    expect(await screen.findByText('Format')).toBeTruthy()
+    expect(valueBeside('Format')).toBe('Folder')
+    expect(valueBeside('Path')).toBe('/library/Rush - YYZ')
   })
 
   it('names an archive chart as an archive, with the same rows beside it', async () => {
@@ -450,9 +450,9 @@ describe('Detail: on disk', () => {
       record: localRecord({ path: '/library/Rush - YYZ.sng', name: 'YYZ', chartType: 'sng' })
     })
 
-    expect(await screen.findByText('FORMAT')).toBeTruthy()
-    expect(valueBeside('FORMAT')).toBe('Archive (.sng)')
-    expect(valueBeside('PATH')).toBe('/library/Rush - YYZ.sng')
+    expect(await screen.findByText('Format')).toBeTruthy()
+    expect(valueBeside('Format')).toBe('Archive (.sng)')
+    expect(valueBeside('Path')).toBe('/library/Rush - YYZ.sng')
   })
 
   /**
@@ -472,11 +472,11 @@ describe('Detail: on disk', () => {
       })
     })
 
-    expect(await screen.findByText('PLAY KEY')).toBeTruthy()
-    const value = screen.getByText('PLAY KEY').nextElementSibling as HTMLElement
+    expect(await screen.findByText('Play key')).toBeTruthy()
+    const value = screen.getByText('Play key').nextElementSibling as HTMLElement
     expect(value.textContent?.trim()).toBe(`${checksum.slice(0, 12)}\u2026`)
     expect(value.getAttribute('title')).toBe(checksum)
-    expect(screen.getByText('CHART HASH')).toBeTruthy()
+    expect(screen.getByText('Chart hash')).toBeTruthy()
   })
 
   // Null for a chart with no readable chart file, which simply never matches a play. A dash, not
@@ -487,17 +487,17 @@ describe('Detail: on disk', () => {
       record: localRecord({ path: '/library/Rush - YYZ', name: 'YYZ', cloneHeroChecksum: null })
     })
 
-    expect(await screen.findByText('PLAY KEY')).toBeTruthy()
-    expect(valueBeside('PLAY KEY')).toBe(EM_DASH)
+    expect(await screen.findByText('Play key')).toBeTruthy()
+    expect(valueBeside('Play key')).toBe(EM_DASH)
   })
 
   it('identifies a remote chart by its Chorus fields instead', async () => {
     renderDetail({ kind: 'remote', chart: remoteChart({ chartId: 634733, packName: 'Guitar 3' }) })
 
-    expect(await screen.findByText('CHART ID')).toBeTruthy()
-    expect(valueBeside('CHART ID')).toBe('634733')
-    expect(valueBeside('PACK')).toBe('Guitar 3')
-    expect(screen.queryByText('FORMAT')).toBeNull()
+    expect(await screen.findByText('Chart ID')).toBeTruthy()
+    expect(valueBeside('Chart ID')).toBe('634733')
+    expect(valueBeside('Pack')).toBe('Guitar 3')
+    expect(screen.queryByText('Format')).toBeNull()
   })
 })
 
@@ -523,7 +523,7 @@ describe('Detail: what Chorus found', () => {
       })
     })
 
-    expect(await screen.findByText('WHAT CHORUS FOUND')).toBeTruthy()
+    expect(await screen.findByText('What Chorus found')).toBeTruthy()
     expect(screen.getByText('2\u00d7')).toBeTruthy()
     // One line per code, not one per occurrence: a chart with 200 of these would otherwise
     // repeat the same sentence 200 times.
@@ -544,7 +544,7 @@ describe('Detail: what Chorus found', () => {
     renderDetail({ kind: 'remote', chart: remoteChart({ notesData: { noteCounts: NOTE_COUNTS } }) })
 
     expect(await screen.findByRole('table')).toBeTruthy()
-    expect(screen.queryByText('WHAT CHORUS FOUND')).toBeNull()
+    expect(screen.queryByText('What Chorus found')).toBeNull()
   })
 })
 
@@ -564,8 +564,8 @@ describe('Detail: the vocals row', () => {
       })
     })
 
-    expect(await screen.findByText('VOCALS')).toBeTruthy()
-    expect(valueBeside('VOCALS')).toBe('4')
+    expect(await screen.findByText('Vocals')).toBeTruthy()
+    expect(valueBeside('Vocals')).toBe('4')
   })
 
   it('dashes when the chart has vocals the charter never rated', async () => {
@@ -579,8 +579,8 @@ describe('Detail: the vocals row', () => {
       })
     })
 
-    expect(await screen.findByText('VOCALS')).toBeTruthy()
-    expect(valueBeside('VOCALS')).toBe(EM_DASH)
+    expect(await screen.findByText('Vocals')).toBeTruthy()
+    expect(valueBeside('Vocals')).toBe(EM_DASH)
   })
 
   // Absent, not dashed. A dash here would claim the chart has a vocal track nobody rated.
@@ -596,7 +596,7 @@ describe('Detail: the vocals row', () => {
     })
 
     expect(await screen.findByText('YYZ')).toBeTruthy()
-    expect(screen.queryByText('VOCALS')).toBeNull()
+    expect(screen.queryByText('Vocals')).toBeNull()
   })
 
   // Rows scanned before hasVocals was stored still carry a rating, and that rating is evidence of
@@ -612,8 +612,8 @@ describe('Detail: the vocals row', () => {
       })
     })
 
-    expect(await screen.findByText('VOCALS')).toBeTruthy()
-    expect(valueBeside('VOCALS')).toBe('3')
+    expect(await screen.findByText('Vocals')).toBeTruthy()
+    expect(valueBeside('Vocals')).toBe('3')
   })
 })
 
@@ -938,14 +938,14 @@ describe('Detail: the metadata chips search on their field', () => {
     expect(onNavigate).toHaveBeenCalledWith('browse')
   })
 
-  it('leaves the IN LIBRARY chip inert, because it is not a search', async () => {
+  it('leaves the In library chip inert, because it is not a search', async () => {
     // It says something about the user's own library. There is no Chorus field to search it on.
     renderTagged(() => {}, { inLibrary: true })
 
-    const chip = await screen.findByText('IN LIBRARY', { selector: 'span.chip' })
+    const chip = await screen.findByText('In library', { selector: 'span.chip' })
     expect(chip.tagName).toBe('SPAN')
     // The chip row holds the four searchable tags and nothing else clickable. Scoped to that row
-    // because the actions below it carry a disabled IN LIBRARY button of their own, which is the
+    // because the actions above it carry a disabled In library button of their own, which is the
     // Download slot rather than a chip.
     const row = chip.parentElement as HTMLElement
     expect(
@@ -961,7 +961,7 @@ describe('Detail: the metadata chips search on their field', () => {
  * text. Text assertions only; jsdom draws nothing.
  */
 describe('Detail names written in Clone Hero markup', () => {
-  it('reads the heading, the artist button and the ABOUT rows of a local chart', async () => {
+  it('reads the heading, the artist button and the About rows of a local chart', async () => {
     renderDetail({
       kind: 'local',
       record: localRecord({
@@ -977,8 +977,8 @@ describe('Detail names written in Clone Hero markup', () => {
     // The button's `title` is built from the same string, so stripping once settles both.
     const artist = screen.getByRole('button', { name: 'Rush' })
     expect(artist.getAttribute('title')).toBe('Search charts by Rush')
-    expect(valueBeside('CHARTER')).toBe(EIGHT_TAG_CHARTER_TEXT)
-    expect(valueBeside('ALBUM')).toBe('Moving Pictures')
+    expect(valueBeside('Charter')).toBe(EIGHT_TAG_CHARTER_TEXT)
+    expect(valueBeside('Album')).toBe('Moving Pictures')
   })
 
   it('reads the same fields on a remote chart', async () => {
@@ -987,7 +987,7 @@ describe('Detail names written in Clone Hero markup', () => {
       chart: remoteChart({ name: '<b>YYZ</b>', charter: TAGGED_CHARTER })
     })
     expect((await screen.findByRole('heading', { level: 1 })).textContent?.trim()).toBe('YYZ')
-    expect(valueBeside('CHARTER')).toBe(TAGGED_CHARTER_TEXT)
+    expect(valueBeside('Charter')).toBe(TAGGED_CHARTER_TEXT)
   })
 
   it('names the tag chip and the search it runs with the same text', async () => {
@@ -1006,7 +1006,7 @@ describe('Detail names written in Clone Hero markup', () => {
   })
 
   it('asks the catalog about the raw name, because that is what the catalog stores', async () => {
-    // The IN LIBRARY answer is a metadata match against rows written from song.ini. Stripping
+    // The In library answer is a metadata match against rows written from song.ini. Stripping
     // this side of it would tell the user they do not own a chart they do own.
     const keys: unknown[] = []
     vi.stubGlobal('encore', {
@@ -1034,8 +1034,8 @@ describe('Detail names written in Clone Hero markup', () => {
 })
 
 /**
- * The page's column is 469px wide at a 1121px window and 842px at a 1120px one, because that is
- * where the preview rail appears and takes 374px back. A media query cannot express "this column
+ * The page's column is 535px wide at a 1121px window and 908px at a 1120px one, because that is
+ * where the chart panel appears and takes 374px back. A media query cannot express "this column
  * is narrow" across that jump: the same window width means two different things on either side
  * of it, and the earlier steps found a title box at 0px and labels ellipsised at 71px exactly
  * this way. So the page asks its own box.
@@ -1043,8 +1043,98 @@ describe('Detail names written in Clone Hero markup', () => {
  * Nothing here is a measurement. It pins that the rules are declared and declared somewhere they
  * can match; `scripts/measure-detail.mjs` reads the widths in a real engine.
  */
+/**
+ * The page's furniture, as rebuilt to match Library: one row with Back at one end and the
+ * chart's actions at the other, sentence-case tabs, and sentence-case labels in every card.
+ * jsdom draws none of it, so these pin the words and the roles; where they sit is
+ * scripts/measure-detail.mjs.
+ */
+describe('Detail: the head row, the tabs and the labels', () => {
+  const LOCAL = (overrides: Partial<ChartRecord> = {}): ChartTarget => ({
+    kind: 'local',
+    record: localRecord({
+      path: '/library/Rush - YYZ',
+      name: 'YYZ',
+      artist: 'Rush',
+      charter: 'Harmonix',
+      noteCounts: NOTE_COUNTS,
+      ...overrides
+    })
+  })
+
+  it('offers Download for a chart on Chorus that is not in the library', async () => {
+    renderDetail({ kind: 'remote', chart: remoteChart() })
+
+    expect(await screen.findByRole('button', { name: 'Download' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'In library' })).toBeNull()
+  })
+
+  it('says In library where Download would be, as a statement and not a control', async () => {
+    vi.stubGlobal('encore', { existsByMeta: vi.fn().mockResolvedValue([true]) })
+
+    render(Detail, {
+      props: {
+        target: { kind: 'remote', chart: remoteChart() },
+        onBack: () => {},
+        onNavigate: () => {}
+      }
+    })
+
+    const owned = (await screen.findByRole('button', { name: 'In library' })) as HTMLButtonElement
+    expect(owned.disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Download' })).toBeNull()
+  })
+
+  it('offers no Download for a chart that is already a file on disk', async () => {
+    renderDetail(LOCAL())
+
+    expect(await screen.findByRole('heading', { level: 1 })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Download' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Back' })).toBeTruthy()
+  })
+
+  it('names its two tabs in sentence case and opens on the first', async () => {
+    renderDetail(LOCAL())
+
+    const tabs = await screen.findAllByRole('tab')
+    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual(['Overview', 'Preview'])
+    expect(tabs.map((tab) => tab.getAttribute('aria-selected'))).toEqual(['true', 'false'])
+  })
+
+  it('heads every card and labels every row in sentence case', async () => {
+    renderDetail(LOCAL())
+
+    await screen.findByRole('table')
+    const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent?.trim())
+    expect(headings).toEqual(['About', 'On disk', 'What is in the chart', 'Chorus version'])
+    // A label in capitals is the old page. The grid's own column heads are a table's and are
+    // not terms, so they are not swept up by this.
+    const terms = [...document.querySelectorAll('dt')].map((dt) => dt.textContent?.trim() ?? '')
+    expect(terms.length).toBeGreaterThan(8)
+    expect(terms.filter((term) => term === term.toUpperCase() && term !== 'MD5')).toEqual([])
+  })
+
+  it('keeps the rating of the pro drums kit apart from the flag of the same name', async () => {
+    renderDetail(
+      LOCAL({
+        diffDrumsReal: 6,
+        diffBand: 5,
+        noteCounts: [{ instrument: 'drums', difficulty: 'expert', count: 900 }]
+      })
+    )
+
+    await screen.findByRole('table')
+    expect(valueBeside('Pro drums rating')).toBe('6')
+    expect(valueBeside('Band rating')).toBe('5')
+    // One element and not two, which is what lets the feature list be read by its label.
+    expect(screen.getAllByText('Pro drums')).toHaveLength(1)
+  })
+})
+
 describe('Detail measures its own column, not the window', () => {
-  const TWO_COLUMN = '700px'
+  // 700px of columns plus the 32px of inset a root this narrow carries: the query is asked of
+  // the root, and the inset is on the box inside it. See the comment above the rule.
+  const TWO_COLUMN = '732px'
 
   it('declares the container the layout is measured against', () => {
     const rule = /^\s*\.detail\s*\{([^}]*)\}/m.exec(detailSource)

@@ -37,9 +37,10 @@
    * near miss. WelcomeTour.svelte.test.ts reads them back out of Sidebar's source, so a redrawn
    * sidebar icon fails there instead of drifting here.
    *
-   * Copy is written to be read once by someone who has never opened the app. No screen says more
-   * than the view it describes can do; the Health claims are the ones fix.ts enforces, and the
-   * Insights screen's "only reads them" is what src/main/play/read-only.test.ts holds to.
+   * Copy is written to be read once by someone who has never opened the app, and every body is
+   * two lines at the card's one width, which scripts/measure-first-run.mjs holds it to. No screen
+   * says more than the view it describes can do; the Health claims are the ones fix.ts enforces,
+   * and the Insights screen's "only reads them" is what src/main/play/read-only.test.ts holds to.
    *
    * Two screens were rewritten when the shell moved under them. Library gained filters and
    * Explore's rows stopped opening a page, so "a filter box" and "open a chart" had both gone
@@ -54,8 +55,8 @@
     {
       title: 'What Encore does',
       body:
-        'Encore manages your Clone Hero charts. It finds and fixes problems in them, fetches ' +
-        'new charts from Chorus Encore, and adds the art, video and lyrics a chart is missing.',
+        'Looks after your Clone Hero charts: fixes problems in them, downloads new ones from ' +
+        'Chorus Encore, and adds missing art, video and lyrics.',
       // A disc: the one screen with no sidebar item of its own.
       glyph: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z'
     },
@@ -63,42 +64,40 @@
       title: 'Library',
       view: 'library',
       body:
-        'Every chart in your library, with filters to narrow it down by artist, charter, year ' +
-        'or length. Pick one to see its difficulties and hear a preview.',
+        'Every chart you have, with filters for artist, charter, year and length. Pick one to ' +
+        'see its difficulties and hear a preview.',
       glyph: 'M4 5h16M4 10h16M4 15h10M4 20h7'
     },
     {
       title: 'Explore',
       view: 'browse',
       body:
-        'Search Chorus Encore, the community chart database. Pick a result to see what it holds ' +
-        'and hear it before you download, or tick several rows and take them all at once.',
+        'Search Chorus Encore, the community chart database. Pick a result to hear it before ' +
+        'you download, or tick several and take them all.',
       glyph: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zm9 16-3.6-3.6'
     },
     {
       title: 'Health',
       view: 'tools',
       body:
-        'A scan finds problems in your charts and offers a fix for the ones it can correct ' +
-        'safely. Fixes never change the identity Clone Hero matches charts by, so multiplayer ' +
-        'keeps working, and every fix can be undone.',
+        'Finds problems in your charts and offers the fixes that are safe. None changes a ' +
+        "chart's multiplayer identity, and all can be undone.",
       glyph: 'M12 3 5 6v5.5c0 4.4 3 8.3 7 9.5 4-1.2 7-5.1 7-9.5V6z'
     },
     {
       title: 'Asset Studio',
       view: 'assets',
       body:
-        'Adds album art, a background image or video, and lyrics to charts that lack them. It ' +
-        'lists the charts still missing something, so you can work through them.',
+        'Adds album art, a background image or video, and lyrics, and lists the charts still ' +
+        'missing one.',
       glyph: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4'
     },
     {
       title: 'Insights',
       view: 'stats',
       body:
-        'What Clone Hero says you have played, read from its own score files: how much of your ' +
-        'library you have touched, the charters you go back to, and what you played last. ' +
-        'Encore only reads them.',
+        "What you have played, from Clone Hero's own score files: how much of your library, " +
+        'which charters, and what last. Encore only reads them.',
       glyph: 'M4 20V10m6 10V4m6 16v-7m6 7H2'
     }
   ]
@@ -242,18 +241,17 @@
       {/if}
       <div class="actions">
         <!-- The door lives in the footer's button row, first, so leaving reads apart from moving
-             on. A hairline button like Back: the same 26px, so the footer the tour pins at one
-             height on every screen (see .screen) keeps it with a third button in the row. Named
-             as the sidebar names the view, which is where the user lands. Measured with it in the
-             row, at 960 and 1280 wide: the card is still 560 by 232 and the footer 41px on every
-             screen, and on the last, the note ends 64px short of the three buttons. -->
+             on. The same 28px button as Back, so the footer keeps one height with a third button
+             in the row. Named as the sidebar names the view, which is where the user lands.
+             scripts/measure-first-run.mjs walks all six screens with the door in the row and
+             fails if the card changes size between any two of them. -->
         {#if door}
-          <button class="hairline" onclick={open}>Open {screen.title}</button>
+          <button class="btn" onclick={open}>Open {screen.title}</button>
         {/if}
         {#if step > 0}
-          <button class="hairline" onclick={() => go(step - 1)}>Back</button>
+          <button class="btn" onclick={() => go(step - 1)}>Back</button>
         {/if}
-        <button class="btn-primary" onclick={next}>{last ? 'Done' : 'Next'}</button>
+        <button class="btn primary" onclick={next}>{last ? 'Done' : 'Next'}</button>
       </div>
     </div>
   </div>
@@ -285,10 +283,10 @@
     width: min(560px, 100%);
     max-height: 100%;
     overflow-y: auto;
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
+    background: var(--ground-3);
+    border: 1px solid var(--border-1);
     border-radius: var(--radius);
-    padding: 14px 20px 18px;
+    padding: 14px 20px 16px;
     /* A dialog, on the elevation scale's top step with the app's four other dialogs. */
     box-shadow: var(--elev-4);
   }
@@ -302,13 +300,11 @@
     gap: 10px;
     margin-bottom: 14px;
   }
-  /* Same mono micro-caps as the section heads elsewhere. Upper-cased here, not in the markup, so
-     what is read out is "2 of 5" and what is drawn matches the sidebar. */
+  /* Mono because it is a count, as the counts beside Library's tabs are, and in the case it is
+     written in: what is drawn is what is read out. */
   .count {
     font-family: var(--font-mono);
     font-size: var(--fs-caption);
-    letter-spacing: var(--ls-caps);
-    text-transform: uppercase;
     line-height: var(--lh-tight);
     color: var(--text-3);
   }
@@ -330,12 +326,11 @@
     display: flex;
     align-items: flex-start;
     gap: 16px;
-    /* Tall enough for a three-line body, so the footer does not move under the pointer between
-       the two-line screens and the three-line ones. Measured in the running app at the card's
-       one width (560px, at both 960 and 1280 wide): 9px text offset + 23px title + 8px gap +
-       67px of body (three lines at 14px x 1.6) + the 18px padding below = 125px. Without it the
-       card was 217px on Library and 234px on Health, and Next moved 17px between them. */
-    min-height: 125px;
+    /* Tall enough for a two-line body, which every screen has, so the footer cannot move under
+       the pointer if a body is ever cut to one: 9px text offset + 23px title + 8px gap + 45px of
+       body (two lines at 14px x 1.6) + the 18px padding below = 103px. A body that grew to three
+       lines would push through this, and the harness fails on that instead. */
+    min-height: 103px;
     padding-bottom: 18px;
     animation: fade-in var(--t-fast) var(--ease);
   }
@@ -356,7 +351,7 @@
     justify-content: center;
     border-radius: var(--radius);
     background: var(--accent-dim);
-    color: var(--accent-hi);
+    color: var(--accent-text);
   }
   .glyph svg {
     width: 22px;
@@ -386,7 +381,7 @@
     align-items: center;
     gap: 12px;
     padding-top: 14px;
-    border-top: 1px solid var(--hairline);
+    border-top: 1px solid var(--border-1);
   }
   /* Flex with flat leading, so the key cap inside sets no line box of its own and the note can
      never be what decides the footer's height; the buttons beside it do. */
@@ -403,12 +398,11 @@
     font-family: var(--font-mono);
     font-size: var(--fs-caption);
     line-height: var(--lh-flat);
-    letter-spacing: var(--ls-caps);
     color: var(--text-2);
-    border: 1px solid var(--hairline);
+    border: 1px solid var(--border-2);
     border-radius: 4px;
     padding: 2px 5px;
-    background: var(--surface-2);
+    background: var(--ground-4);
   }
   .actions {
     margin-left: auto;
@@ -416,39 +410,37 @@
     gap: 8px;
     flex-shrink: 0;
   }
-  .hairline {
-    background: var(--surface-2);
-    border: 1px solid var(--hairline);
-    border-radius: 6px;
-    color: var(--text-2);
+  /* The one button shape Library and Settings use. A fixed height, so the bordered buttons and
+     the borderless primary one cannot differ by their borders the way padded ones did. */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    padding: 0 12px;
+    background: var(--ground-4);
+    border: 1px solid var(--border-2);
+    border-radius: var(--radius-sm);
+    color: var(--text-1);
     font-family: var(--font-ui);
     font-size: var(--fs-secondary);
-    /* 5px, not the primary button's 6px: this one has a 1px border and that one has none, so
-       this is what makes Back and Next the same 26px. Measured with 6px, the footer was 43px on
-       every screen that has Back and 41px on the first, which has not. */
-    padding: 5px 12px;
+    font-weight: 600;
+    line-height: var(--lh-flat);
+    white-space: nowrap;
     cursor: pointer;
     transition:
-      color var(--t-fast) var(--ease),
-      border-color var(--t-fast) var(--ease);
+      background var(--t-fast) var(--ease),
+      filter var(--t-fast) var(--ease);
   }
-  .hairline:hover {
-    color: var(--text-1);
-    border-color: var(--border-hover);
+  .btn:hover {
+    background: var(--ground-5);
   }
-  .btn-primary {
-    border: 0;
-    border-radius: 6px;
+  .btn.primary {
     background: var(--accent-grad);
+    border-color: transparent;
     color: var(--on-accent);
-    font-weight: 600;
-    font-size: var(--fs-secondary);
-    font-family: var(--font-ui);
-    padding: 6px 14px;
-    cursor: pointer;
-    transition: filter var(--t-fast) var(--ease);
   }
-  .btn-primary:hover {
+  .btn.primary:hover {
+    background: var(--accent-grad);
     filter: brightness(1.12);
   }
 </style>

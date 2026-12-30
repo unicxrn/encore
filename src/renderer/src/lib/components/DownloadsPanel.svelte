@@ -26,11 +26,13 @@
 
 <div class="panel">
   <div class="head">
-    <span class="label">DOWNLOADS</span>
+    <h2 class="label">Downloads</h2>
     {#if hasFinished}
-      <button class="clear" onclick={() => void encore().clearFinished()}>Clear</button>
+      <button class="btn" onclick={() => void encore().clearFinished()}>Clear finished</button>
     {/if}
-    <button class="icon-btn x" onclick={onclose} aria-label="Close"><Icon name="x" /></button>
+    <button class="icon-btn x" onclick={onclose} aria-label="Close downloads">
+      <Icon name="x" />
+    </button>
   </div>
   {#if $downloads.length === 0}
     <p class="empty">No downloads yet. Pick charts in Explore and press Download.</p>
@@ -38,16 +40,18 @@
     {#each $downloads as item (item.md5)}
       <div class="item">
         <div class="info">
-          <span class="name">{item.folderName}</span>
-          <span class="status mono"
+          <span class="name" title={item.folderName}>{item.folderName}</span>
+          <span class="status"
             >{STATUS_LABEL[item.status]}{item.percent != null ? ` · ${item.percent}%` : ''}</span
           >
           {#if item.message}<span class="msg">{item.message}</span>{/if}
         </div>
         {#if item.status === 'error'}
-          <button onclick={() => void encore().downloadRetry(item.md5)}>Retry</button>
+          <button class="btn" onclick={() => void encore().downloadRetry(item.md5)}>Retry</button>
         {:else if item.status === 'queued' || item.status === 'running'}
-          <button onclick={() => void encore().downloadCancel(item.md5)}>Cancel</button>
+          <button class="btn" onclick={() => void encore().downloadCancel(item.md5)}>
+            Cancel
+          </button>
         {/if}
       </div>
     {/each}
@@ -55,7 +59,7 @@
 </div>
 
 <style>
-  /* Floating card 10px above the bottom stack, so it reads as a surface-1 card rather than a
+  /* Floating card 10px above the bottom stack, so it reads as a card rather than a
      slab welded to the window corner.
 
      Anchored with `bottom: calc(100% + 10px)` to App's `.foot` (the positioned box holding
@@ -73,53 +77,40 @@
     width: 340px;
     max-height: 45vh;
     overflow-y: auto;
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
+    background: var(--ground-3);
+    border: 1px solid var(--border-1);
     border-radius: var(--radius);
     /* A popover: it floats over the view from the player bar and is dismissed, not answered. */
     box-shadow: var(--elev-3);
-    padding: 12px 14px;
+    padding: 10px 14px 12px;
   }
   .head {
     display: flex;
     align-items: center;
-    /* The close button's 28px box is taller than the 12px label beside it; pulling the head up
-       keeps the label where it sat before the button grew. */
-    margin: -4px 0 4px;
+    gap: 8px;
+    margin-bottom: 4px;
   }
+  /* A card heading as Insights and Settings write one. It takes the row, which is what keeps
+     the close button at the far edge whether or not Clear finished is beside it: with the
+     margin on Clear, a panel with nothing finished drew the X against the title. */
   .label {
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    color: var(--text-3);
-    letter-spacing: var(--ls-caps);
-  }
-  .clear {
-    margin-left: auto;
-    background: var(--surface-2);
-    border: 1px solid var(--hairline);
-    border-radius: 6px;
+    flex: 1;
+    min-width: 0;
+    font-size: var(--fs-secondary);
+    font-weight: 600;
+    line-height: var(--lh-tight);
     color: var(--text-2);
-    font-family: var(--font-ui);
-    font-size: var(--fs-caption);
-    padding: 3px 9px;
-    cursor: pointer;
-    transition:
-      color var(--t-fast) var(--ease),
-      border-color var(--t-fast) var(--ease);
   }
-  .clear:hover {
-    color: var(--text-1);
-    border-color: var(--border-hover);
-  }
-  /* Box, colour and hit area come from the global `.icon-btn` (tokens.css). The 8px gap is
-     the hit area's own reach, so the halo stops exactly at Clear's edge instead of over it. */
+  /* Box, colour and hit area come from the global `.icon-btn` (tokens.css). Pulled out by the
+     glyph's own inset, so the X ends where the rows under it end. */
   .x {
-    margin-left: 8px;
+    flex-shrink: 0;
     margin-right: -6px;
   }
   .empty {
     color: var(--text-3);
     font-size: var(--fs-secondary);
+    line-height: var(--lh-snug);
   }
   .item {
     display: flex;
@@ -130,10 +121,12 @@
   }
   .item:last-child {
     border-bottom: 0;
+    padding-bottom: 0;
   }
   .info {
     display: flex;
     flex-direction: column;
+    gap: 1px;
     min-width: 0;
     flex: 1;
   }
@@ -147,40 +140,41 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* The word as it is written, in the interface font: it is a state and not a path. */
   .status {
     font-size: var(--fs-caption);
-    letter-spacing: var(--ls-caps);
-    text-transform: uppercase;
     color: var(--text-3);
   }
-  .mono {
-    font-family: var(--font-mono);
-  }
+  /* Wraps, where the name above it ellipsises: this is the reason a download failed, and a
+     reason cut off at the panel's edge is not one. */
   .msg {
     font-family: var(--font-mono);
     font-size: var(--fs-caption);
+    line-height: var(--lh-snug);
     color: var(--text-2);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
-  /* Retry/Cancel stay ghost: neither is the panel's primary action. */
-  .item button {
-    background: var(--surface-2);
-    border: 1px solid var(--hairline);
-    border-radius: 6px;
-    color: var(--text-2);
-    font-family: var(--font-ui);
-    font-size: var(--fs-caption);
-    padding: 4px 10px;
-    cursor: pointer;
+  /* The one button shape Library and Settings use. None of Retry, Cancel and Clear finished is
+     the panel's primary action, so none takes the accent. */
+  .btn {
+    display: inline-flex;
+    align-items: center;
     flex-shrink: 0;
-    transition:
-      color var(--t-fast) var(--ease),
-      border-color var(--t-fast) var(--ease);
-  }
-  .item button:hover {
+    height: 28px;
+    padding: 0 10px;
+    background: var(--ground-4);
+    border: 1px solid var(--border-2);
+    border-radius: var(--radius-sm);
     color: var(--text-1);
-    border-color: var(--border-hover);
+    font-family: var(--font-ui);
+    font-size: var(--fs-secondary);
+    font-weight: 600;
+    line-height: var(--lh-flat);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background var(--t-fast) var(--ease);
+  }
+  .btn:hover {
+    background: var(--ground-5);
   }
 </style>

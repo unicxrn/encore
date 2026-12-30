@@ -7,6 +7,7 @@
  *     RECORD=sng node_modules/electron/dist/electron scripts/measure-detail.mjs
  *     SOURCE=remote node_modules/electron/dist/electron scripts/measure-detail.mjs
  *     TAB=preview node_modules/electron/dist/electron scripts/measure-detail.mjs
+ *     THEME=light SHOT=/some/file.png node_modules/electron/dist/electron scripts/measure-detail.mjs
  *
  * The jsdom tests cannot answer any of this: they apply no CSS and compute no layout, so the
  * difficulty grid is zero pixels wide, nothing ellipsises and nothing can overflow. This runs the
@@ -16,10 +17,12 @@
  *
  * The questions, and why each one is here rather than in a test:
  *
+ *   inset      Where the page starts against where Library's title did, in the same window. The
+ *              two share an inset at both of its steps, and the list is where the user came from.
  *   column     How wide the page's own box is, and how many columns it took. The page asks a
  *              container query rather than a media query because the answer is not a function of
- *              the window: the rail appears above 1120px and takes 374px, so the column is 842px
- *              at a 1120px window and 469px at a 1121px one. Both numbers are printed.
+ *              the window: the chart panel appears above 1120px and takes 374px, so the view is
+ *              908px at a 1120px window and 535px at a 1121px one. Both numbers are printed.
  *   grid       The difficulty grid against the card it is in. Its rating column and its four
  *              difficulty squares are fixed widths and the instrument column is not, so this
  *              compares the two and reports any square whose number is wider than the square.
@@ -60,6 +63,12 @@ import {
 const here = path.dirname(fileURLToPath(import.meta.url))
 
 const [width, height] = (process.env.SIZE || '1280x800').split('x').map(Number)
+// The running version, so the release notes stay shut. This said '9.9.9' until the page was
+// first photographed: every number below is read out of the DOM and was right all along, and
+// the picture was of a dialog.
+const { version } = JSON.parse(fs.readFileSync(path.join(here, '..', 'package.json'), 'utf8'))
+const THEME = process.env.THEME || 'violet'
+const SHOT = process.env.SHOT || ''
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'encore-measure-'))
 const preloadPath = path.join(scratch, 'preload.cjs')
 fs.writeFileSync(
@@ -72,7 +81,8 @@ fs.writeFileSync(
   chartFolderName: '{artist} - {name} ({charter})',
   previewVolume: 50,
   tourSeen: true,
-  lastSeenVersion: '9.9.9'
+  theme: ${JSON.stringify(THEME)},
+  lastSeenVersion: ${JSON.stringify(version)}
 }
 
 // Every instrument the grid knows, every difficulty charted, and five-digit counts: the widest
@@ -356,7 +366,29 @@ const SHAPE = `(() => {
       }
     : null
 
+  const box = (el) => {
+    if (!el) return null
+    const r = el.getBoundingClientRect()
+    return { left: round(r.left), top: round(r.top), right: round(r.right), bottom: round(r.bottom), width: round(r.width), height: round(r.height) }
+  }
+  const view = document.querySelector('main.view')
+  // Every control in the head row and the tab row, with the height the page's buttons are meant
+  // to share with Library's.
+  const controls = [...detail.querySelectorAll('.head-row button, .tabs button, .versions button')].map((b) => ({
+    says: (b.textContent || '').trim(),
+    height: round(b.getBoundingClientRect().height)
+  }))
   return {
+    view: box(view),
+    back: box(detail.querySelector('.btn.back')),
+    actions: box(detail.querySelector('.actions')),
+    title: box(detail.querySelector('h1')),
+    controls,
+    dialog: document.querySelector('[role=dialog]') !== null,
+    cardStyles: [...new Set([...detail.querySelectorAll('.card, .matrix-card')].map((c) => {
+      const cs = getComputedStyle(c)
+      return cs.backgroundColor + ' / ' + cs.borderTopColor + ' / ' + cs.borderTopLeftRadius + ' / ' + cs.boxShadow
+    }))],
     railDisplay: rail ? getComputedStyle(rail).display : 'absent',
     railWidth: rail ? round(rail.getBoundingClientRect().width) : null,
     // The container query's own subject: the page's content box, which is what it measures.
@@ -392,6 +424,16 @@ app.whenReady().then(async () => {
 
   const source = process.env.SOURCE || 'local'
 
+  // Library's title, for the inset the chart page is meant to share with it. Read before the
+  // panel can open beside the list, at the width the page will have without it.
+  await clickNav(win, 'Library')
+  await waitFor(win, `document.querySelector('.library h1')`, { what: "Library's title" })
+  await sleep(300)
+  const libraryLeft = await evalIn(
+    win,
+    `Math.round(document.querySelector('.library h1').getBoundingClientRect().left)`
+  )
+
   if (source === 'remote') {
     // Explore's row fills the rail where there is one, so the way through is the rail's own
     // "All details"; below the breakpoint the same click opens the page directly.
@@ -417,7 +459,7 @@ app.whenReady().then(async () => {
 
   const tab = process.env.TAB || 'overview'
   if (tab === 'preview') {
-    await clickButton(win, 'PREVIEW')
+    await clickButton(win, 'Preview')
   }
   // Long enough for the cover to decode and for the container query to settle.
   await sleep(2500)
@@ -431,6 +473,28 @@ app.whenReady().then(async () => {
   const record = process.env.RECORD || 'wide'
   console.log(
     `window ${width}x${height}  ${source}/${record}/${tab}  rail ${shape.railDisplay}${shape.railWidth ? ` ${shape.railWidth}px` : ''}`
+  )
+  console.log(
+    `  dialog        ${shape.dialog ? 'A DIALOG IS OPEN OVER THE PAGE' : 'none open over the page'}`
+  )
+  // The inset has two steps and the panel can take 374px between the two readings, so the
+  // comparison is only meaningful while the view is on the same side of Library's 770px step.
+  const sameStep = shape.view.width >= 770 === width - 212 >= 770
+  console.log(
+    `  inset         Back starts at ${shape.back.left}px, Library's title at ${libraryLeft}px: ${
+      shape.back.left === libraryLeft
+        ? 'the same edge'
+        : sameStep
+          ? 'DIFFERENT EDGES'
+          : 'different steps of the inset, the panel having narrowed the view'
+    }`
+  )
+  console.log(
+    `  head row      Back ${shape.back.width}x${shape.back.height} at the left, actions ending ${shape.view.right - shape.actions.right}px from the pane's right edge`
+  )
+  console.log(`  controls      ${shape.controls.map((c) => `${c.says} ${c.height}px`).join(', ')}`)
+  console.log(
+    `  cards         ${shape.cardStyles.length} distinct surface(s): ${shape.cardStyles.join(' | ')}`
   )
   console.log(`  column        ${shape.columnWidth}px, laid out in ${shape.columns} column(s)`)
   console.log(`  cards         ${JSON.stringify(shape.cards)}`)
@@ -460,5 +524,28 @@ app.whenReady().then(async () => {
     )
   }
 
-  app.exit(0)
+  if (SHOT !== '') {
+    fs.mkdirSync(path.dirname(SHOT), { recursive: true })
+    fs.writeFileSync(SHOT, (await win.webContents.capturePage()).toPNG())
+    if (process.env.FOOT) {
+      await evalIn(win, `document.querySelector('main.view').scrollTo(0, 99999), 1`)
+      await sleep(400)
+      fs.writeFileSync(
+        SHOT.replace(/\.png$/, '-foot.png'),
+        (await win.webContents.capturePage()).toPNG()
+      )
+    }
+  }
+
+  // A page that scrolls sideways, a dialog over it or a control off the shared height is a
+  // failure and not a line to read past.
+  const bad =
+    shape.dialog ||
+    shape.detailSidewaysBy > 0 ||
+    shape.docSidewaysBy > 0 ||
+    (sameStep && shape.back.left !== libraryLeft) ||
+    shape.controls.some((c) =>
+      c.says !== 'Overview' && c.says !== 'Preview' ? c.height !== 28 : false
+    )
+  app.exit(bad ? 1 : 0)
 })
