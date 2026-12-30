@@ -430,7 +430,7 @@
     align-items: center;
     justify-content: center;
     padding: 24px;
-    background: rgba(7, 6, 16, 0.78);
+    background: var(--scrim);
     pointer-events: none;
   }
   .drop-card {
@@ -481,7 +481,7 @@
   .backdrop {
     position: absolute;
     inset: 0;
-    background: rgba(0, 0, 0, 0.55);
+    background: var(--scrim);
     border: 0;
     padding: 0;
     cursor: default;
@@ -696,7 +696,7 @@
     border: 0;
     border-radius: var(--radius-sm);
     background: var(--accent-grad);
-    color: #fff;
+    color: var(--on-accent);
     font-weight: 600;
     font-size: var(--fs-secondary);
     font-family: var(--font-ui);
