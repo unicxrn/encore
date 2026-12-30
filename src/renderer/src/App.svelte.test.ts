@@ -98,6 +98,10 @@ function stubEncore(over: Record<string, unknown> = {}): Record<string, ReturnTy
     downloadList: vi.fn().mockResolvedValue([]),
     onDownloadUpdate: vi.fn(() => () => {}),
     onScanProgress: vi.fn(() => () => {}),
+    // The import surface is mounted beside the shortcut sheet for the whole life of the shell, so
+    // every App test subscribes to it. Nothing is ever imported here.
+    onImportUpdate: vi.fn(() => () => {}),
+    importList: vi.fn().mockResolvedValue({ sources: [], busy: false }),
     onAssetProgress: vi.fn(() => () => {}),
     // Subscribed for the life of the app, so that the startup check's result and any download
     // percent are not missed while Settings is closed.

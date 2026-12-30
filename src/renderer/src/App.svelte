@@ -15,7 +15,10 @@
   import Settings from './lib/components/Settings.svelte'
   import Stats from './lib/components/Stats.svelte'
   import PlayerBar from './lib/components/PlayerBar.svelte'
+  import type { ChartRecord } from '../../shared/schemas'
   import ShortcutSheet from './lib/components/ShortcutSheet.svelte'
+  import ImportSurface from './lib/components/ImportSurface.svelte'
+  import { openImport } from './lib/stores/import'
   import Sidebar, { type ViewId } from './lib/components/Sidebar.svelte'
   import Tools from './lib/components/Tools.svelte'
   import UpdatePrompt from './lib/components/UpdatePrompt.svelte'
@@ -92,6 +95,9 @@
   const panelOpen = $derived(railWanted(view, railChart !== null))
   let downloadsOpen = $state(false)
   let shortcutsOpen = $state(false)
+  // The chart the metadata editor opens on when Library sends it one. Null is the editor's own
+  // finder, which is what the sidebar row opens; it is cleared on the way there for that reason.
+  let metadataChart = $state<ChartRecord | null>(null)
   let searchEl = $state<HTMLInputElement | null>(null)
 
   // The sidebar's labels, not the view ids. A bug report that says "Health view" can be matched
@@ -213,6 +219,7 @@
 
   const goTo = (id: ViewId): void => {
     detailChart = null
+    metadataChart = null
     view = id
   }
 
@@ -754,6 +761,11 @@
               <Library
                 onOpenChart={(target) => (detailChart = target)}
                 onSelectChart={selectChart}
+                onImport={openImport}
+                onEditMetadata={(chart) => {
+                  metadataChart = chart
+                  view = 'metadata'
+                }}
               />
             {:else if view === 'setlists'}
               <!-- Given `selectChart` and not `onOpenChart`: a setlist row's job is to let a reader
@@ -772,7 +784,9 @@
             {:else if view === 'duplicates'}
               <Duplicates />
             {:else if view === 'metadata'}
-              <MetadataEditor />
+              {#key metadataChart?.path}
+                <MetadataEditor chart={metadataChart} />
+              {/key}
             {:else if view === 'settings'}
               <Settings />
             {/if}
@@ -862,6 +876,10 @@
       {#if shortcutsOpen}
         <ShortcutSheet onclose={() => (shortcutsOpen = false)} />
       {/if}
+      <!-- Covers the window while a file is dragged over it, and holds the import's own dialog.
+         Beside the sheet and outside the view boundary for the same reason: a drop has to work
+         on whatever screen it lands on. -->
+      <ImportSurface />
     </div>
   {/if}
 </svelte:boundary>
