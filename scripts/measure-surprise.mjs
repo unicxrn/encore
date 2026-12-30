@@ -11,9 +11,10 @@
  *
  * The questions:
  *
- *   button     The control's box. It was a tile in the sidebar and is a glyph in the title bar
- *              now, beside the search field, so there is no label to run out of room; the
- *              number here is what says pressing it does not move it.
+ *   button     The control's box. It was a tile in the sidebar, then a glyph in the title bar,
+ *              and is a button at the end of Explore's filter row now, drawing its word only
+ *              while the row has room for it; the number here is what says pressing it does
+ *              not move it.
  *   band       The note over the list: how tall, how many lines it wraps to, and whether its
  *              Shuffle button ended up on a line of its own. It shares `.dropped` with the
  *              advanced-filters note, which is measured at up to two lines of 68ch; this one is
@@ -45,7 +46,15 @@ import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { evalIn, exitOnFailure, remount, sleep, SURPRISE, waitFor } from './harness-lib.mjs'
+import {
+  clickNav,
+  evalIn,
+  exitOnFailure,
+  remount,
+  sleep,
+  SURPRISE,
+  waitFor
+} from './harness-lib.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 
@@ -158,8 +167,9 @@ const SHAPE = `(() => {
   const table = document.querySelector('.table')
   const bar = document.querySelector('.rbar')
   const band = document.querySelector('.dropped')
-  // The control is a glyph in the title bar now, so its name is its label and not its text.
-  const tile = document.querySelector('.topbar button.surprise')
+  // The control is in Explore's filter row, and may be drawing its glyph alone, so its name is
+  // its label and not its text.
+  const tile = document.querySelector('.filters button.surprise')
 
   const box = (el) => {
     if (!el) return null
@@ -224,8 +234,10 @@ app.whenReady().then(async () => {
   win.webContents.setFrameRate(30)
   await win.loadFile(path.join(here, '..', 'out', 'renderer', 'index.html'))
 
+  // The button lives in Explore now, so Explore is where a surprise starts.
+  await clickNav(win, 'Explore')
   const surprise = SURPRISE
-  await waitFor(win, surprise, { what: "the title bar's Surprise me button" })
+  await waitFor(win, surprise, { what: "Explore's Surprise me button" })
   const before = await evalIn(win, `${surprise}.getBoundingClientRect().width`)
   await evalIn(win, `${surprise}.click(), 1`)
   await waitFor(win, `document.querySelector('.dropped')`, { what: "Surprise me's band" })
@@ -244,7 +256,7 @@ app.whenReady().then(async () => {
   const shape = await evalIn(win, SHAPE)
   console.log(`window ${width}x${height}  view ${shape.viewWidth}px  state ${state}`)
   console.log(
-    `  button        ${shape.tile.w}x${shape.tile.h}px in the title bar, disabled ${shape.tileDisabled}, ${shape.tileClipped ? 'CLIPPED' : 'not clipped'}, width before the press ${Math.round(before)}px`
+    `  button        ${shape.tile.w}x${shape.tile.h}px in the filter row, disabled ${shape.tileDisabled}, ${shape.tileClipped ? 'CLIPPED' : 'not clipped'}, width before the press ${Math.round(before)}px`
   )
   console.log(
     `  band          ${shape.band.w}x${shape.band.h}px on ${shape.bandLines} line${shape.bandLines === 1 ? '' : 's'}, Shuffle ${shape.shuffle.w}x${shape.shuffle.h}px`

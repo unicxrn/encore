@@ -53,7 +53,6 @@
   import { togglePlay } from './lib/stores/preview-controller'
   import { matchShortcut, renderKeys, type ShortcutView } from './lib/shortcuts'
   import { railOnScreen, railWanted } from './lib/rail-visible'
-  import { surprise } from './lib/stores/surprise'
 
   let view = $state<ViewId>('home')
   // The chart page's subject: opened from Library's rows, from the panel's All details, or by
@@ -93,6 +92,16 @@
    * it. The resize case is the one that does not unmount, and the panel handles that itself.
    */
   const panelOpen = $derived(railWanted(view, railChart !== null))
+  /**
+   * Which Explore chart the panel is showing, so the row it came from can say so.
+   *
+   * Null unless the panel is open on a chart from Chorus Encore. A chart from the library has
+   * no row in Explore to mark, and a selection the panel is not drawing is not something a row
+   * should claim to be showing.
+   */
+  const openRemoteChartId = $derived(
+    panelOpen && railChart?.kind === 'remote' ? railChart.chart.chartId : null
+  )
   let downloadsOpen = $state(false)
   let shortcutsOpen = $state(false)
   // The chart the metadata editor opens on when Library sends it one. Null is the editor's own
@@ -221,24 +230,6 @@
     detailChart = null
     metadataChart = null
     view = id
-  }
-
-  /**
-   * Five charts the user does not have, and the view they belong in.
-   *
-   * Explore is where this lands because Explore is the list of charts that are not in the
-   * library: the rows, the health dot, the pips, the per-row download, the multi-select and the
-   * rail a row fills are all already built for exactly these five charts, and a surprise shown
-   * anywhere else would be a second, poorer copy of that list. The store puts a line over it
-   * saying where the rows came from; see `SearchStore.present`.
-   *
-   * Navigating first rather than when the answer arrives. The press has to be visibly heard, the
-   * roll's own note is on the view it is navigating to, and a failure then lands beside the list
-   * rather than on a title bar button with no room for a sentence.
-   */
-  const surpriseMe = (): void => {
-    goTo('browse')
-    void surprise.roll()
   }
 
   /**
@@ -608,40 +599,6 @@
              has no way to act on from inside the field's announcement. -->
           <span class="kbd" aria-hidden="true">{searchHint.join(' ').toUpperCase()}</span>
         </div>
-        <!-- Surprise me, beside the field it is the other half of: the search box is how a user
-           asks Explore for something, and this is how they ask it for anything. It was a tile
-           in the sidebar, 50px tall above the navigation, and it is a glyph here because this
-           is a stopover. Its home is Explore's own header, which a later step of the redesign
-           builds; until then it has to stay one press away from every view, and the title bar
-           is the only chrome that is on every view and has room.
-
-           It goes to Explore and fills it, which is why the tooltip says where: an action that
-           changes the view has to say so before it is pressed, or the list the user was looking
-           at appears to have been replaced by five charts for no reason. The name is on the
-           control, as it has to be for a button that draws no word. -->
-        <button
-          class="surprise"
-          aria-label="Surprise me"
-          title="Surprise me. Five charts you do not have, drawn at random. Opens Explore."
-          onclick={surpriseMe}
-          ondblclick={(e) => e.stopPropagation()}
-        >
-          <svg
-            viewBox="0 0 24 24"
-            width="15"
-            height="15"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.75"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path
-              d="m18 14 4 4-4 4m0-20 4 4-4 4M2 18h1.97a4 4 0 0 0 3.3-1.7l5.46-8.6a4 4 0 0 1 3.3-1.7H22M2 6h1.97a4 4 0 0 1 3.6 2.2M22 18h-6.04a4 4 0 0 1-3.3-1.8l-.36-.45"
-            />
-          </svg>
-        </button>
         <!-- The two things the title bar can do about the world outside Encore, in the order the
            approved design puts them: the game first, then the folder the charts are in, then the
            window controls. Both are `no-drag`, or a press would begin a window move instead. -->
@@ -747,7 +704,7 @@
               <!-- Explore has one way out of a row and it does not navigate: the panel is where a
                  result lands. Nothing here opens the chart page, which is why Browse is handed
                  no way to; the route to it is the panel's own, beside the chart it is showing. -->
-              <Browse onSelectChart={selectChart} />
+              <Browse onSelectChart={selectChart} openChartId={openRemoteChartId} />
             {:else if view === 'library'}
               <!-- Two ways out of a row, and only one of them navigates. Preview writes the
                  selection directly, which is the same slot Detail's effect above writes and the
@@ -1003,29 +960,6 @@
     border-radius: 4px;
     padding: 2px 5px;
     pointer-events: none;
-  }
-  /* One glyph, the height of the two buttons at the other end of the row and drawn like them,
-     so the bar has one kind of button. `flex-shrink: 0` because the search field beside it is
-     the thing that gives way in a narrow window; a 29px control has nothing to give. */
-  .surprise {
-    width: 29px;
-    height: 29px;
-    flex-shrink: 0;
-    display: grid;
-    place-items: center;
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-sm);
-    background: var(--surface-1);
-    color: var(--text-2);
-    cursor: pointer;
-    -webkit-app-region: no-drag;
-    transition:
-      border-color var(--t-fast) var(--ease),
-      color var(--t-fast) var(--ease);
-  }
-  .surprise:hover {
-    border-color: var(--accent);
-    color: var(--text-1);
   }
   /* `margin-left: auto` here rather than on `.controls`: one auto margin puts everything from
      this point on against the right edge, where two would split the free space and float the

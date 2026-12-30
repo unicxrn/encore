@@ -573,24 +573,22 @@ describe('Home: the row', () => {
 /**
  * One row, drawn twice.
  *
- * Explore and Home are two files with two copies of the same row rule, and the thing that goes
- * wrong is one of them being edited and the other not: the covers were 52px and 40px for exactly
- * that reason. jsdom applies no CSS and there is no shared stylesheet to read, so the source is
- * the only place a test can see this at all. It says nothing about how any of it looks; it says
- * the two numbers are still one number.
+ * Home's row was one of three copies of the same rule, and the thing that went wrong was one of
+ * them being edited and the others not: the covers were once 52px, 40px and 40px across three
+ * lists for exactly that reason. jsdom applies no CSS and there is no shared stylesheet to read,
+ * so the source is the only place a test can see this at all. It says nothing about how any of it
+ * looks; it says the numbers are still the ones chosen.
  *
- * Library was the third and is not this row any more. It is a table with a 38px cover and
- * columns where this row has a band, and Library.svelte.test.ts pins that shape.
+ * Explore and Library are not this row any more. Explore's has a 44px cover and no band of
+ * badges, and Library is a table with a 38px cover; Browse.svelte.test.ts and
+ * Library.svelte.test.ts pin those shapes.
  */
-describe('the two lists draw one row', () => {
-  const FILES = ['Browse.svelte', 'Home.svelte']
+describe('the Home list draws the shared row', () => {
+  const FILES = ['Home.svelte']
   const source = (file: string): string => readFileSync(join(__dirname, file), 'utf8')
 
   /** The row's cover rule, in each file. */
-  const COVERS: [string, string][] = [
-    ['Browse.svelte', '\\.cover'],
-    ['Home.svelte', '\\.cover']
-  ]
+  const COVERS: [string, string][] = [['Home.svelte', '\\.cover']]
   const declaration = (text: string, rule: string, prop: string): string => {
     const found = new RegExp(`\\n {2}${rule} \\{([^}]*)\\}`).exec(text)
     if (!found) throw new Error(`no \`${rule}\` rule`)

@@ -153,7 +153,7 @@ describe('Sidebar: what the column holds', () => {
     ['the RhythmVerse source', 'RhythmVerse'],
     ['the Both source', 'Both'],
     ['the apology for the dead sources', 'Not connected yet'],
-    ['the Surprise me tile, which is in the title bar now', 'Surprise me'],
+    ['the Surprise me tile, which is in Explore now', 'Surprise me'],
     ['the sidecar line', 'YT-DLP'],
     ['the Duplicates row, which Health opens now', 'Duplicates'],
     ['the old name for Library', 'Installed'],

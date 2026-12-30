@@ -984,7 +984,8 @@ describe('advanced search', () => {
   })
 
   /**
-   * The one rule both search boxes obey, kept here because it is the store that reconciles them.
+   * The one rule between a search term and the filters, kept here because it is the store that
+   * reconciles them.
    *
    * `/search/advanced` ignores `search` outright, so a term and the filters cannot both narrow one
    * query. The title bar's box used to set a term anyway, and the endpoint threw it away while

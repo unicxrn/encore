@@ -69,13 +69,14 @@ export const buttonNamed = (text) =>
   `[...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(text)})`
 
 /**
- * The title bar's Surprise me button.
+ * Explore's Surprise me button.
  *
- * It was a tile in the sidebar, addressed by the name in its `<b>`; the tiles are gone and it is
- * a glyph beside the search field now, so there is no text to match at all. Its `aria-label` is
- * the name, and its class is the shorter way to say the same thing.
+ * It was a tile in the sidebar, then a glyph in the title bar, and is a button in Explore's own
+ * filter row now, so it is only on screen once Explore is: go there first. It draws a word
+ * beside its glyph only while the row has room, so its text is not what to match. Its
+ * `aria-label` is the name, and its class is the shorter way to say the same thing.
  */
-export const SURPRISE = `document.querySelector('.topbar button.surprise')`
+export const SURPRISE = `document.querySelector('.filters button.surprise')`
 
 /** A button whose `aria-label` is exactly `label`. */
 export const buttonLabelled = (label) =>
