@@ -118,6 +118,13 @@ export const SETTINGS_DEFAULTS = {
    */
   gamePath: '',
   /**
+   * The program Launch YARG starts, on the same terms as `gamePath` and checked by the same
+   * `inspectGameExecutable` before it is stored. A second field beside the first, not a list of
+   * games: every settings.json written before 0.5 already holds `gamePath`, and it has to go on
+   * meaning Clone Hero. Empty also covers those files, which have no such key at all.
+   */
+  yargPath: '',
+  /**
    * Which of the three palettes in tokens.css the window is drawn in. Violet is the one the app
    * has always had, so a settings.json from before the field existed opens looking as it did.
    */

@@ -16,7 +16,13 @@
   import { APP_VERSION } from '../../../../shared/constants'
   import { resolveChartFolderName } from '../../../../shared/naming'
   import { describeScoreFolder, type ScoreFolderReport } from '../../../../shared/score-folder'
-  import { describeGameExecutable, type GameExecutableReport } from '../../../../shared/game-launch'
+  import {
+    GAME_PATH_KEY,
+    describeGameExecutable,
+    type GameExecutableReport,
+    type GameId
+  } from '../../../../shared/game-launch'
+  import { ALL_GAMES } from '../stores/games'
   import {
     EXPLORE_LAYOUTS,
     INTERFACE_SIZES,
@@ -285,62 +291,71 @@
     return `Found · ${scorePlays.toLocaleString()} ${scorePlays === 1 ? 'play' : 'plays'}`
   })
 
-  // ── Clone Hero itself ──────────────────────────────────────────────────────
+  // ── the games themselves ───────────────────────────────────────────────────
   /**
-   * The program the Launch button in the title bar starts.
+   * The programs the launch controls start: Clone Hero and YARG, one row each.
    *
-   * There is no probe behind this one, which is what makes it different from every other path in
+   * There is no probe behind these, which is what makes them different from every other path in
    * this view. Encore knows where the songs are because the user named a folder it scans, and it
    * knows where the score files are because the game writes them to a fixed place per platform.
-   * The executable is wherever its owner installed it: Steam, an extracted zip, an AppImage in a
-   * downloads folder. So the only honest starting state is empty, and the only way out of it is
-   * for the user to say.
+   * An executable is wherever its owner installed it: Steam, an extracted zip, an AppImage in a
+   * downloads folder, a folder the YARC Launcher named after an identifier. So the only honest
+   * starting state is empty, and the only way out of it is for the user to say.
    *
    * A chosen path is checked before it is stored, on the same terms the score folder is and for
    * the same reason: an AppImage with no execute bit, or a folder picked instead of the program
    * inside it, would be stored happily and then turn Launch into a button that never works.
+   *
+   * One of everything per game, keyed by the game, and one set of functions that take it. The
+   * two rows are the same row, and a second copy of this block for YARG would be free to drift
+   * from the first in exactly the place that matters, which is the refusal.
    */
-  let gameExe = $state<GameExecutableReport | null>(null)
-  let gameExeError = $state<string | null>(null)
+  let gameExe = $state<Record<GameId, GameExecutableReport | null>>({ cloneHero: null, yarg: null })
+  let gameExeError = $state<Record<GameId, string | null>>({ cloneHero: null, yarg: null })
 
   // Asks about whatever is stored, so the row describes where Encore would actually look rather
   // than what was true when the path was chosen.
-  async function loadGameExe(): Promise<void> {
-    gameExe = await encore().gameExecutable('')
+  async function loadGameExe(game: GameId): Promise<void> {
+    gameExe[game] = await encore().gameExecutable('', game)
   }
 
-  const chooseGameExe = async (): Promise<void> => {
+  const chooseGameExe = async (game: GameId): Promise<void> => {
     const path = await encore().pickExecutable()
     if (!path) return
-    const report = await encore().gameExecutable(path)
+    const report = await encore().gameExecutable(path, game)
     if (!report.usable) {
       // Refused, not stored. The message says what was wrong with the path that was picked.
-      gameExeError = describeGameExecutable(report)
+      gameExeError[game] = describeGameExecutable(report)
       return
     }
-    gameExeError = null
-    await patchSettings({ gamePath: path })
-    await loadGameExe()
+    gameExeError[game] = null
+    await patchSettings({ [GAME_PATH_KEY[game]]: path })
+    await loadGameExe(game)
   }
 
-  const clearGameExe = async (): Promise<void> => {
-    gameExeError = null
-    await patchSettings({ gamePath: '' })
-    await loadGameExe()
+  const clearGameExe = async (game: GameId): Promise<void> => {
+    gameExeError[game] = null
+    await patchSettings({ [GAME_PATH_KEY[game]]: '' })
+    await loadGameExe(game)
   }
 
   /**
-   * What is wrong with the stored path, when something is: the file was moved, or lost its
+   * What is wrong with a stored path, when something is: the file was moved, or lost its
    * execute bit, since it was chosen. Null while it is usable, unset, or not yet known.
    *
    * Skipped while a refusal is showing. That is about the path just picked, this is about the
    * one still stored, and two messages under one row would not say which is which.
    */
-  const gameExeProblem = $derived(
-    gameExe !== null && gameExe.supported && gameExe.path !== '' && !gameExe.usable && !gameExeError
-      ? describeGameExecutable(gameExe)
+  const gameExeProblem = (game: GameId): string | null => {
+    const report = gameExe[game]
+    return report !== null &&
+      report.supported &&
+      report.path !== '' &&
+      !report.usable &&
+      !gameExeError[game]
+      ? describeGameExecutable(report)
       : null
-  )
+  }
 
   // ── the folder a download lands in ─────────────────────────────────────────
   /**
@@ -584,7 +599,7 @@
     void loadBackups()
     void loadScoreFolder()
     void loadScorePlays()
-    void loadGameExe()
+    for (const game of ALL_GAMES) void loadGameExe(game.id)
     // A read of what main already concluded, not a second check, and not the only caller of it:
     // App subscribes at launch and reads once there, which is what makes the launch prompt a
     // launch prompt. Asking GitHub again on every visit to this view would spend a request to be
@@ -861,62 +876,74 @@
         <section class="group" data-section="game" aria-labelledby="settings-game">
           <h2 id="settings-game" tabindex="-1">Game</h2>
 
-          <div class="row">
-            <div class="row-text">
-              <span class="row-label">Clone Hero</span>
-              <!-- macOS is out on purpose (main/game/executable.ts). The row says so and offers
-                   no control: a Choose button that refused every file anybody picked would be
-                   worse than no button. -->
-              <p class="hint">
-                {#if gameExe !== null && !gameExe.supported}
-                  Encore does not launch Clone Hero on {gameExe.platform === 'darwin'
-                    ? 'macOS'
-                    : gameExe.platform}.
-                {:else}
-                  Used by Launch Clone Hero.
-                {/if}
-              </p>
-            </div>
-            {#if gameExe === null}
-              <div class="row-end"><span class="value">{NONE}</span></div>
-            {:else if gameExe.supported}
-              <div class="row-end">
-                {#if gameExe.path === ''}
-                  <span class="value">Not chosen</span>
-                  <button
-                    type="button"
-                    class="btn"
-                    aria-label="Choose Clone Hero"
-                    onclick={() => void chooseGameExe()}
-                  >
-                    Choose
-                  </button>
-                {:else}
-                  {@render pathValue(gameExe.path)}
-                  <button
-                    type="button"
-                    class="btn"
-                    aria-label="Change Clone Hero"
-                    onclick={() => void chooseGameExe()}
-                  >
-                    Change
-                  </button>
-                {/if}
-                {#if $settings.gamePath}
-                  <button type="button" class="btn ghost" onclick={() => void clearGameExe()}>
-                    Forget it
-                  </button>
-                {/if}
+          <!-- One row per game, and the same row: its name, where its program is, and the
+               controls to choose or forget it. Both rows say Change and Forget it, so the game's
+               name labels the row and the buttons are found inside it, the way the two tool rows
+               above are told apart. -->
+          {#each ALL_GAMES as game (game.id)}
+            {@const report = gameExe[game.id]}
+            {@const problem = gameExeProblem(game.id)}
+            <div class="row" role="group" aria-labelledby="game-{game.id}">
+              <div class="row-text">
+                <span class="row-label" id="game-{game.id}">{game.name}</span>
+                <!-- macOS is out on purpose (main/game/executable.ts). The row says so and
+                     offers no control: a Choose button that refused every file anybody picked
+                     would be worse than no button. -->
+                <p class="hint">
+                  {#if report !== null && !report.supported}
+                    Encore does not launch {game.name} on {report.platform === 'darwin'
+                      ? 'macOS'
+                      : report.platform}.
+                  {:else}
+                    Used by {game.launchLabel}.
+                  {/if}
+                </p>
               </div>
-            {/if}
-            {#if gameExeError}
-              <!-- The refusal. Nothing was stored, and this says what was wrong with the path. -->
-              <p class="problem" role="alert">{gameExeError}</p>
-            {/if}
-            {#if gameExeProblem}
-              <p class="problem">{gameExeProblem}</p>
-            {/if}
-          </div>
+              {#if report === null}
+                <div class="row-end"><span class="value">{NONE}</span></div>
+              {:else if report.supported}
+                <div class="row-end">
+                  {#if report.path === ''}
+                    <span class="value">Not chosen</span>
+                    <button
+                      type="button"
+                      class="btn"
+                      aria-label="Choose {game.name}"
+                      onclick={() => void chooseGameExe(game.id)}
+                    >
+                      Choose
+                    </button>
+                  {:else}
+                    {@render pathValue(report.path)}
+                    <button
+                      type="button"
+                      class="btn"
+                      aria-label="Change {game.name}"
+                      onclick={() => void chooseGameExe(game.id)}
+                    >
+                      Change
+                    </button>
+                  {/if}
+                  {#if $settings[GAME_PATH_KEY[game.id]]}
+                    <button
+                      type="button"
+                      class="btn ghost"
+                      onclick={() => void clearGameExe(game.id)}
+                    >
+                      Forget it
+                    </button>
+                  {/if}
+                </div>
+              {/if}
+              {#if gameExeError[game.id]}
+                <!-- The refusal. Nothing was stored, and this says what was wrong with the path. -->
+                <p class="problem" role="alert">{gameExeError[game.id]}</p>
+              {/if}
+              {#if problem}
+                <p class="problem">{problem}</p>
+              {/if}
+            </div>
+          {/each}
 
           <div class="row">
             <div class="row-text">

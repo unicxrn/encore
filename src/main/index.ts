@@ -74,9 +74,9 @@ import { sweepTmpDir } from './downloads/sweep'
 import { ART_CACHE_VERSION, encodeAlbumArt, encodeSquareAlbumArt } from './art-encode'
 import { registerArtProtocol, registerArtScheme } from './art-protocol'
 import { convertToWebm } from './ffmpeg/convert'
-import { describeGameExecutable } from '../shared/game-launch'
+import { GAME_PATH_KEY } from '../shared/game-launch'
 import { inspectGameExecutable } from './game/executable'
-import { launchGame as startGame } from './game/launch'
+import { launchConfiguredGame } from './game/launch'
 import { locateFfmpeg, type FfmpegLocation } from './ffmpeg/locate'
 import { backupStoreBytes, clearBackups, listBackups } from './issues/backup-store'
 import { cancelFix, fixableCodes, runFix, type VideoConverter } from './issues/fix'
@@ -865,22 +865,17 @@ function wireIpc(): {
     // The one place `process.platform` reaches the game rules, in the same arrangement
     // detectChartLibraries and the score-file locator use: the module takes the platform as a
     // parameter so its tests can cover the ones this machine is not. An empty path means "the
-    // stored one", which is what the Settings row asks on mount.
-    gameExecutableReport: ({ path }) =>
+    // stored one" for the game asked about, which is what each Settings row asks on mount.
+    gameExecutableReport: ({ path, game }) =>
       inspectGameExecutable(
-        path.trim() === '' ? loadSettings(settingsPath).gamePath : path,
+        game,
+        path.trim() === '' ? loadSettings(settingsPath)[GAME_PATH_KEY[game]] : path,
         process.platform
       ),
-    // Settings are re-read per call, and the path is re-inspected, for the reason revealChart
-    // re-reads its folders: a program that was checked when it was chosen can have been
-    // uninstalled since, and reporting the refusal is the whole difference between a button that
-    // explains itself and one that does nothing.
-    launchGame: async () => {
-      const configured = loadSettings(settingsPath).gamePath
-      const report = inspectGameExecutable(configured, process.platform)
-      if (!report.usable) throw new Error(describeGameExecutable(report))
-      await startGame(configured)
-    },
+    // Settings are re-read per call, for the reason revealChart re-reads its folders: the path
+    // that matters is the one stored now. The inspection, the refusal and the spawn are all in
+    // launchConfiguredGame, which is the same code for both games and has the tests.
+    launchGame: (game) => launchConfiguredGame(game, loadSettings(settingsPath), process.platform),
     windowControl: (action, sender) => {
       const win =
         BrowserWindow.fromWebContents(sender as Electron.WebContents) ??

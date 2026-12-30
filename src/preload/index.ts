@@ -50,7 +50,7 @@ import type {
   PlayStats
 } from '../shared/play'
 import type { ScoreFolderReport } from '../shared/score-folder'
-import type { GameExecutableReport } from '../shared/game-launch'
+import type { GameExecutableReport, GameId } from '../shared/game-launch'
 import { webUtils } from 'electron'
 import { IMPORT_MAX_PATHS, type ImportPickKind, type ImportSnapshot } from '../shared/import'
 
@@ -180,7 +180,7 @@ const api = {
   windowControl: (action: 'minimize' | 'maximize' | 'close'): Promise<void> =>
     ipcRenderer.invoke(IPC.windowControl, action),
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke(IPC.dialogPickFolder),
-  // A file dialog, for the program Clone Hero is started by. Separate from pickFolder because it
+  // A file dialog, for the program a game is started by. Separate from pickFolder because it
   // opens on a file and because the filter it offers depends on the platform. Returns the chosen
   // path, or null if the dialog was cancelled. Choosing a path does not store it: pass it to
   // gameExecutable first, which is what refuses one that could not run.
@@ -188,14 +188,17 @@ const api = {
   // What Encore makes of one path: whether anything is there, whether it is a file, and whether
   // it is one this platform could start. Call it with a path the user has just picked to find out
   // whether it is any use before storing it, or with '' to be told about the stored one.
+  // `game` says whose path it is, 'cloneHero' or 'yarg', and is Clone Hero when left out.
   // `describeGameExecutable` in shared/game-launch.ts turns the answer into the sentence to show.
-  gameExecutable: (path: string): Promise<GameExecutableReport> =>
-    ipcRenderer.invoke(IPC.gameExecutable, { path }),
-  // Starts Clone Hero from the stored path and lets go of it: the game outlives Encore, and
-  // quitting Encore does not take it with it. Resolves once the operating system has accepted the
-  // process, and rejects with a sentence to show when the path cannot be run or the spawn failed.
-  // Takes no path, deliberately: the setting is what it runs.
-  gameLaunch: (): Promise<void> => ipcRenderer.invoke(IPC.gameLaunch),
+  gameExecutable: (path: string, game: GameId = 'cloneHero'): Promise<GameExecutableReport> =>
+    ipcRenderer.invoke(IPC.gameExecutable, { path, game }),
+  // Starts Clone Hero or YARG from its stored path and lets go of it: the game outlives Encore,
+  // and quitting Encore does not take it with it. Resolves once the operating system has accepted
+  // the process, and rejects with a sentence to show when the path cannot be run or the spawn
+  // failed. Takes the game and no path, deliberately: the setting is what it runs. Clone Hero
+  // when called with nothing, which is what the call meant before there were two.
+  gameLaunch: (game: GameId = 'cloneHero'): Promise<void> =>
+    ipcRenderer.invoke(IPC.gameLaunch, { game }),
   // Structured clone copies the file buffers across the IPC boundary, which is fine at
   // chart scale (tens of MB worst case).
   chartReadFiles: (req: {
