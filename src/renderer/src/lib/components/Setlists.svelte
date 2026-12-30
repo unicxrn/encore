@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { tick, untrack } from 'svelte'
+  import { onDestroy, onMount, tick, untrack } from 'svelte'
+  import { get } from 'svelte/store'
   import { SvelteMap, SvelteSet } from 'svelte/reactivity'
   import { artUrl } from '../../../../shared/art'
   import { msToTime, fallbackChartName, stripRichText } from '../../../../shared/format'
@@ -14,7 +15,9 @@
   import type { ChartRecord } from '../../../../shared/schemas'
   import Icon from './Icon.svelte'
   import { encore } from '../stores/bridge'
+  import { pasteDraft } from '../stores/paste-draft'
   import {
+    addSetlistEntries,
     createSetlist,
     deleteSetlist,
     moveSetlistEntry,
@@ -23,7 +26,26 @@
     setlists,
     setSetlistEntry
   } from '../stores/setlists'
-  import { cardLine, mosaicCovers, setlistTotals, totalsParts, type Held } from '../setlist-view'
+  import {
+    cardLine,
+    chartCount,
+    mosaicCovers,
+    setlistTotals,
+    totalsParts,
+    type Held
+  } from '../setlist-view'
+  import {
+    PASTE_LINE_MAX,
+    heldKeys,
+    matchLines,
+    outcome,
+    parsePaste,
+    planAdd,
+    reviewRows,
+    type Candidate,
+    type ReviewRow,
+    type RowStatus
+  } from '../setlist-paste'
   import type { ChartTarget } from './Home.svelte'
 
   /**
@@ -73,7 +95,17 @@
     onFindChart?: (text: string) => void
   } = $props()
 
-  let openId = $state<string | null>(null)
+  /**
+   * A paste that was in progress when this view was last torn down: see stores/paste-draft.ts.
+   * Dropped if its setlist has gone in the meantime, so nothing below is restored onto another.
+   */
+  const left = get(pasteDraft)
+  const resumed =
+    left.openOn !== null && get(setlists).some((list) => list.id === left.openOn)
+      ? left.openOn
+      : null
+
+  let openId = $state<string | null>(resumed)
   let loadError = $state<string | null>(null)
   let actionError = $state<string | null>(null)
   let creating = $state(false)
@@ -240,6 +272,10 @@
   }
 
   function pick(id: string): void {
+    // A paste belongs to the setlist it was opened on. Its text is kept, so opening the paste
+    // again on either setlist finds it still there.
+    if (id !== pasting) leavePaste()
+    if (id !== openId) notice = null
     openId = id
     renaming = false
     confirmingDelete = null
@@ -358,6 +394,326 @@
   /** What Chorus is asked for: the song and who it is by, which is how a person would type it. */
   const findText = (entry: SetlistEntry): string =>
     [stripRichText(entry.name), stripRichText(entry.artist)].filter(Boolean).join(' ')
+
+  /**
+   * Pasting a list of songs into the open setlist.
+   *
+   * Four stages, and the order is the point. The text is typed or pasted. Each line is looked
+   * up in the LIBRARY, through the search the Library's own box runs: setlist-paste.ts says why
+   * nothing here asks Chorus. The matches are then put in front of the user, line against
+   * chart, before anything is written, because a search by title finds covers, live takes and
+   * the same song by three charters, and a setlist built from the first hit of each would be
+   * wrong in ways nobody would notice until they played it. Only what is still ticked after
+   * that is added, in one run, in the order it was pasted.
+   *
+   * The panel takes the place of the table while it is open rather than opening over it. The
+   * review is itself a table of up to a thousand rows, and two tables of that size on one
+   * screen would be two scrollers fighting over one column.
+   */
+  type PasteStage = 'typing' | 'matching' | 'review' | 'adding'
+  /** The setlist a paste is open on. The panel is drawn only while that one is the open one. */
+  let pasting = $state<string | null>(resumed)
+  let pasteStage = $state<PasteStage>(
+    resumed !== null && left.rows.length > 0 ? 'review' : 'typing'
+  )
+  let pasteError = $state<string | null>(null)
+  let progress = $state({ done: 0, of: 0 })
+  /** Lines past the cap that were not read. Said on the review, not swallowed. */
+  let unread = $state(resumed !== null ? left.unread : 0)
+  let rows = $state<ReviewRow[]>(resumed !== null ? left.rows : [])
+  /** The review row whose line is being retyped, by index. */
+  let editing = $state<number | null>(null)
+  let editValue = $state('')
+  /** What the last paste did. Stays until dismissed or until another setlist is opened. */
+  let notice = $state<string | null>(null)
+  /**
+   * The lookup or the add in flight. A new object per run, so a run that was left behind can
+   * tell: it holds the one it started with, and that one is marked stopped.
+   */
+  let run = { stopped: false }
+
+  let pasteBox = $state<HTMLTextAreaElement | null>(null)
+  let pasteButton = $state<HTMLButtonElement | null>(null)
+  let reviewHead = $state<HTMLHeadingElement | null>(null)
+  let reviewBody = $state<HTMLTableSectionElement | null>(null)
+  let editInput = $state<HTMLInputElement | null>(null)
+
+  const PASTE_EXAMPLE = 'Foo Fighters - Everlong\nYYZ by Rush\n3. Through the Fire and Flames  7:21'
+
+  const pasted = $derived(open !== null && pasting === open.id)
+  /** How many lines of the text name a song, which is what the lookup button waits on. */
+  const pastedLines = $derived(
+    pasted && pasteStage === 'typing' ? parsePaste($pasteDraft.text).lines.length : 0
+  )
+  const heldIds = $derived(heldKeys(open?.entries ?? []))
+  /**
+   * What Add will do, worked out in one place (setlist-paste.ts) from the rows as they stand.
+   * The figure on the button, the mark on each row and the charts handed to main all read
+   * this, so none of them can say something the others do not.
+   */
+  const plan = $derived(planAdd(rows, heldIds))
+
+  const searchLibrary = (text: string, limit: number): Promise<unknown> =>
+    encore().catalogQuery({ search: text, limit })
+
+  const lineCount = (n: number): string => `${n.toLocaleString()} ${n === 1 ? 'line' : 'lines'}`
+
+  /** The review in one line: what Add will do, and what it will leave out and why. */
+  const reviewLine = $derived(
+    [
+      `${plan.counts.add.toLocaleString()} to add`,
+      plan.counts.none > 0 ? `${plan.counts.none.toLocaleString()} not in your library` : '',
+      plan.counts.held > 0 ? `${plan.counts.held.toLocaleString()} already in this setlist` : '',
+      plan.counts.repeat > 0 ? `${plan.counts.repeat.toLocaleString()} listed twice` : '',
+      plan.counts.off > 0 ? `${plan.counts.off.toLocaleString()} unticked` : ''
+    ]
+      .filter(Boolean)
+      .join(' \u00b7 ')
+  )
+
+  const chartName = (record: ChartRecord): string =>
+    stripRichText(record.name) || fallbackChartName(record.path)
+  const chartCredit = (record: ChartRecord): string =>
+    [stripRichText(record.artist) || 'No artist', stripRichText(record.charter)]
+      .filter(Boolean)
+      .join(' \u00b7 ')
+  /** One line of the chooser. All three names, because the charter is often the only difference. */
+  const optionLabel = (option: Candidate): string =>
+    `${chartName(option.record)} \u00b7 ${chartCredit(option.record)}`
+
+  /**
+   * What a matched row says about its match, beyond the chart itself.
+   *
+   * Every way a match is less than certain is said here in words, on the row: several charts
+   * fit, the pick between them was a tie, the title is only close, the artist is somebody
+   * else. A row that says nothing is a title and an artist that are the line's own.
+   */
+  function marksOf(
+    row: ReviewRow,
+    status: RowStatus,
+    index: number
+  ): { text: string; warn: boolean }[] {
+    const options = row.match.candidates
+    const choice = options[row.chosen] ?? options[0]
+    if (choice === undefined) return []
+    const marks: { text: string; warn: boolean }[] = []
+    if (options.length > 1) {
+      marks.push({
+        text: row.match.tied
+          ? `${options.length} charts match equally`
+          : `Best of ${options.length} that match`,
+        warn: false
+      })
+    }
+    if (status === 'held') marks.push({ text: 'Already in this setlist', warn: false })
+    else if (status === 'repeat') {
+      marks.push({ text: `Same chart as line ${plan.repeatOf[index]}`, warn: false })
+    } else if (choice.confidence === 'weak')
+      marks.push({ text: 'By a different artist', warn: true })
+    else if (choice.confidence === 'close') marks.push({ text: 'Close match', warn: false })
+    return marks
+  }
+
+  /**
+   * Drop the paste without touching its text: stop what is in flight and forget the review.
+   * The text lives in the draft store and is not this function's to clear.
+   */
+  function leavePaste(): void {
+    run.stopped = true
+    pasting = null
+    pasteStage = 'typing'
+    rows = []
+    editing = null
+    pasteError = null
+  }
+
+  async function openPaste(list: Setlist): Promise<void> {
+    pasting = list.id
+    pasteStage = 'typing'
+    pasteError = null
+    notice = null
+    renaming = false
+    confirmingDelete = null
+    await tick()
+    pasteBox?.focus()
+  }
+
+  async function closePaste(): Promise<void> {
+    leavePaste()
+    await tick()
+    pasteButton?.focus()
+  }
+
+  async function backToText(): Promise<void> {
+    run.stopped = true
+    pasteStage = 'typing'
+    editing = null
+    await tick()
+    pasteBox?.focus()
+  }
+
+  /**
+   * Look every line up in the library and open the review.
+   *
+   * A failed search sends the user back to their text with what went wrong, and no review: a
+   * review of the lines that were answered before the failure would list the rest as not in
+   * the library, which nothing has checked.
+   */
+  async function lookUp(): Promise<void> {
+    const parsed = parsePaste($pasteDraft.text)
+    if (parsed.lines.length === 0) return
+    const mine = { stopped: false }
+    run = mine
+    pasteStage = 'matching'
+    pasteError = null
+    progress = { done: 0, of: parsed.lines.length }
+    try {
+      const matches = await matchLines(parsed.lines, searchLibrary, {
+        onProgress: (done, of) => {
+          if (!mine.stopped) progress = { done, of }
+        },
+        stopped: () => mine.stopped
+      })
+      if (mine.stopped) return
+      rows = reviewRows(matches, heldIds)
+      unread = parsed.over
+      pasteStage = 'review'
+      await tick()
+      // The heading and not the Add button: Enter on arrival must not add anything.
+      reviewHead?.focus()
+    } catch (err) {
+      if (mine.stopped) return
+      pasteError = err instanceof Error ? err.message : String(err)
+      pasteStage = 'typing'
+    }
+  }
+
+  /**
+   * Add what is ticked, in the order it was pasted.
+   *
+   * `plan.add` is the whole of what is sent. A line that matched nothing has no chart in it to
+   * send, whatever its row looks like, so there is no path from "not in your library" to main.
+   *
+   * When everything meant to go in did, what is left in the box is the lines the library had
+   * nothing for, and the result says so: they are the ones the user will want again once the
+   * charts are downloaded. After a refusal or a stop the whole text is kept, and looking it up
+   * again marks what did go in as already in the setlist.
+   *
+   * Not stopped by this view being torn down. The run is the store's and finishes without it,
+   * because half a list added without a word is worse than a result nobody was there to read.
+   */
+  async function addTicked(list: Setlist): Promise<void> {
+    const todo = plan
+    if (todo.add.length === 0) return
+    const mine = { stopped: false }
+    run = mine
+    pasteStage = 'adding'
+    actionError = null
+    progress = { done: 0, of: todo.add.length }
+    const result = await addSetlistEntries(list.id, todo.add, {
+      onProgress: (done, of) => (progress = { done, of }),
+      stopped: () => mine.stopped
+    })
+    notice = outcome(list.name, result.added, todo.counts)
+    if (result.error !== null) actionError = result.error
+    if (result.error === null && result.added === todo.add.length) {
+      const unmatched = rows
+        .filter((row) => row.match.candidates.length === 0)
+        .map((row) => row.match.line.raw)
+        .join('\n')
+      // Through the store and not the `$` form: this may run after the view has gone.
+      pasteDraft.update((draft) => ({ ...draft, text: unmatched }))
+    }
+    leavePaste()
+    await tick()
+    pasteButton?.focus()
+  }
+
+  /**
+   * Look the lines the library had nothing for up again, as a review comes back from being
+   * away. The way out of a review that the review itself offers is Find on Chorus, and the
+   * reason to come back is that the chart is now downloaded. Everything else is left exactly
+   * as it was: what was ticked, what was unticked, which chart was chosen.
+   *
+   * A failure is swallowed. The rows go on saying what they said, which was true when it was
+   * checked, and the pencil on each looks it up again.
+   */
+  async function recheck(): Promise<void> {
+    const mine = run
+    const at = rows.flatMap((row, index) => (row.match.candidates.length === 0 ? [index] : []))
+    if (at.length === 0) return
+    try {
+      const matches = await matchLines(
+        at.map((index) => $state.snapshot(rows[index].match.line)),
+        searchLibrary
+      )
+      if (mine.stopped) return
+      matches.forEach((match, k) => {
+        const index = at[k]
+        // Retyped while this was in flight: the answer is about a line that is no longer there.
+        if (rows[index]?.match.line.text !== match.line.text) return
+        if (match.candidates.length > 0) rows[index] = reviewRows([match], heldIds)[0]
+      })
+    } catch {
+      // Left as it was. See above.
+    }
+  }
+
+  onMount(() => {
+    if (pasteStage === 'review') void recheck()
+  })
+
+  onDestroy(() => {
+    // A lookup is abandoned, because there is nobody to show its review to. An add is not:
+    // see `addTicked`.
+    const adding = pasteStage === 'adding'
+    if (!adding) run.stopped = true
+    pasteDraft.update((draft) => ({
+      text: draft.text,
+      openOn: adding ? null : pasting,
+      rows: pasteStage === 'review' && pasting !== null ? $state.snapshot(rows) : [],
+      unread
+    }))
+  })
+
+  const editButton = (index: number): HTMLButtonElement | null =>
+    reviewBody?.rows[index]?.querySelector<HTMLButtonElement>('button.edit') ?? null
+
+  async function startEdit(index: number): Promise<void> {
+    editing = index
+    editValue = rows[index].match.line.text
+    pasteError = null
+    await tick()
+    editInput?.focus()
+    editInput?.select()
+  }
+
+  async function stopEdit(index: number): Promise<void> {
+    editing = null
+    await tick()
+    editButton(index)?.focus()
+  }
+
+  /**
+   * Look one line up again as retyped, which is how a match nothing in the chooser fixes is
+   * fixed: a typo, an artist the chart spells another way, a title the paste cut short. The row
+   * keeps its place and its line number, and opens the way a fresh one would.
+   */
+  async function submitEdit(event: SubmitEvent, index: number): Promise<void> {
+    event.preventDefault()
+    const [parsed] = parsePaste(editValue.replace(/[\r\n]+/g, ' ')).lines
+    if (parsed === undefined) return
+    const line = { ...parsed, number: rows[index].match.line.number }
+    const mine = run
+    try {
+      const [match] = await matchLines([line], searchLibrary)
+      if (mine.stopped || match === undefined) return
+      rows[index] = reviewRows([match], heldIds)[0]
+      await stopEdit(index)
+    } catch (err) {
+      pasteError = err instanceof Error ? err.message : String(err)
+    }
+  }
 </script>
 
 {#snippet mosaic(covers: string[])}
@@ -513,6 +869,14 @@
                       <Icon name="play" size={12} />Play all
                     </button>
                   {/if}
+                  {#if !pasted}
+                    <button
+                      class="btn"
+                      bind:this={pasteButton}
+                      title="Add songs from a list you paste, matched against your library"
+                      onclick={() => void openPaste(open)}>Paste a list</button
+                    >
+                  {/if}
                   {#if confirmingDelete === open.id}
                     <!-- Confirmed in place rather than in a dialog. Deleting a setlist takes
                          nothing off disk (catalog/setlists.ts holds no path to take), so the
@@ -528,14 +892,18 @@
                       >Keep</button
                     >
                   {:else}
+                    <!-- Not while a paste is being written: a rename is harmless, but a delete
+                         part of the way through would turn the rest of the run into refusals. -->
                     <button
                       class="btn"
                       bind:this={renameButton}
+                      disabled={pasted && pasteStage === 'adding'}
                       onclick={() => void startRename(open)}>Rename</button
                     >
                     <button
                       class="btn"
                       bind:this={deleteButton}
+                      disabled={pasted && pasteStage === 'adding'}
                       onclick={() => void askDelete(open)}>Delete</button
                     >
                   {/if}
@@ -543,12 +911,275 @@
               {/if}
             </header>
 
-            {#if open.entries.length === 0}
+            {#if notice !== null}
+              <p class="done">
+                <span role="status">{notice}</span>
+                <button class="icon" aria-label="Dismiss" onclick={() => (notice = null)}>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg
+                  >
+                </button>
+              </p>
+            {/if}
+
+            {#if pasted && pasteStage === 'typing'}
+              <form
+                class="paste"
+                onsubmit={(e) => {
+                  e.preventDefault()
+                  void lookUp()
+                }}
+              >
+                <h3 class="paste-title" id="setlist-paste-title">Paste a list of songs</h3>
+                <p class="paste-text" id="setlist-paste-hint">
+                  One song per line: Artist - Song, Song by Artist, or the title alone. Numbering,
+                  bullets and lengths are ignored. Each line is looked up in your library, and
+                  nothing is added until you have checked what it matched.
+                </p>
+                {#if pasteError !== null}
+                  <p class="error" role="alert">
+                    Encore could not search your library: {pasteError}
+                  </p>
+                {/if}
+                <textarea
+                  class="paste-box"
+                  aria-labelledby="setlist-paste-title"
+                  aria-describedby="setlist-paste-hint"
+                  spellcheck="false"
+                  placeholder={PASTE_EXAMPLE}
+                  bind:value={$pasteDraft.text}
+                  bind:this={pasteBox}
+                  onkeydown={(e) => {
+                    if (e.key === 'Escape') void closePaste()
+                  }}
+                ></textarea>
+                <div class="paste-foot">
+                  <button class="btn primary" type="submit" disabled={pastedLines === 0}
+                    >Look up in library</button
+                  >
+                  <button class="btn ghost" type="button" onclick={() => void closePaste()}
+                    >Cancel</button
+                  >
+                  <span class="paste-count"
+                    >{pastedLines === 0 ? 'Nothing to look up yet' : lineCount(pastedLines)}</span
+                  >
+                </div>
+              </form>
+            {:else if pasted && (pasteStage === 'matching' || pasteStage === 'adding')}
+              <!-- The sentence is the status and it is said once. The count under it changes
+                   on every line, and a live region that spoke five hundred times would be the
+                   only thing a screen reader user heard. -->
+              <div class="paste wait">
+                <p class="paste-title" role="status">
+                  {pasteStage === 'matching'
+                    ? `Looking up ${lineCount(progress.of)} in your library`
+                    : `Adding ${chartCount(progress.of)} to ${open.name}`}
+                </p>
+                <div class="bar" aria-hidden="true">
+                  <span
+                    style:width={`${progress.of === 0 ? 0 : (progress.done / progress.of) * 100}%`}
+                  ></span>
+                </div>
+                <p class="paste-count mono" aria-hidden="true">
+                  {progress.done.toLocaleString()} of {progress.of.toLocaleString()}
+                </p>
+                {#if pasteStage === 'matching'}
+                  <button class="btn" onclick={() => void backToText()}>Cancel</button>
+                {:else}
+                  <!-- Stop and not Cancel: what has gone in stays in, and the result says how
+                       many that was. -->
+                  <button class="btn" onclick={() => (run.stopped = true)}>Stop</button>
+                {/if}
+              </div>
+            {:else if pasted}
+              <div class="review">
+                <div class="review-head">
+                  <div class="review-said">
+                    <h3 class="paste-title" tabindex="-1" bind:this={reviewHead}>
+                      Check what each line matched
+                    </h3>
+                    <p class="paste-text review-line">{reviewLine}</p>
+                    {#if unread > 0}
+                      <p class="paste-text">
+                        Only the first {PASTE_LINE_MAX.toLocaleString()} lines were read.
+                        {lineCount(unread)} after them {unread === 1 ? 'was' : 'were'} left out.
+                      </p>
+                    {/if}
+                    {#if pasteError !== null}
+                      <p class="error" role="alert">
+                        Encore could not search your library: {pasteError}
+                      </p>
+                    {/if}
+                  </div>
+                  <div class="review-acts">
+                    <button
+                      class="btn primary"
+                      disabled={plan.counts.add === 0}
+                      onclick={() => void addTicked(open)}>Add {chartCount(plan.counts.add)}</button
+                    >
+                    <button class="btn" onclick={() => void backToText()}>Edit the list</button>
+                    <button class="btn ghost" onclick={() => void closePaste()}>Cancel</button>
+                  </div>
+                </div>
+                <div class="table">
+                  <table class="matches" aria-label="The lines you pasted and what each matched">
+                    <thead>
+                      <tr>
+                        <th class="p-tick" scope="col"><span class="sr-only">Add</span></th>
+                        <th class="p-num" scope="col"><span class="sr-only">Line</span>#</th>
+                        <th class="p-from" scope="col">You pasted</th>
+                        <th class="p-match" scope="col">Chart in your library</th>
+                        <th class="p-acts" scope="col"><span class="sr-only">Change</span></th>
+                      </tr>
+                    </thead>
+                    <tbody bind:this={reviewBody}>
+                      {#each rows as row, index (row.match.line.number)}
+                        {@const status = plan.statuses[index]}
+                        {@const line = row.match.line}
+                        {@const options = row.match.candidates}
+                        {@const choice = options[row.chosen] ?? options[0]}
+                        {@const art = choice ? coverOf(choice.record) : null}
+                        <tr class="p-row" class:none={status === 'none'} data-status={status}>
+                          <td class="p-tick">
+                            <!-- Disabled where ticking could do nothing: no chart to add, or a
+                                 chart main would ignore because the setlist holds it. A box
+                                 that can be ticked and then does nothing is a small lie. -->
+                            <input
+                              type="checkbox"
+                              aria-label={`Add line ${line.number}, ${line.text}`}
+                              checked={row.ticked && status !== 'none' && status !== 'held'}
+                              disabled={status === 'none' || status === 'held'}
+                              onchange={(e) => (row.ticked = e.currentTarget.checked)}
+                            />
+                          </td>
+                          <td class="p-num mono">{line.number}</td>
+                          <!-- The line as it was read, with its numbering and its length gone,
+                               because that is what was looked up. The line as pasted is on the
+                               hover. -->
+                          <td class="p-from"
+                            ><span class="from" title={line.raw}>{line.text}</span></td
+                          >
+                          <td class="p-match">
+                            {#if editing === index}
+                              <form class="inline fix" onsubmit={(e) => void submitEdit(e, index)}>
+                                <input
+                                  class="typed"
+                                  type="text"
+                                  aria-label={`Line ${line.number}`}
+                                  bind:value={editValue}
+                                  bind:this={editInput}
+                                  onkeydown={(e) => {
+                                    if (e.key === 'Escape') void stopEdit(index)
+                                  }}
+                                />
+                                <button class="btn" type="submit" disabled={editValue.trim() === ''}
+                                  >Look up</button
+                                >
+                                <button
+                                  class="btn ghost"
+                                  type="button"
+                                  onclick={() => void stopEdit(index)}>Cancel</button
+                                >
+                              </form>
+                            {:else}
+                              <span class="chart">
+                                {#if art}
+                                  <img
+                                    class="thumb"
+                                    src={art}
+                                    alt=""
+                                    loading="lazy"
+                                    onerror={() =>
+                                      choice?.record.albumArtMd5 &&
+                                      artFailed.add(choice.record.albumArtMd5)}
+                                  />
+                                {:else}
+                                  <span class="thumb placeholder" aria-hidden="true"></span>
+                                {/if}
+                                <span class="song">
+                                  <span class="from-narrow" title={line.raw}>{line.text}</span>
+                                  {#if choice === undefined}
+                                    <span class="named"
+                                      ><span class="title">Not in your library</span></span
+                                    >
+                                    <span class="meta">
+                                      {#if onFindChart}
+                                        <button
+                                          class="find"
+                                          aria-label={`Find ${line.text} on Chorus`}
+                                          onclick={() => onFindChart(line.queries[0])}
+                                          >Find on Chorus</button
+                                        >
+                                      {/if}
+                                    </span>
+                                  {:else}
+                                    <span class="named">
+                                      {#if options.length > 1}
+                                        <!-- A native select, as every picker in the Library is.
+                                           The pick is the first option and the others are one
+                                           press away, so a line that could be several charts
+                                           never looks like a line that could only be one. -->
+                                        <span class="chooser">
+                                          <select
+                                            class="pick"
+                                            aria-label={`Chart for line ${line.number}`}
+                                            value={row.chosen}
+                                            onchange={(e) =>
+                                              (row.chosen = Number(e.currentTarget.value))}
+                                          >
+                                            {#each options as option, at (option.key)}
+                                              <option value={at}>{optionLabel(option)}</option>
+                                            {/each}
+                                          </select>
+                                          <svg viewBox="0 0 10 10" aria-hidden="true"
+                                            ><path d="M2 3.5 5 6.5 8 3.5" /></svg
+                                          >
+                                        </span>
+                                      {:else}
+                                        <span class="title">{chartName(choice.record)}</span>
+                                      {/if}
+                                    </span>
+                                    <span class="meta">
+                                      {#if options.length === 1}
+                                        <span class="artist">{chartCredit(choice.record)}</span>
+                                      {/if}
+                                      {#each marksOf(row, status, index) as mark (mark.text)}
+                                        <span class="mark" class:warn={mark.warn}>{mark.text}</span>
+                                      {/each}
+                                    </span>
+                                  {/if}
+                                </span>
+                              </span>
+                            {/if}
+                          </td>
+                          <td class="p-acts">
+                            <span class="acts">
+                              <button
+                                class="icon edit"
+                                aria-label={`Change line ${line.number}`}
+                                title="Retype this line and look it up again"
+                                disabled={editing === index}
+                                onclick={() => void startEdit(index)}
+                              >
+                                <svg viewBox="0 0 24 24" aria-hidden="true"
+                                  ><path
+                                    d="M21.2 6.8a1 1 0 0 0-4-4L3.8 16.2a2 2 0 0 0-.5.8L2 21.4a.5.5 0 0 0 .6.6l4.4-1.3a2 2 0 0 0 .8-.5zM15 5l4 4"
+                                  /></svg
+                                >
+                              </button>
+                            </span>
+                          </td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            {:else if open.entries.length === 0}
               <div class="hollow">
                 <h3 class="hollow-title">No charts in this setlist yet</h3>
                 <p class="hollow-text">
                   Tick charts in the Library and press Add to setlist, or open a chart and use the
-                  Add to setlist button in the chart panel.
+                  Add to setlist button in the chart panel. To add many at once, press Paste a list.
                 </p>
               </div>
             {:else}
@@ -1162,7 +1793,8 @@
     border: 1px solid var(--hairline);
   }
   /* Dashed where the library holds no chart: an empty frame, which is what it is. */
-  .s-row.missing .thumb.placeholder {
+  .s-row.missing .thumb.placeholder,
+  .p-row.none .thumb.placeholder {
     background: transparent;
     border: 1px dashed var(--border-2);
   }
@@ -1302,6 +1934,287 @@
     stroke-linecap: round;
     stroke-linejoin: round;
   }
+  /* What the last paste did, said where the paste was. A line and not a toast: it carries how
+     many lines were left out, which is worth reading slowly. */
+  .done {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    padding: 6px 8px 6px 14px;
+    border-bottom: 1px solid var(--border-1);
+    font-size: var(--fs-secondary);
+    line-height: var(--lh-snug);
+    color: var(--text-2);
+  }
+  .done span {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* The paste panel, in the table's place. */
+  .paste {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 0;
+    padding: 16px 14px 14px;
+  }
+  .paste-title {
+    margin: 0;
+    font-size: var(--fs-body);
+    font-weight: 600;
+    line-height: var(--lh-tight);
+    color: var(--text-1);
+  }
+  .paste-title:focus-visible {
+    outline: none;
+  }
+  .paste-text {
+    margin: 0;
+    max-width: 78ch;
+    font-size: var(--fs-secondary);
+    line-height: var(--lh-prose);
+    color: var(--text-2);
+  }
+  .paste .error {
+    margin: 0;
+  }
+  /* Mono, because a list of songs is lines and the eye checks them as lines. It takes the room
+     there is and stops at 420px: past that the button under it is a long way from the text. */
+  .paste-box {
+    flex: 1 1 160px;
+    min-height: 96px;
+    max-height: 420px;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-1);
+    background: var(--ground-0);
+    color: var(--text-1);
+    font-family: var(--font-mono);
+    font-size: var(--fs-secondary);
+    line-height: var(--lh-prose);
+    resize: none;
+    transition: border-color var(--t-fast) var(--ease);
+  }
+  .paste-box:hover,
+  .paste-box:focus {
+    border-color: var(--border-2);
+  }
+  .paste-box::placeholder {
+    color: var(--text-3);
+  }
+  .paste-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .paste-count {
+    margin: 0;
+    font-size: var(--fs-caption);
+    line-height: var(--lh-tight);
+    color: var(--text-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .paste-foot .paste-count {
+    margin-left: 4px;
+  }
+  .paste.wait {
+    align-items: center;
+    justify-content: center;
+    padding: 44px 24px;
+    text-align: center;
+  }
+  .bar {
+    width: min(320px, 100%);
+    height: 4px;
+    border-radius: var(--radius-sm);
+    background: var(--ground-4);
+    overflow: hidden;
+  }
+  .bar span {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+  }
+
+  /* The review: what Add will do and the buttons above, the lines below. The head is outside
+     the scroller so the figure and the button are on screen however far down the list is. */
+  .review {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .review-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 10px 12px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border-1);
+  }
+  .review-said {
+    flex: 1 1 240px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+  .review-line {
+    line-height: var(--lh-snug);
+    font-variant-numeric: tabular-nums;
+  }
+  .review-acts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-left: auto;
+  }
+  .p-tick {
+    width: 40px;
+  }
+  thead th.p-tick,
+  td.p-tick {
+    padding-left: 14px;
+    padding-right: 0;
+  }
+  /* A block, because the box is an inline-block by default and a cell's line box would put the
+     font's descender under it and make this the tallest cell in the row. */
+  .p-tick input {
+    display: block;
+  }
+  .p-num {
+    width: 44px;
+  }
+  thead th.p-num,
+  td.p-num {
+    padding-right: 0;
+    text-align: right;
+  }
+  td.p-num {
+    color: var(--text-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .p-from {
+    width: 38%;
+  }
+  /* One 26px button and the cell's padding. */
+  .p-acts {
+    width: 48px;
+  }
+  th.p-acts,
+  td.p-acts {
+    padding-left: 0;
+    padding-right: 12px;
+  }
+  .from {
+    display: block;
+    font-size: var(--fs-secondary);
+    color: var(--text-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* The pasted line again, for when its column has gone. One of the two is drawn; see
+     `.said-short`. */
+  .from-narrow {
+    display: none;
+    max-width: 100%;
+    font-size: var(--fs-caption);
+    line-height: var(--lh-tight);
+    color: var(--text-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .p-row:hover > * {
+    background: var(--ground-3);
+  }
+  .p-row.none .title {
+    color: var(--text-2);
+  }
+  /* What is not going in is dimmed, so the ticked rows are the ones the eye lands on. The box
+     and the pasted line keep their weight: they are what the user is deciding about. */
+  .p-row:not([data-status='add']) .thumb {
+    opacity: 0.45;
+  }
+  .p-row:not([data-status='add']) .title {
+    color: var(--text-2);
+  }
+  /* The line a match is named on, the height of the chooser whether or not it holds one, so a
+     row that could be several charts is not a different height from a row that could be one.
+     The line under it keeps its height when it has nothing to say, for the same reason. */
+  .named {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+    height: 22px;
+  }
+  .p-row .meta {
+    min-height: 1lh;
+  }
+  .mark {
+    flex: none;
+    white-space: nowrap;
+  }
+  .meta > * + .mark::before {
+    content: '\00b7';
+    margin-right: 8px;
+    color: var(--text-3);
+  }
+  .mark.warn {
+    color: var(--warning);
+  }
+  /* The chooser, where the title would be. `appearance: none` takes the platform's caret, so
+     one is drawn over it in the ink of the text beside it. */
+  .chooser {
+    position: relative;
+    display: block;
+    width: 100%;
+    max-width: 520px;
+  }
+  .pick {
+    appearance: none;
+    display: block;
+    width: 100%;
+    height: 22px;
+    padding: 0 24px 0 7px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-2);
+    background: var(--ground-4);
+    color: var(--text-1);
+    font-family: var(--font-ui);
+    font-size: var(--fs-secondary);
+    font-weight: 600;
+    line-height: var(--lh-flat);
+    text-overflow: ellipsis;
+    cursor: pointer;
+  }
+  .pick:hover {
+    background: var(--ground-5);
+  }
+  .chooser svg {
+    position: absolute;
+    top: 50%;
+    right: 8px;
+    width: 10px;
+    height: 10px;
+    margin-top: -5px;
+    fill: none;
+    stroke: var(--text-3);
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    pointer-events: none;
+  }
+  .inline.fix .typed {
+    flex: 1 1 160px;
+    width: auto;
+  }
   .sr-only {
     position: absolute;
     width: 1px;
@@ -1330,6 +2243,14 @@
   @container open (max-width: 719px) {
     .c-charter {
       display: none;
+    }
+    /* The review gives up the pasted column the same way, and says the line over the match
+       instead, so the two are still read together. */
+    .p-from {
+      display: none;
+    }
+    .from-narrow {
+      display: block;
     }
   }
   @container open (max-width: 619px) {

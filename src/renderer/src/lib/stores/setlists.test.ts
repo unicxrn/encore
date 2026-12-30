@@ -2,6 +2,7 @@ import { get, writable } from 'svelte/store'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Setlist } from '../../../../shared/setlists'
 import {
+  addSetlistEntries,
   createSetlist,
   moveSetlistEntry,
   setlistCount,
@@ -130,4 +131,161 @@ describe('a setlists call answered with something that is not a list', () => {
       expect(heard).toBe(7)
     })
   }
+})
+
+/**
+ * A stand-in for main's `setlists:set-entry`: a new chart goes at the end and one the setlist
+ * already holds is ignored, which is what `INSERT OR IGNORE` does there.
+ */
+type Ask = {
+  id: string
+  name: string | null
+  artist: string | null
+  charter: string | null
+  member: boolean
+}
+
+function mainHolding(start: Setlist[]): (ask: Ask) => Promise<Setlist[]> {
+  let lists = start
+  return async (ask) => {
+    lists = lists.map((l) =>
+      l.id !== ask.id || l.entries.some((e) => e.name === ask.name)
+        ? l
+        : {
+            ...l,
+            entries: [
+              ...l.entries,
+              {
+                name: ask.name ?? '',
+                artist: ask.artist ?? '',
+                charter: ask.charter ?? '',
+                addedAt: '2026-09-16T00:00:00.000Z'
+              }
+            ]
+          }
+    )
+    return lists
+  }
+}
+
+describe('adding several charts to a setlist at once', () => {
+  const songs = (n: number): { name: string; artist: string; charter: string }[] =>
+    Array.from({ length: n }, (_, i) => ({ name: `Song ${i}`, artist: 'A', charter: 'C' }))
+
+  // Main puts a new entry at the end, so the order of the calls is the order on the list.
+  // Mutation: sending the calls at once with Promise.all, or walking the list backwards, fails
+  // the first two expectations.
+  it('asks main for each chart in the order given, one at a time', async () => {
+    setlists.set([list('a')])
+    const main = mainHolding([list('a')])
+    let inFlight = 0
+    let most = 0
+    const setlistsSetEntry = vi.fn(async (ask: Ask) => {
+      inFlight++
+      most = Math.max(most, inFlight)
+      await Promise.resolve()
+      inFlight--
+      return main(ask)
+    })
+    vi.stubGlobal('window', { encore: { setlistsSetEntry } })
+
+    const result = await addSetlistEntries('a', songs(5))
+
+    expect(setlistsSetEntry.mock.calls.map(([ask]) => ask.name)).toEqual(
+      songs(5).map((s) => s.name)
+    )
+    expect(most).toBe(1)
+    expect(
+      setlistsSetEntry.mock.calls.every(([ask]) => ask.id === 'a' && ask.member === true)
+    ).toBe(true)
+    expect(get(setlists)[0].entries.map((e) => e.name)).toEqual(songs(5).map((s) => s.name))
+    expect(result).toEqual({ added: 5, error: null })
+  })
+
+  it('sets the list once, from the last answer, however many charts went in', async () => {
+    setlists.set([list('a')])
+    const main = mainHolding([list('a')])
+    vi.stubGlobal('window', { encore: { setlistsSetEntry: main } })
+    let heard = 0
+    const stop = setlists.subscribe(() => heard++)
+    heard = 0
+
+    await addSetlistEntries('a', songs(40))
+
+    stop()
+    expect(heard).toBe(1)
+    expect(get(setlists)[0].entries).toHaveLength(40)
+  })
+
+  // Main ignores a chart the setlist already holds, and a count of calls would call that an
+  // addition.
+  it('counts what the setlist gained, not what was asked for', async () => {
+    const start = [list('a', [{ name: 'Song 1' }, { name: 'Song 3' }])]
+    setlists.set(start)
+    const main = mainHolding(start)
+    vi.stubGlobal('window', { encore: { setlistsSetEntry: main } })
+    expect(await addSetlistEntries('a', songs(5))).toEqual({ added: 3, error: null })
+  })
+
+  it('keeps what went in before a write was refused, and says what main said', async () => {
+    setlists.set([list('a')])
+    const main = mainHolding([list('a')])
+    const setlistsSetEntry = vi.fn((ask: Ask) =>
+      ask.name === 'Song 3' ? Promise.reject(new Error('The catalog is closed')) : main(ask)
+    )
+    vi.stubGlobal('window', { encore: { setlistsSetEntry } })
+
+    const result = await addSetlistEntries('a', songs(6))
+
+    expect(result).toEqual({ added: 3, error: 'The catalog is closed' })
+    expect(setlistsSetEntry).toHaveBeenCalledTimes(4)
+    expect(get(setlists)[0].entries.map((e) => e.name)).toEqual(['Song 0', 'Song 1', 'Song 2'])
+  })
+
+  it('leaves the list alone when the first write is refused', async () => {
+    setlists.set([list('a', [{ name: 'Kept' }])])
+    vi.stubGlobal('window', {
+      encore: { setlistsSetEntry: vi.fn().mockRejectedValue(new Error('No such setlist')) }
+    })
+    expect(await addSetlistEntries('a', songs(3))).toEqual({ added: 0, error: 'No such setlist' })
+    expect(get(setlists)).toEqual([list('a', [{ name: 'Kept' }])])
+  })
+
+  it('refuses an answer that is not a list, keeping the last one that was', async () => {
+    setlists.set([list('a')])
+    const main = mainHolding([list('a')])
+    const setlistsSetEntry = vi.fn((ask: Ask) =>
+      ask.name === 'Song 2' ? Promise.resolve(undefined) : main(ask)
+    )
+    vi.stubGlobal('window', { encore: { setlistsSetEntry } })
+    const result = await addSetlistEntries('a', songs(4))
+    expect(result).toEqual({ added: 2, error: 'Setlists: invalid answer' })
+    expect(get(setlists)[0].entries).toHaveLength(2)
+  })
+
+  it('stops when told to, and says how far it got as it goes', async () => {
+    setlists.set([list('a')])
+    const main = mainHolding([list('a')])
+    vi.stubGlobal('window', { encore: { setlistsSetEntry: main } })
+    const seen: [number, number][] = []
+    const result = await addSetlistEntries('a', songs(10), {
+      onProgress: (done, total) => seen.push([done, total]),
+      stopped: () => seen.length >= 4
+    })
+    expect(result).toEqual({ added: 4, error: null })
+    expect(seen).toEqual([
+      [1, 10],
+      [2, 10],
+      [3, 10],
+      [4, 10]
+    ])
+  })
+
+  it('asks main for nothing when there is nothing to add', async () => {
+    setlists.set([list('a')])
+    const setlistsSetEntry = vi.fn()
+    vi.stubGlobal('window', { encore: { setlistsSetEntry } })
+    expect(await addSetlistEntries('a', [])).toEqual({ added: 0, error: null })
+    expect(setlistsSetEntry).not.toHaveBeenCalled()
+  })
 })

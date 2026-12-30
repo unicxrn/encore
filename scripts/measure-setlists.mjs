@@ -48,8 +48,28 @@
  *   remove    Taking a chart out leaves focus on the row that took its place.
  *   delete    A double click on Delete does not delete: the second press lands on Keep.
  *
+ * And pasting a list, at every size, on the setlist of four:
+ *
+ *   typing    the box, its two buttons and the count under it, all inside the view column.
+ *   review    twelve lines chosen to draw every state a row has: a plain match, a line that
+ *             could be several charts, a song by somebody else, a close match, a chart the
+ *             setlist already holds, a line listed twice, and two the library has nothing for.
+ *             What each row says is compared with what it should say, so this is the matching
+ *             run end to end in a real engine against a search that answers the way the
+ *             catalog's does. Then the same with the chart panel open.
+ *   long      five hundred lines: how long the lookup takes, the longest gap between two
+ *             frames while it runs (which is whether the window froze), how long a tick takes
+ *             to show, and how long the add takes. Then the setlist is read back and its order
+ *             compared with the order pasted.
+ *   enter     Enter pressed as the review opens adds nothing.
+ *   return    The review is left for the Library and come back to, which tears the view down
+ *             and makes it again: what was unticked and what was chosen is as it was left,
+ *             and a line the library had nothing for is matched once the chart is there.
+ *
  *     LEG=twelve SIZES=1280x800 THEMES=light SHOTS=.build-tmp/shots ...   one picture
  *     THEMES=all SHOTS=.build-tmp/shots ...                               every leg, three themes
+ *     PASTE=only ...                                                      the paste and nothing else
+ *     PASTE=skip ...                                                      everything but the paste
  *
  * What it touches: a throwaway user-data directory and, with SHOTS set, that folder. The preload
  * it writes answers every call from memory; no network, no catalog, no library.
@@ -73,6 +93,8 @@ const ALL_THEMES = ['violet', 'midnight', 'light']
 const THEMES =
   process.env.THEMES === 'all' ? ALL_THEMES : (process.env.THEMES || 'violet').split(',')
 const shots = process.env.SHOTS || null
+// The paste is its own pass over the sizes. Asking for one leg leaves it out unless it is asked for.
+const PASTE = process.env.PASTE || (process.env.LEG ? 'skip' : 'run')
 
 // The what's new panel opens over the app whenever the last version seen is not the one running,
 // which would put a dialog across every picture this takes.
@@ -183,10 +205,99 @@ const record = (entry, i) => ({
   addedAt: 1
 })
 
+// The library a pasted list is matched against: the nine songs above, 520 invented ones so a
+// five hundred line paste has a chart for most of its lines, and a handful put there to draw
+// the rows a review exists for.
+const ADJ = ['Crimson', 'Silent', 'Golden', 'Broken', 'Electric', 'Hollow', 'Midnight', 'Burning',
+  'Frozen', 'Velvet', 'Iron', 'Paper', 'Neon', 'Wicked', 'Lonely', 'Savage', 'Gentle', 'Rusted',
+  'Scarlet', 'Wandering', 'Fading', 'Restless', 'Hidden', 'Shattered', 'Distant']
+const NOUN = ['Harbor', 'Engine', 'Garden', 'Mirror', 'Highway', 'Lantern', 'Empire', 'Anthem',
+  'Machine', 'Horizon', 'Cathedral', 'Signal', 'Tempest', 'Orchard', 'Frontier', 'Carousel',
+  'Voltage', 'Monument', 'Parade', 'Requiem', 'Skyline', 'Furnace', 'Compass', 'Avalanche',
+  'Telegraph']
+const BANDS = ['The Night Owls', 'Copper Saints', 'Marrow', 'Glass Animals Of Old', 'Vesper',
+  'The Low Tides', 'Kingfisher', 'Static Bloom', 'Northern Wire', 'Halcyon Days', 'Ember & Ash',
+  'Quiet Riotous', 'Saltwater', 'The Paper Kites Club', 'Oblivion Road', 'Juniper', 'Cold Harbour',
+  'Motorhome', 'The Understudies', 'Bright Machines']
+const bulk = (i) => ({
+  name: ADJ[i % 25] + ' ' + NOUN[Math.floor(i / 25) % 25],
+  artist: BANDS[i % BANDS.length],
+  charter: SONGS[i % SONGS.length][2]
+})
+const LIBRARY = [
+  ...SONGS.map((_, i) => record(song(i), i)),
+  // The same song by two more charters, the first of which the setlist of four already holds.
+  record({ name: 'YYZ', artist: 'Rush', charter: 'Neversoft' }, 600),
+  record({ name: 'YYZ', artist: 'Rush', charter: 'GHLiveCharts' }, 601),
+  // A second chart of a song the setlist does not hold: a tie the user is left to settle.
+  record({ name: 'Hostage', artist: 'Chelsea Grin', charter: 'Miscellany' }, 602),
+  // The song by somebody else, and a take the line did not ask for.
+  record({ name: 'Hurt', artist: 'Johnny Cash', charter: 'Miscellany' }, 604),
+  record({ name: 'Bohemian Rhapsody (Live Aid 1985)', artist: 'Queen', charter: 'Harmonix' }, 606),
+  ...Array.from({ length: 520 }, (_, i) => record(bulk(i), 1000 + i))
+]
+// The catalog's search as main runs it: every word typed has to start some word of the name,
+// the artist, the album or the charter, case and accents aside.
+const tokens = (text) =>
+  String(text || '').normalize('NFD').replace(/\\p{M}+/gu, '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+const INDEX = LIBRARY.map((r) => ({ r, words: tokens(r.name + ' ' + r.artist + ' ' + r.album + ' ' + r.charter) }))
+let searches = 0
+const searchLibrary = (search, limit) => {
+  searches++
+  const typed = tokens(search)
+  if (typed.length === 0) return []
+  const found = []
+  for (const { r, words } of INDEX) {
+    if (typed.every((t) => words.some((w) => w.startsWith(t)))) found.push(r)
+    if (found.length >= (limit || 100)) break
+  }
+  return found
+}
+
+// What the harness pastes. Twelve lines for the rows a review can draw, and what each should
+// say, so the run compares the screen with the intention and not with itself.
+const MIXED = [
+  ['1. Arctic Monkeys - 505  4:13', 'add'],
+  ['2. Feel Good Inc. by Gorillaz', 'add'],
+  ['3. Rush - YYZ', 'held'],
+  ['4. DragonForce - Through the Fire and Flames (7:21)', 'add'],
+  ['5. Nine Inch Nails - Hurt', 'off'],
+  ['6. Queen - Bohemian Rhapsody', 'add'],
+  ['7. Foo Fighters - Everlong', 'held'],
+  ['8. Metallica - Master of Puppets', 'none'],
+  ['9. The Veronicas - ' + LONG_TITLE, 'add'],
+  ['10. 505 - Arctic Monkeys', 'repeat'],
+  ['11. Chelsea Grin \\u2013 Hostage', 'add'],
+  ['12. A song nobody has charted yet, with a name that goes on for a good while - Some Artist Or Other', 'none']
+]
+const longLine = (i) => {
+  const b = bulk(i)
+  const n = i + 1 + '. '
+  if (i % 10 === 7) return n + b.artist + ' - Not Charted ' + i
+  if (i % 4 === 1) return n + b.name + ' by ' + b.artist
+  return n + b.artist + ' - ' + b.name + '  3:' + String(i % 60).padStart(2, '0')
+}
+window.__paste = {
+  mixed: MIXED.map(([line]) => line).join('\\n'),
+  mixedSays: MIXED.map(([, says]) => says),
+  long: Array.from({ length: 500 }, (_, i) => longLine(i)).join('\\n'),
+  // The titles a long paste should add, in the order pasted.
+  longAdds: Array.from({ length: 500 }, (_, i) => i).filter((i) => i % 10 !== 7).map((i) => bulk(i).name),
+  searches: () => searches,
+  titles: () => setlists[0].entries.map((e) => e.name),
+  // A chart arriving in the library while the user is away from the review, as a download does.
+  download: (name, artist) => {
+    const r = record({ name, artist, charter: 'Miscellany' }, 700 + INDEX.length)
+    LIBRARY.push(r)
+    INDEX.push({ r, words: tokens(r.name + ' ' + r.artist + ' ' + r.album + ' ' + r.charter) })
+  }
+}
+
 const same = (a, b) =>
   a.name.toLowerCase() === b.name.toLowerCase() &&
   a.artist.toLowerCase() === b.artist.toLowerCase() &&
   a.charter.toLowerCase() === b.charter.toLowerCase()
+const addedHere = []
 const copy = () => JSON.parse(JSON.stringify(setlists))
 const find = (id) => {
   const list = setlists.find((l) => l.id === id)
@@ -198,7 +309,7 @@ const find = (id) => {
 // the whole list, which is all the store ever reads.
 const answers = {
   settingsGet: () => settings,
-  catalogQuery: () => [],
+  catalogQuery: (filter) => (filter && filter.search ? searchLibrary(filter.search, filter.limit) : []),
   catalogCount: () => 0,
   catalogFacets: () => ({ artists: [], genres: [], charters: [], years: [] }),
   favouritesList: () => [],
@@ -206,7 +317,13 @@ const answers = {
   setlistsList: () => copy(),
   setlistsCharts: ({ id }) => {
     const list = setlists.find((l) => l.id === id)
-    return list ? list.entries.map((e, i) => (heldBy(e, i) ? record(e, i) : null)) : []
+    if (!list) return []
+    // A chart that was pasted in is one the library holds, by the way it got there.
+    return list.entries.map((e, i) =>
+      addedHere.some((a) => same(a, e))
+        ? LIBRARY.find((r) => same(r, e)) || null
+        : heldBy(e, i) ? record(e, i) : null
+    )
   },
   setlistsCreate: ({ name }) => {
     setlists.push(setlist(setlists.length + 100, name.replace(/\\s+/g, ' ').trim(), []))
@@ -224,8 +341,13 @@ const answers = {
   setlistsSetEntry: ({ id, name, artist, charter, member }) => {
     const list = find(id)
     const key = { name: name || '', artist: artist || '', charter: charter || '' }
-    list.entries = list.entries.filter((e) => !same(e, key))
-    if (member) list.entries.push({ ...key, addedAt: '2026-09-16T00:00:00.000Z' })
+    // As main does it: a chart the setlist already holds keeps its place, and a new one goes
+    // at the end.
+    if (!member) list.entries = list.entries.filter((e) => !same(e, key))
+    else if (!list.entries.some((e) => same(e, key))) {
+      list.entries.push({ ...key, addedAt: '2026-09-16T00:00:00.000Z' })
+      addedHere.push(key)
+    }
     return copy()
   },
   setlistsMoveEntry: ({ id, name, artist, charter, delta }) => {
@@ -402,6 +524,119 @@ const SHAPE = `(() => {
   }
 })()`
 
+// The paste panel, measured the way the view is: nothing scrolls sideways, nothing that has to
+// be read is cut, every control is inside the column and inside its cell.
+const PASTE_SHAPE = `(() => {
+  const view = document.querySelector('.setlists')
+  const pane = view.getBoundingClientRect()
+  const cut = (el) => Math.max(0, el.scrollWidth - el.clientWidth)
+  const sideways = (el) => (el ? Math.max(0, el.scrollWidth - el.clientWidth) : 0)
+  const all = (sel) => [...view.querySelectorAll(sel)]
+  const size = (el) => {
+    if (!el) return null
+    const b = el.getBoundingClientRect()
+    return { width: Math.round(b.width), height: Math.round(b.height) }
+  }
+  const openCard = view.querySelector('.open')
+  const table = view.querySelector('.review .table')
+  const rows = all('tbody .p-row')
+  const scroller = document.querySelector('main.view')
+
+  const clipped = []
+  for (const sel of ['.mark', '.find', 'td.p-num', '.btn', 'thead th', '.paste-count', '.done span']) {
+    for (const el of all(sel)) {
+      if (cut(el) > 0) clipped.push(sel + ' "' + el.textContent.trim().slice(0, 30) + '" by ' + cut(el) + 'px')
+    }
+  }
+  const outside = []
+  const name = (el) => (el.getAttribute('aria-label') || el.textContent.trim()).slice(0, 44)
+  for (const el of all('button, input, select, textarea')) {
+    const b = el.getBoundingClientRect()
+    if (b.width === 0) continue
+    if (b.left < pane.left - 0.5 || b.right > pane.right + 0.5) {
+      outside.push(name(el))
+      continue
+    }
+    const cell = el.closest('td, th')
+    if (cell) {
+      const c = cell.getBoundingClientRect()
+      if (b.left < c.left - 0.5 || b.right > c.right + 0.5 || b.top < c.top - 0.5 || b.bottom > c.bottom + 0.5) {
+        outside.push('past its cell: ' + name(el))
+      }
+    }
+  }
+  // What a row says about its match sits in a line that may shrink. A mark pushed past the
+  // cell's edge has no overflow of its own, so it is checked against the cell.
+  for (const el of all('tbody .p-row .mark, tbody .p-row .find')) {
+    const b = el.getBoundingClientRect()
+    const c = el.closest('td').getBoundingClientRect()
+    if (b.right > c.right - 9.5) outside.push('past the match cell: ' + el.textContent.trim())
+  }
+  const heights = rows.map((r) => Math.round(r.getBoundingClientRect().height))
+  const box = view.querySelector('.paste-box')
+  const from = view.querySelector('thead .p-from')
+  const picks = all('select.pick')
+  return {
+    pane: Math.round(pane.width),
+    open: size(openCard),
+    box: size(box),
+    foot: all('.paste-foot .btn, .review-acts .btn').map((b) => b.textContent.trim()),
+    count: (view.querySelector('.paste-foot .paste-count') || { textContent: '' }).textContent.trim(),
+    line: (view.querySelector('.review-line') || { textContent: '' }).textContent.trim(),
+    head: size(view.querySelector('.review-head')),
+    table: size(table),
+    rows: rows.length,
+    rowMin: heights.length ? Math.min(...heights) : 0,
+    rowMax: heights.length ? Math.max(...heights) : 0,
+    says: rows.map((r) => r.dataset.status),
+    ticked: rows.filter((r) => r.querySelector('input[type=checkbox]').checked).length,
+    pastedColumn: !!from && getComputedStyle(from).display !== 'none',
+    pastedCut: all('tbody .from, tbody .from-narrow').filter((f) => f.offsetWidth > 0 && cut(f) > 0).length,
+    titlesCut: all('tbody .p-row .title').filter((t) => cut(t) > 0).length,
+    choosers: picks.length,
+    chooserMin: picks.length ? Math.min(...picks.map((p) => Math.round(p.getBoundingClientRect().width))) : 0,
+    marks: all('tbody .mark').map((m) => m.textContent.trim()),
+    finds: all('tbody .find').length,
+    covers: all('tbody .p-row img.thumb').filter((i) => i.complete && i.naturalWidth > 0).length,
+    scrollsBy: table ? Math.max(0, table.scrollHeight - table.clientHeight) : 0,
+    done: (view.querySelector('.done span') || { textContent: '' }).textContent.trim(),
+    sideways: {
+      document: sideways(document.documentElement),
+      view: sideways(scroller),
+      open: sideways(openCard),
+      table: sideways(table)
+    },
+    pageScrollsBy: scroller ? Math.max(0, scroller.scrollHeight - scroller.clientHeight) : 0,
+    clipped,
+    outside
+  }
+})()`
+
+/** Press something and wait for something else, timing it and the longest gap between frames. */
+const TIMED = (press, until) => `(async () => {
+  let longest = 0
+  let last = performance.now()
+  let running = true
+  const frame = (now) => {
+    longest = Math.max(longest, now - last)
+    last = now
+    if (running) requestAnimationFrame(frame)
+  }
+  requestAnimationFrame(frame)
+  // The semicolons are load-bearing: a press that starts with a bracket would otherwise be read
+  // as an index into the line above it.
+  const from = performance.now();
+  ${press};
+  while (!(${until})) {
+    if (performance.now() - from > 120000) break
+    await new Promise((resolve) => setTimeout(resolve, 4))
+  }
+  const took = performance.now() - from
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  running = false
+  return { ms: Math.round(took), frame: Math.round(Math.max(longest, performance.now() - last)), finished: !!(${until}) }
+})()`
+
 let faults = 0
 let linksSeen = 0
 let missingSeen = 0
@@ -518,6 +753,10 @@ app.whenReady().then(async () => {
     }
   })
   win.webContents.setFrameRate(30)
+  // An error in the page is otherwise reported here as "Script failed to execute" and no more.
+  win.webContents.on('console-message', (said) => {
+    if (said.level === 'error') console.log(`  [page] ${String(said.message).slice(0, 300)}`)
+  })
   const index = path.join(here, '..', 'out', 'renderer', 'index.html')
 
   /** A fresh app at this size on Setlists, with this leg's setlists and this theme. */
@@ -556,7 +795,7 @@ app.whenReady().then(async () => {
     )
   }
 
-  for (const [width, height] of SIZES) {
+  for (const [width, height] of PASTE === 'only' ? [] : SIZES) {
     const library = await libraryTitle(width, height)
     console.log(
       `\nwindow ${width}x${height}   the Library's title: ${library.size} at ${library.left},${library.top}`
@@ -599,7 +838,7 @@ app.whenReady().then(async () => {
   // The three controls that change the page's shape when pressed, at the narrowest the view
   // column is ever asked to be: 535px, a 1121px window with the chart panel open. Each is a row
   // of boxes that did not exist a moment ago, in the row with the least room for them.
-  if (!process.env.LEG && !process.env.SIZES) {
+  if (!process.env.LEG && !process.env.SIZES && PASTE !== 'only') {
     const pressButton = async (text) => {
       await evalIn(
         win,
@@ -627,7 +866,7 @@ app.whenReady().then(async () => {
   }
 
   // The three checks that are about hands. One width is enough: none of them depends on it.
-  if (!process.env.LEG && !process.env.SIZES) {
+  if (!process.env.LEG && !process.env.SIZES && PASTE !== 'only') {
     const press = async (key) => {
       win.webContents.sendInputEvent({ type: 'keyDown', keyCode: key })
       if (key === 'Enter') win.webContents.sendInputEvent({ type: 'char', keyCode: '\r' })
@@ -743,6 +982,301 @@ app.whenReady().then(async () => {
       const gone = await evalIn(win, `document.querySelectorAll('.setlists .card').length`)
       console.log(`  delete        confirmed: ${gone} of ${del.cards} setlists remain`)
       if (gone !== del.cards - 1) fault('the confirmed delete did not delete')
+    }
+  }
+
+  // Pasting a list, at every size, on the setlist of four.
+  if (PASTE !== 'skip') {
+    const button = (text) =>
+      `[...document.querySelectorAll('.setlists button')].find((b) => b.textContent.trim() === ${JSON.stringify(text)})`
+    const pressButton = async (text) => {
+      await evalIn(win, `${button(text)}.click(), 1`)
+      await sleep(250)
+    }
+    const typeIn = async (which) => {
+      await waitFor(win, `!!document.querySelector('.setlists .paste-box')`, {
+        what: 'the box a list is pasted into'
+      })
+      await evalIn(
+        win,
+        `(() => {
+          const box = document.querySelector('.setlists .paste-box')
+          box.value = window.__paste.${which}
+          box.dispatchEvent(new Event('input', { bubbles: true }))
+          return 1
+        })()`
+      )
+      await sleep(150)
+    }
+    const reviewOpen = `!!document.querySelector('.setlists .review tbody .p-row')`
+    const check = (label, s) => {
+      for (const [what, by] of Object.entries(s.sideways)) {
+        if (by > 0) fault(`${label}: ${what} scrolls sideways by ${by}px`)
+      }
+      if (s.pageScrollsBy > 0) fault(`${label}: the page itself scrolls by ${s.pageScrollsBy}px`)
+      for (const said of s.clipped) fault(`${label}: clipped: ${said}`)
+      for (const said of s.outside) fault(`${label}: out of reach: ${said}`)
+    }
+    const reportReview = (label, s, wanted) => {
+      console.log(
+        `  ${label}: view column ${s.pane}px, setlist card ${s.open.width}x${s.open.height}px, head ${s.head.height}px [${s.foot.join(' | ')}]`
+      )
+      console.log(`    says        ${s.line}`)
+      console.log(
+        `    rows        ${s.rows} row(s) of ${s.rowMin}` +
+          (s.rowMax !== s.rowMin ? `-${s.rowMax}` : '') +
+          `px in ${s.table.width}x${s.table.height}px, ${s.ticked} ticked, pasted line ${s.pastedColumn ? 'in its own column' : 'over the match'}` +
+          (s.scrollsBy > 0 ? `, scrolls ${s.scrollsBy}px` : '')
+      )
+      console.log(
+        `                ${s.choosers} chooser(s)` +
+          (s.choosers > 0 ? ` (narrowest ${s.chooserMin}px)` : '') +
+          `, ${s.finds} Find on Chorus link(s), ${s.covers} cover(s) drawn, ` +
+          `${s.pastedCut} pasted line(s) and ${s.titlesCut} title(s) ellipsised`
+      )
+      if (s.rowMin !== s.rowMax)
+        fault(`${label}: rows are ${s.rowMin}-${s.rowMax}px, not one height`)
+      if (wanted && JSON.stringify(s.says) !== JSON.stringify(wanted)) {
+        fault(`${label}: the rows say ${s.says.join(',')} and should say ${wanted.join(',')}`)
+      }
+      check(label, s)
+    }
+
+    for (const [width, height] of SIZES) {
+      console.log(`\nwindow ${width}x${height}   pasting a list`)
+      for (const theme of THEMES) {
+        const first = theme === THEMES[0]
+        await open('four', theme, width, height)
+        await pressButton('Paste a list')
+        await typeIn('mixed')
+        const typing = await evalIn(win, PASTE_SHAPE)
+        if (first) {
+          console.log(
+            `  typing: view column ${typing.pane}px, box ${typing.box.width}x${typing.box.height}px, [${typing.foot.join(' | ')}] "${typing.count}"`
+          )
+          if (typing.count !== '12 lines')
+            fault(`typing: twelve lines were pasted and it says "${typing.count}"`)
+          check('typing', typing)
+        }
+        await shoot(`paste-typing-${width}-${theme}`)
+
+        const wanted = await evalIn(win, `window.__paste.mixedSays`)
+        await pressButton('Look up in library')
+        await waitFor(win, reviewOpen, { what: 'the review of twelve pasted lines' })
+        await sleep(500)
+        const review = await evalIn(win, PASTE_SHAPE)
+        if (first) {
+          reportReview('review', review, wanted)
+          console.log(`    marks       ${review.marks.join(' / ')}`)
+          // Every missing line carries the link when the shell hands this view a search, and
+          // none does when it hands none. Half of them would be a fault.
+          const none = review.says.filter((say) => say === 'none').length
+          if (review.finds !== 0 && review.finds !== none) {
+            fault('review: a line the library has nothing for has no Find on Chorus link')
+          }
+        }
+        await shoot(`paste-review-${width}-${theme}`)
+
+        // The same with the chart panel open, which is the narrowest the review is drawn.
+        if (width > 1120 && (first || shots !== null)) {
+          await open('four', theme, width, height)
+          await evalIn(win, `document.querySelector('.setlists tbody .s-row.opens').click(), 1`)
+          await waitFor(win, `!!document.querySelector('.rail')`, { what: 'the chart panel' })
+          await sleep(900)
+          await pressButton('Paste a list')
+          await typeIn('mixed')
+          const narrowTyping = await evalIn(win, PASTE_SHAPE)
+          if (first) check('typing, panel open', narrowTyping)
+          await pressButton('Look up in library')
+          await waitFor(win, reviewOpen, { what: 'the review beside the chart panel' })
+          await sleep(500)
+          if (first) reportReview('review, panel open', await evalIn(win, PASTE_SHAPE), wanted)
+          await shoot(`paste-review-${width}-${theme}-panel`)
+        }
+
+        // Five hundred lines. Timed once per size: the numbers do not depend on the theme.
+        if (!first) continue
+        await open('four', theme, width, height)
+        await pressButton('Paste a list')
+        await typeIn('long')
+        const before = await evalIn(win, `window.__paste.searches()`)
+        const look = await evalIn(
+          win,
+          TIMED(
+            `${button('Look up in library')}.click()`,
+            `document.querySelectorAll('.setlists tbody .p-row').length === 500`
+          )
+        )
+        const asked = (await evalIn(win, `window.__paste.searches()`)) - before
+        if (!look.finished) fault('long: the review of five hundred lines never opened')
+        await sleep(400)
+        const long = await evalIn(win, PASTE_SHAPE)
+        reportReview('long', long, null)
+        console.log(
+          `    lookup      ${look.ms}ms for 500 lines in ${asked} searches, longest gap between frames ${look.frame}ms`
+        )
+        if (long.rows !== 500) fault(`long: ${long.rows} rows for 500 lines`)
+        await shoot(`paste-long-${width}-${theme}`)
+
+        const tick = await evalIn(
+          win,
+          TIMED(
+            `document.querySelector('.setlists tbody .p-row input[type=checkbox]').click()`,
+            `document.querySelector('.setlists .review-line').textContent.includes('1 unticked')`
+          )
+        )
+        console.log(
+          `    tick        ${tick.ms}ms from the press to the count saying so, frame gap ${tick.frame}ms`
+        )
+        if (!tick.finished) fault('long: unticking a row did not change the count')
+        // Put it back, so what is added is what the paste should add.
+        await evalIn(
+          win,
+          `document.querySelector('.setlists tbody .p-row input[type=checkbox]').click(), 1`
+        )
+        await sleep(200)
+        const toAdd = (await evalIn(win, `window.__paste.longAdds`)).length
+        const addSays = await evalIn(
+          win,
+          `document.querySelector('.setlists .review-acts .btn.primary').textContent.trim()`
+        )
+        if (addSays !== `Add ${toAdd} charts`) {
+          fault(`long: the button says "${addSays}" and ${toAdd} charts should be going in`)
+        }
+        const add = await evalIn(
+          win,
+          TIMED(
+            `document.querySelector('.setlists .review-acts .btn.primary').click()`,
+            `!!document.querySelector('.setlists .done')`
+          )
+        )
+        if (!add.finished) fault('long: the add never finished')
+        await waitFor(
+          win,
+          `document.querySelectorAll('.setlists tbody .s-row').length === ${4 + toAdd}`,
+          {
+            what: 'the setlist with what was pasted in it'
+          }
+        )
+        await sleep(500)
+        const order = await evalIn(
+          win,
+          `JSON.stringify(window.__paste.titles().slice(4)) === JSON.stringify(window.__paste.longAdds)`
+        )
+        const onScreen = await evalIn(
+          win,
+          `JSON.stringify([...document.querySelectorAll('.setlists tbody .s-row .title')].slice(4).map((t) => t.textContent.trim())) === JSON.stringify(window.__paste.longAdds)`
+        )
+        const done = await evalIn(win, PASTE_SHAPE)
+        console.log(
+          `    add         ${add.ms}ms for ${toAdd} charts, longest gap between frames ${add.frame}ms; order as pasted: ${order && onScreen ? 'yes' : 'NO'}`
+        )
+        console.log(`    result      ${done.done}`)
+        if (!order) fault('long: the setlist does not hold the charts in the order pasted')
+        if (!onScreen) fault('long: the rows on screen are not in the order pasted')
+        check('after the add', done)
+        await shoot(`paste-done-${width}-${theme}`)
+      }
+    }
+
+    // Enter as the review opens. The keyboard is on the heading and not on Add, so a second
+    // Enter from a user who pressed it to look the list up adds nothing.
+    {
+      await open('four', THEMES[0], 1280, 800)
+      win.focus()
+      win.webContents.focus()
+      await pressButton('Paste a list')
+      await typeIn('mixed')
+      await evalIn(win, `${button('Look up in library')}.focus(), 1`)
+      const enter = async () => {
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' })
+        win.webContents.sendInputEvent({ type: 'char', keyCode: '\r' })
+        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' })
+        await sleep(300)
+      }
+      await enter()
+      await waitFor(win, reviewOpen, { what: 'the review opened from the keyboard' })
+      await sleep(300)
+      const on = await evalIn(
+        win,
+        `document.activeElement ? document.activeElement.textContent.trim() : null`
+      )
+      await enter()
+      await enter()
+      await sleep(400)
+      const still = await evalIn(win, reviewOpen)
+      const held = await evalIn(win, `window.__paste.titles().length`)
+      console.log(
+        `\nwindow 1280x800   enter\n  the review opened from the keyboard with focus on "${on}"; after two more presses of Enter the review is ${still ? 'still open' : 'GONE'} and the setlist holds ${held} charts`
+      )
+      if (!still || held !== 4) fault('Enter on arrival at the review added charts')
+    }
+
+    // Away and back. App tears a view down when another is shown, and Find on Chorus on a
+    // line of the review shows another, so a review has to survive its own link.
+    {
+      await open('four', THEMES[0], 1280, 800)
+      await pressButton('Paste a list')
+      await typeIn('mixed')
+      await pressButton('Look up in library')
+      await waitFor(win, reviewOpen, { what: 'the review to leave and come back to' })
+      const state = `(() => {
+        const rows = [...document.querySelectorAll('.setlists tbody .p-row')]
+        return {
+          says: rows.map((r) => r.dataset.status),
+          picked: rows[2] && rows[2].querySelector('select.pick') ? rows[2].querySelector('select.pick').selectedIndex : -1,
+          eighth: rows[7] ? rows[7].querySelector('.title').textContent.trim() : null
+        }
+      })()`
+      await sleep(300)
+      await evalIn(
+        win,
+        `(() => {
+          const rows = [...document.querySelectorAll('.setlists tbody .p-row')]
+          rows[0].querySelector('input[type=checkbox]').click()
+          const pick = rows[2].querySelector('select.pick')
+          pick.value = '1'
+          pick.dispatchEvent(new Event('change', { bubbles: true }))
+          return 1
+        })()`
+      )
+      await sleep(300)
+      const before = await evalIn(win, state)
+      await evalIn(win, `window.__paste.download('Master of Puppets', 'Metallica'), 1`)
+      await clickNav(win, 'Library')
+      await waitFor(
+        win,
+        `!!document.querySelector('.library h1') && !document.querySelector('.setlists')`,
+        {
+          what: 'the Library in place of the Setlists view'
+        }
+      )
+      await sleep(400)
+      await clickNav(win, 'Setlists')
+      await waitFor(win, reviewOpen, { what: 'the review, back as it was left' })
+      await waitFor(
+        win,
+        `document.querySelectorAll('.setlists tbody .p-row')[7].dataset.status !== 'none'`,
+        { what: 'the line whose chart arrived while away' }
+      )
+      await sleep(300)
+      const after = await evalIn(win, state)
+      const wanted = before.says.map((say, i) => (i === 7 ? 'add' : say))
+      console.log(
+        `\nwindow 1280x800   return\n  left with rows ${before.says.join(',')} and chart ${before.picked + 1} picked on line 3;\n  back with rows ${after.says.join(',')} and chart ${after.picked + 1} picked; line 8 was "${before.eighth}" and is "${after.eighth}"`
+      )
+      if (before.says[0] !== 'off') fault('return: unticking line 1 did not take before leaving')
+      if (JSON.stringify(after.says) !== JSON.stringify(wanted)) {
+        fault(
+          `return: the rows came back as ${after.says.join(',')} and should be ${wanted.join(',')}`
+        )
+      }
+      if (after.picked !== 1) fault('return: the chart chosen on line 3 did not come back chosen')
+      if (after.eighth !== 'Master of Puppets') {
+        fault('return: the line whose chart arrived while away still has no match')
+      }
+      check('return', await evalIn(win, PASTE_SHAPE))
+      await shoot('paste-return-1280-' + THEMES[0])
     }
   }
 
