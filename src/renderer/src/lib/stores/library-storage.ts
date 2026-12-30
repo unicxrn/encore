@@ -44,6 +44,12 @@ let inFlight: Promise<void> | null = null
 export function loadStorage(): Promise<void> {
   if (inFlight !== null) return inFlight
   storageLoading.set(true)
+  // The read is closed in a `.finally` on the promise and not in a `finally` inside it. An
+  // async function runs as far as its first await before it returns, so a call that throws
+  // where it stands (a bridge with no such channel) is caught and finished before the
+  // assignment below has happened. Clearing `inFlight` in there cleared nothing, the assignment
+  // then stored the finished read, and every later caller was handed it: one failed read and
+  // the figure could never be asked for again. A `.finally` callback always runs later.
   inFlight = (async () => {
     try {
       const answer = await encore().catalogStorage()
@@ -52,11 +58,11 @@ export function loadStorage(): Promise<void> {
       storageError.set(null)
     } catch (err) {
       storageError.set(err instanceof Error ? err.message : String(err))
-    } finally {
-      inFlight = null
-      storageLoading.set(false)
     }
-  })()
+  })().finally(() => {
+    inFlight = null
+    storageLoading.set(false)
+  })
   return inFlight
 }
 
