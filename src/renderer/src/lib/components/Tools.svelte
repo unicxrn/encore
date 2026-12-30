@@ -1137,7 +1137,7 @@
           ? 'Not checked yet'
           : brokenCount === 0
             ? 'Every chart plays'
-            : 'Will not play, or play wrong'
+            : 'Something is missing or wrong'
       )}
       {@render tile(
         'repairs',
