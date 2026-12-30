@@ -67,15 +67,7 @@ import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import {
-  clickNav,
-  evalIn,
-  exitOnFailure,
-  openExplore,
-  reached,
-  sleep,
-  waitFor
-} from './harness-lib.mjs'
+import { evalIn, exitOnFailure, openExplore, reached, sleep, waitFor } from './harness-lib.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 
