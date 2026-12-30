@@ -7,10 +7,15 @@ import type { ChartData } from '../api/enchor'
 import { get } from 'svelte/store'
 import {
   closePreview,
+  nowPlaying,
+  playerError,
+  playerState,
+  previewHost,
   progress,
   viewportMounted,
   viewportOwner
 } from '../stores/preview-controller'
+import { LANE_CROP_STYLE } from '../preview/lane-skin'
 import { favourites } from '../stores/favourites'
 import { setlists } from '../stores/setlists'
 
@@ -1103,9 +1108,10 @@ describe('Rail: the setlist button', () => {
 /**
  * The viewport hand-over, which is the one part of the rail that can break something outside it.
  *
- * `viewportMounted` is what PlayerBar reads to decide whether to cede its own transport, so a
- * rail that holds the viewport when it should not takes the bar's play button away. These pin
- * both ends of that: the rail takes the viewport on its first Play, and gives it back in both of
+ * Registering a viewport closes whatever preview is open, so a rail that held the viewport when
+ * it should not would stop the chart page's preview, or a queue playing in the player bar,
+ * every time a chart was selected. These pin both ends of that: the rail takes the viewport on
+ * its first Play and not before, and gives it back in both of
  * the ways it can stop being on screen. One is the window narrowing past the point where it is
  * drawn at all, which hides it and leaves it mounted. The other is being destroyed, which is
  * what App does when the panel is closed or the view is one that never draws it. App's own
@@ -1140,8 +1146,7 @@ describe('Rail: who holds the preview viewport', () => {
   /**
    * Step two documented this and left it: below the shell's breakpoint the rail is
    * `display: none`, so a window dragged under it while the rail was previewing left a chart
-   * playing behind a hidden column, with the player bar still ceding its transport to it and
-   * nothing on screen able to stop it.
+   * playing behind a hidden column, in a highway nobody could see.
    */
   it('gives the viewport back when the window narrows past the rail', async () => {
     render(Rail, {
@@ -1169,9 +1174,8 @@ describe('Rail: who holds the preview viewport', () => {
 
   /**
    * The panel is drawn on demand, so every way it leaves the screen above the breakpoint is App
-   * destroying it. A preview it had started has to go with it: nothing else on screen would be
-   * able to stop a chart playing in an element that no longer exists, and the player bar would
-   * go on ceding its transport to it.
+   * destroying it. A preview it had started has to go with it: the element it was drawn in no
+   * longer exists, and closing the panel on a chart is asking for that chart to stop.
    */
   it('gives the viewport back when the panel is destroyed', async () => {
     const { unmount } = render(Rail, {
@@ -1321,6 +1325,63 @@ describe('Rail: the highway with nothing playing', () => {
   })
 
   /**
+   * The crop, which is what makes the lane fill the frame and not stand in the middle of a
+   * black box. The player and the still lane are laid out in one box, taller than the frame and
+   * hung so the frame clips it. Both carry the same two declarations: a still lane in a
+   * different box from the player is a lane that jumps when Play is pressed.
+   *
+   * jsdom lays nothing out, so that the lane really does fill the frame is
+   * `scripts/measure-lane-skin.mjs`'s to say. This is that both boxes are the cropped one.
+   */
+  it('lays the player and the still lane out in the one cropped box', () => {
+    render(Rail, {
+      props: {
+        onOpenDetail: () => {},
+        onClose: () => {},
+        target: { kind: 'local', record: record() }
+      }
+    })
+    expect(document.querySelector('.rail .hw .viewport')?.getAttribute('style')).toBe(
+      LANE_CROP_STYLE
+    )
+    expect(lane().getAttribute('style')).toBe(LANE_CROP_STYLE)
+  })
+
+  /**
+   * The lane that waits is the lane that arrives. It was five frets whatever was selected, and
+   * with the lane filling its frame that is a drum chart losing a fifth of its width and all of
+   * its colours the moment Play is pressed.
+   */
+  it('draws the lane of the track the selects name', async () => {
+    const target = { kind: 'local' as const, record: record({ noteCounts: COUNTS }) }
+    render(Rail, { props: { onOpenDetail: () => {}, onClose: () => {}, target } })
+    const lanes = (): number => lane().querySelectorAll('svg.highway .lane').length
+    expect(lanes()).toBe(5)
+
+    const instrument = document.querySelectorAll('.picks select')[0] as HTMLSelectElement
+    await fireEvent.change(instrument, { target: { value: 'drums' } })
+    expect(lanes()).toBe(4)
+  })
+
+  /**
+   * The highway is a screen showing a game and is dark in every theme. The class is what gives
+   * the badge over the lane its light ink on a Light window, where the panel's own text is
+   * near-black and the badge would be dark on dark.
+   */
+  it('marks its frame as dark in every theme, for the badge drawn over the lane', () => {
+    render(Rail, {
+      props: {
+        onOpenDetail: () => {},
+        onClose: () => {},
+        target: { kind: 'local', record: record() }
+      }
+    })
+    const frame = document.querySelector('.rail .hw') as HTMLElement
+    expect(frame.classList.contains('fixed-dark')).toBe(true)
+    expect(frame.querySelector('.hwt')).toBeTruthy()
+  })
+
+  /**
    * The seconds between pressing Play and the first note, which on a chart fetched from Chorus
    * and unpacked is several of them. Before this the only sign was a mono OPENING… under the
    * transport; the lane is the thing being looked at, so the lane is what answers.
@@ -1366,8 +1427,109 @@ describe('Rail: the highway with nothing playing', () => {
 })
 
 /**
- * The rail's transport is the one the user actually reaches: the player bar cedes its own
- * whenever a viewport is registered, and a preview can only exist inside one.
+ * The line under the transport, which is the panel's live region and says only what nothing
+ * else on screen is saying.
+ *
+ * It used to echo the player's state while a preview was live: PLAYING under a button drawn as
+ * a pause glyph, beside a scrubber that was moving. It cost the column a row of its height to
+ * repeat the button.
+ */
+describe('Rail: the line under the transport', () => {
+  afterEach(() => {
+    closePreview()
+    viewportMounted.set(false)
+    viewportOwner.set(null)
+    previewHost.set(null)
+  })
+
+  const line = (): string => document.querySelector('.rail .state')?.textContent ?? 'no line'
+
+  /** The rail with its own preview live, in the state the player would have reported. */
+  async function live(state: string): Promise<void> {
+    render(Rail, {
+      props: {
+        onOpenDetail: () => {},
+        onClose: () => {},
+        target: { kind: 'local', record: record() }
+      }
+    })
+    await fireEvent.click(screen.getByRole('button', { name: 'Play preview' }))
+    // jsdom cannot load the player, so the open ends in an error. By then the rail holds the
+    // viewport and the chart is named, which is all `live` needs; the state is set by hand.
+    await waitFor(() => {
+      if (get(playerState) !== 'error') throw new Error('the open has not settled')
+    })
+    playerError.set(null)
+    playerState.set(state)
+    await tick()
+  }
+
+  it.each(['playing', 'paused', 'ended', 'ready'])(
+    'says nothing while its own preview is %s, which the button already shows',
+    async (state) => {
+      await live(state)
+      expect(get(nowPlaying)).not.toBeNull()
+      expect(line()).toBe('')
+    }
+  )
+
+  it('still says what went wrong', async () => {
+    await live('playing')
+    playerError.set('No guitar track at expert')
+    playerState.set('error')
+    await tick()
+    expect(line()).toBe('ERROR: No guitar track at expert')
+  })
+
+  it('stays in the document with nothing in it, because it is the live region', async () => {
+    await live('playing')
+    expect(document.querySelector('.rail .state')?.getAttribute('role')).toBe('status')
+  })
+
+  it('says where the preview is when the chart page has it', async () => {
+    render(Rail, {
+      props: {
+        onOpenDetail: () => {},
+        onClose: () => {},
+        target: { kind: 'local', record: record() }
+      }
+    })
+    viewportOwner.set(document.createElement('div'))
+    await tick()
+    expect(line()).toBe('PREVIEW IS ON THE CHART PAGE')
+  })
+
+  /**
+   * A queue entry playing in the player bar leaves no surface as the owner, so the rail knows
+   * the chart that is loaded is not its own: its still lane stays, its button offers Play, and
+   * it does not claim the chart page has a preview that is in the bar.
+   */
+  it('treats a queue playing in the player bar as not its own, and says nothing false about it', async () => {
+    render(Rail, {
+      props: {
+        onOpenDetail: () => {},
+        onClose: () => {},
+        target: { kind: 'local', record: record() }
+      }
+    })
+    nowPlaying.set({ title: 'Queued', artist: 'Someone', artUrl: null, track: 'Expert Guitar' })
+    playerState.set('playing')
+    previewHost.set('bar')
+    progress.set({ percent: 42, currentMs: 42_000, totalMs: 100_000 })
+    await tick()
+
+    expect(line()).toBe('')
+    expect(document.querySelector('.rail .hw .rest')?.classList.contains('gone')).toBe(false)
+    expect(screen.getByRole('button', { name: 'Play preview' })).toBeTruthy()
+    expect(
+      [...document.querySelectorAll('.rail .transport .time')].map((e) => e.textContent)
+    ).toEqual(['0:00', '0:00'])
+  })
+})
+
+/**
+ * The rail's transport, under the highway it drives. The player bar has one too and both are
+ * live at once: they read the same stores, so they are two views of one player.
  *
  * Widths and clipping are `scripts/measure-rail-panel.mjs`'s business. What is pinnable here is
  * the shape of the row and that both numbers and both moving parts read one value.

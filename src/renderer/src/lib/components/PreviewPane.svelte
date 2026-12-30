@@ -8,20 +8,22 @@
   import type { PreviewSource } from '../preview/player'
   import { encore } from '../stores/bridge'
   import {
-    chartMap,
+    chartMap as loadedMap,
     nowPlaying,
-    playerError,
-    playerState,
+    playerError as loadedError,
+    playerState as loadedState,
     playerVolume,
-    progress,
+    progress as loadedProgress,
     openPreview,
     registerViewport,
     seekTo,
     setPlayerVolume,
     toggleFullscreen,
-    togglePlay
+    togglePlay,
+    viewportOwner
   } from '../stores/preview-controller'
   import { settings } from '../stores/settings'
+  import { LANE_CROP_STYLE, instrumentType } from '../preview/lane-skin'
   import Highway from './Highway.svelte'
   import type { ChartTarget } from './Home.svelte'
 
@@ -122,6 +124,25 @@
     return el ? registerViewport(el) : undefined
   })
 
+  /**
+   * Whether the preview that is loaded is this pane's, which is no longer the same question as
+   * whether one is loaded.
+   *
+   * The pane registers its viewport when it mounts and used to read every controller store as
+   * its own from then on. Two things can take the preview from it while it is still on screen:
+   * the chart panel beside it pressing Play, and a queue starting in the player bar. Either way
+   * the chart that is loaded is somewhere else, and a pane that went on reading the stores
+   * would fade its still lane out over an empty box and run its scrubber for a chart it is not
+   * showing. `viewportOwner` stops being this element when that happens, exactly as it does for
+   * the panel, and everything below reads the stores through `live`.
+   */
+  const owns = $derived(viewportEl !== null && $viewportOwner === viewportEl)
+  const live = $derived(owns && $nowPlaying !== null)
+  const chartMap = $derived(live ? $loadedMap : null)
+  const playerState = $derived(live ? $loadedState : 'idle')
+  const playerError = $derived(live ? $loadedError : null)
+  const progress = $derived(live ? $loadedProgress : null)
+
   // Both go into `openPreview`, so `nowPlaying` and the player bar reading it get the stripped
   // name too: the bar and this pane name the same song and must say it the same way.
   const title = $derived(
@@ -172,6 +193,11 @@
     openError = null
     try {
       const source = await buildSource()
+      // Taken back, if the chart panel or the queue had it. Registering is what closes the
+      // preview that is playing elsewhere, and the effect above still holds the unregister:
+      // that one is guarded by this same element, so it gives back whichever registration is
+      // current when the pane goes away.
+      if (!owns && viewportEl !== null) registerViewport(viewportEl)
       await openPreview({
         title,
         artist,
@@ -194,12 +220,12 @@
   // selection when one is open, and otherwise just keep the local state for the
   // next Play press.
   function reopenIfOpen(): void {
-    if ($nowPlaying === null) return
+    if (!live) return
     void open()
   }
 
   function onPlayClick(): void {
-    if ($nowPlaying === null) void open()
+    if (!live) void open()
     else togglePlay()
   }
 
@@ -212,7 +238,7 @@
   }
 
   function onSeekClick(e: MouseEvent): void {
-    if ($nowPlaying === null) return
+    if (!live) return
     const fraction = seekFraction(e)
     if (fraction !== null) seekTo(fraction * 100)
   }
@@ -222,10 +248,10 @@
     setPlayerVolume(value, { persist: false })
   }
 
-  const isPlaying = $derived($playerState === 'playing')
-  const percent = $derived($progress?.percent ?? 0)
-  const currentMs = $derived($progress?.currentMs ?? 0)
-  const totalMs = $derived($progress?.totalMs ?? 0)
+  const isPlaying = $derived(playerState === 'playing')
+  const percent = $derived(progress?.percent ?? 0)
+  const currentMs = $derived(progress?.currentMs ?? 0)
+  const totalMs = $derived(progress?.totalMs ?? 0)
 
   // ─── seek-bar overlays ────────────────────────────────────────────────────
   // Everything below reads `totalMs`, which only becomes non-zero once the
@@ -244,7 +270,7 @@
   // decoded. The histogram is therefore drawn across the fraction of the bar its
   // buckets actually cover, rather than being stretched to fill it.
   const densityWidth = $derived(
-    $chartMap && totalMs > 0 ? Math.min(100, ($chartMap.lengthMs / totalMs) * 100) : 100
+    chartMap && totalMs > 0 ? Math.min(100, (chartMap.lengthMs / totalMs) * 100) : 100
   )
   // How far the playhead has got THROUGH THE HISTOGRAM, which is only
   // `densityWidth` of the bar. Clipping the played copy by `percent` directly
@@ -258,7 +284,7 @@
    * stays visibly silent instead of being smoothed into its neighbours.
    */
   const densityPath = $derived.by(() => {
-    const map = $chartMap
+    const map = chartMap
     if (!map || map.peak === 0) return ''
     const parts: string[] = ['M0,0']
     for (let i = 0; i < map.density.length; i++) {
@@ -272,7 +298,7 @@
   // Section markers that actually land on the bar. A chart whose sections run
   // past the audio would otherwise draw ticks outside the track.
   const sectionMarks = $derived.by(() => {
-    const map = $chartMap
+    const map = chartMap
     if (!map || totalMs <= 0) return []
     return map.sections
       .map((s, i) => ({
@@ -287,8 +313,8 @@
   // clue whether a chart genuinely has no sections or the markers just failed to
   // draw. `density` totals the notes because it counts every one of them.
   const chartSummary = $derived.by(() => {
-    const map = $chartMap
-    if (!map || $nowPlaying === null) return null
+    const map = chartMap
+    if (!map) return null
     const notes = map.density.reduce((sum, n) => sum + n, 0)
     const sections =
       map.sections.length > 0 ? `${map.sections.length} SECTIONS` : 'NO SECTION MARKERS'
@@ -302,7 +328,7 @@
     if (at === null || totalMs <= 0) return null
     const hoverMs = at * totalMs
     let found: string | null = null
-    for (const section of $chartMap?.sections ?? []) {
+    for (const section of chartMap?.sections ?? []) {
       if (section.msTime > hoverMs) break
       found = section.name
     }
@@ -387,15 +413,15 @@
 
   const currentLyric = $derived.by(() => {
     const lines = lyricLines
-    if (!showLyrics || lines === null || $nowPlaying === null || $progress === null) return null
+    if (!showLyrics || lines === null || progress === null) return null
     return lineAt(lines, currentMs)
   })
 
   const stateLine = $derived.by(() => {
     if (readingFiles) return 'READING CHART FILES…'
     if (openError) return `ERROR: ${openError}`
-    if ($playerError) return `ERROR: ${$playerError}`
-    switch ($playerState) {
+    if (playerError) return `ERROR: ${playerError}`
+    switch (playerState) {
       case 'loading':
       case 'seeking':
         return 'LOADING…'
@@ -493,13 +519,16 @@
            The class gives it Violet's tokens, so its own border is the dark one and it reads as
            the edge of a screen on a Light card and not as a light frame round a hole. -->
       <div class="screen fixed-dark">
-        <div class="viewport" bind:this={viewportEl}></div>
+        <!-- Taller than the frame and hung so the frame clips it, which is what makes the lane
+             fill the width: see `LANE_CROP_STYLE`. The still lane below is laid out in the
+             same box, so the two are the same picture. -->
+        <div class="viewport" style={LANE_CROP_STYLE} bind:this={viewportEl}></div>
         <!-- The still lane, over the viewport rather than inside it: `.viewport` is what the
              controller appends the player element into and Svelte never renders into it, and
              the player that lands there is opaque anyway. The same lane the rail draws, at the
              size this pane gives it. -->
-        <div class="rest" class:gone={$nowPlaying !== null}>
-          <Highway state={opening ? 'opening' : 'rest'} />
+        <div class="rest" class:gone={live} style={LANE_CROP_STYLE}>
+          <Highway state={opening ? 'opening' : 'rest'} type={instrumentType(instrument)} />
         </div>
         {#if currentLyric !== null}
           <!-- Keyed on the line so a new line remounts and replays the fade-in;
@@ -513,7 +542,7 @@
       <div class="transport">
         <button
           class="play"
-          class:accent={$nowPlaying !== null}
+          class:accent={live}
           disabled={opening}
           onclick={onPlayClick}
           aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
@@ -536,7 +565,7 @@
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
           class="seek"
-          class:disabled={$nowPlaying === null}
+          class:disabled={!live}
           onclick={onSeekClick}
           onmousemove={onSeekMove}
           onmouseleave={() => (hoverFraction = null)}
@@ -550,7 +579,7 @@
             <svg
               class="density"
               style:width="{densityWidth}%"
-              viewBox="0 0 {$chartMap?.density.length ?? 0} 1"
+              viewBox="0 0 {chartMap?.density.length ?? 0} 1"
               preserveAspectRatio="none"
               aria-hidden="true"
             >
@@ -575,7 +604,7 @@
         <span class="time mono">{totalMs > 0 ? msToTime(totalMs) : '0:00'}</span>
         <button
           class="chip"
-          disabled={$nowPlaying === null}
+          disabled={!live}
           onclick={toggleFullscreen}
           title="Fullscreen (F)"
           aria-label="Toggle fullscreen preview"
@@ -766,15 +795,26 @@
     gap: 12px;
     min-width: 0;
   }
+  /* The frame, and what crops the lane. `content-box` so the 16:9 is the picture's and the
+     border sits outside it: the crop is worked out for a 16:9 frame, and the two boxes below
+     are sized against this one's inside. */
   .screen {
     position: relative;
-  }
-  .viewport {
+    box-sizing: content-box;
     aspect-ratio: 16 / 9;
     background: var(--ground-0);
     border: 1px solid var(--border-1);
     border-radius: var(--radius);
     overflow: hidden;
+  }
+  /* The box the lane is projected in, which is not the frame: its height and how far it hangs
+     below the frame are `LANE_CROP_STYLE`, set inline on both of the elements that share it,
+     because they are numbers `highway.ts` works out and a stylesheet cannot import one. */
+  .viewport,
+  .rest {
+    position: absolute;
+    left: 0;
+    width: 100%;
   }
   /* Over the lower part of the highway, where the notes have already been hit,
      rather than the top where they appear. A scrim rather than a text shadow:
@@ -814,18 +854,10 @@
     width: 100%;
     height: 100%;
   }
-  /* Faded out rather than torn out, and clipped to the viewport's own corners because it sits
-     over it rather than in it. Inert to the pointer throughout, so the player's own clicks and
-     shortcuts land on the player. */
-  /* Inset by the viewport's border and not by nothing. `.screen` is the size of the viewport's
-     border box and the player element fills its content box, so a lane at inset 0 is drawn two
-     pixels wider and a pixel higher than the lane that replaces it. The rail's own frame carries
-     its border on the element outside both and needs no such offset. */
+  /* Faded out rather than torn out. Inert to the pointer throughout, so the player's own clicks
+     and shortcuts land on the player. It needs no corners or inset of its own: the frame carries
+     the border and the clip, and this is the same box the player is laid out in. */
   .rest {
-    position: absolute;
-    inset: 1px;
-    border-radius: var(--radius);
-    overflow: hidden;
     pointer-events: none;
     transition:
       opacity var(--t-med) var(--ease),

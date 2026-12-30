@@ -208,7 +208,11 @@ if (!process.argv.includes('--run')) {
  * CLAUDE.md records both invocations. The everyday one turns the GPU off, which leaves no WebGL
  * at all, so anything drawing a lane has to be launched the other way.
  */
-const NEEDS_WEBGL = new Set(['measure-lane-skin.mjs', 'measure-player-bar.mjs'])
+const NEEDS_WEBGL = new Set([
+  'measure-lane-skin.mjs',
+  'measure-player-bar.mjs',
+  'measure-queue.mjs'
+])
 const OFF = ['--disable-gpu', '--disable-software-rasterizer']
 const SOFTWARE = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader']
 

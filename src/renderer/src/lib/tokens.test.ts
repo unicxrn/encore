@@ -874,16 +874,6 @@ describe('themes: nothing escapes the tokens', () => {
     'Sidebar.svelte': {
       why: 'the Encore mark, drawn on the accent tile in the colours the icon files use',
       values: ['rgba(255, 255, 255, 0.5)', '#35c759', '#ff453a', '#ffd60a', '#0a84ff', '#ff9f0a']
-    },
-    // The four below are not sanctioned, they are owed. Each has a token waiting for it and is
-    // in a file that was being rebuilt when the themes landed.
-    'Rail.svelte': {
-      why: 'OWED: the highway badge wants --ground-0 mixed, the knob and the button --on-accent',
-      values: ['rgba(7, 6, 16, 0.75)', '#fff']
-    },
-    'App.svelte': {
-      why: 'OWED: the search field focus border wants --border-hover',
-      values: ['rgba(255, 255, 255, 0.2)']
     }
   }
 

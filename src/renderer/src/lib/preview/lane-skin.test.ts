@@ -11,6 +11,7 @@ import {
   SIX_FRET,
   drawHighwayTile,
   drawStrikeline,
+  instrumentType,
   laneColours,
   laneLayout,
   laneRails,
@@ -98,6 +99,38 @@ describe('the lane the package draws in', () => {
       expect(rails[0]).toBeGreaterThan(-layout.planeWidth / 2)
       expect(rails[rails.length - 1]).toBeLessThan(layout.planeWidth / 2)
     }
+  })
+})
+
+/**
+ * The still lane is drawn before anything is loaded, so before the package that owns this
+ * answer has been imported. The rule here is the package's own, and the list is every
+ * instrument key the app can name (`matrix.ts`), so a key added there without a lane here
+ * shows up as five frets where the package would draw three.
+ */
+describe('which lane an instrument is played on', () => {
+  it('gives every instrument the app names the lane the package gives it', () => {
+    const lanes = {
+      guitar: FIVE_FRET,
+      bass: FIVE_FRET,
+      keys: FIVE_FRET,
+      rhythm: FIVE_FRET,
+      guitarcoop: FIVE_FRET,
+      drums: DRUMS,
+      guitarghl: SIX_FRET,
+      bassghl: SIX_FRET,
+      rhythmghl: SIX_FRET,
+      guitarcoopghl: SIX_FRET
+    }
+    for (const [instrument, type] of Object.entries(lanes)) {
+      expect(instrumentType(instrument), instrument).toBe(type)
+    }
+  })
+
+  it('falls back to five frets for nothing and for a key it has never heard of', () => {
+    expect(instrumentType(null)).toBe(FIVE_FRET)
+    expect(instrumentType(undefined)).toBe(FIVE_FRET)
+    expect(instrumentType('theremin')).toBe(FIVE_FRET)
   })
 })
 

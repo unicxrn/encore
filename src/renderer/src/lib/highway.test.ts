@@ -6,13 +6,29 @@ import {
   HIGHWAY_HEIGHT,
   HIGHWAY_LINE_W,
   HIGHWAY_WIDTH,
+  HIGHWAY_FILL,
+  HIGHWAY_FRAME_ASPECT,
+  HIGHWAY_STRIKE_AT,
+  highwayCrop,
+  highwayCropStyle,
   highwayDepth,
+  highwayInFrame,
   highwayProject,
   highwayQuad,
+  highwayReach,
   highwayScale,
   highwayShape
 } from './highway'
-import { FIVE_FRET, laneLayout, laneRails } from './preview/lane-skin'
+import {
+  DRUMS,
+  FIVE_FRET,
+  LANE_CROP,
+  LANE_CROP_STYLE,
+  NOTE_SPAN,
+  SIX_FRET,
+  laneLayout,
+  laneRails
+} from './preview/lane-skin'
 
 /**
  * The still lane is the one picture in this app nothing else can check.
@@ -253,5 +269,141 @@ describe('the resting highway, as a drawing', () => {
     }
     // The nearest one is short of the strike line, so the four sit on the lane and not under it.
     expect(rows[rows.length - 1][0].y).toBeLessThan(shape.strike.y1)
+  })
+})
+
+/**
+ * The frame, which is the box a user sees and not the box the lane is projected in.
+ *
+ * The same arrangement as the projection above: the arithmetic is checked here to the number,
+ * and `scripts/measure-lane-skin.mjs` is what checks the arithmetic against the engine. It lays
+ * the real player and the real still lane out with these two declarations and reads the lane's
+ * width back off the pixels of each: 79.2% of the frame for both at the chart panel's size,
+ * against the 78.75% this asks for, the difference being the rail's own width.
+ */
+describe('the crop, which is what makes the lane fill its frame', () => {
+  const NONE = { height: 1, above: 0, below: 0 }
+  const TYPES = [
+    ['five-fret', FIVE_FRET],
+    ['drums', DRUMS],
+    ['six-fret', SIX_FRET]
+  ] as const
+
+  it('puts the five-fret lane where the design draws it', () => {
+    const reach = highwayReach(lane, LANE_CROP, NOTE_SPAN)
+    // 252 of 320 across at the strike line, and the strike line 164 of 190 down.
+    expect(reach.lane[1] - reach.lane[0]).toBeCloseTo(HIGHWAY_FILL, 9)
+    expect(reach.strike).toBeCloseTo(HIGHWAY_STRIKE_AT, 9)
+    expect(HIGHWAY_FILL).toBeCloseTo(0.7875, 9)
+    expect(HIGHWAY_STRIKE_AT).toBeCloseTo(0.8631579, 6)
+  })
+
+  /**
+   * The before and the after, in the one number the change is for.
+   *
+   * Uncropped is the box the package's camera draws, which is what both lanes were laid out in
+   * until the frame cropped them. If the lane ever stops being the 36% it was, the camera has
+   * moved, and the crop built on it is wrong by as much.
+   */
+  it('more than doubles how much of the frame the lane takes, for all three lanes', () => {
+    const width = (type: number, crop: typeof NONE): number => {
+      const { lane: span } = highwayReach(laneLayout(type), crop, NOTE_SPAN)
+      return span[1] - span[0]
+    }
+    expect(width(FIVE_FRET, NONE)).toBeCloseTo(0.3602, 4)
+    expect(width(FIVE_FRET, LANE_CROP)).toBeCloseTo(0.7875, 4)
+    expect(width(DRUMS, NONE)).toBeCloseTo(0.2882, 4)
+    expect(width(DRUMS, LANE_CROP)).toBeCloseTo(0.63, 4)
+    expect(width(SIX_FRET, NONE)).toBeCloseTo(0.2161, 4)
+    expect(width(SIX_FRET, LANE_CROP)).toBeCloseTo(0.4725, 4)
+    for (const [, type] of TYPES) {
+      expect(width(type, LANE_CROP) / width(type, NONE)).toBeCloseTo(LANE_CROP.height, 9)
+    }
+  })
+
+  it('is the box the two numbers imply, and nothing chosen by eye', () => {
+    // The lane at the strike line is a fixed number of box heights, so the fill fixes the
+    // height; the strike line is a fixed fraction down the box, so its place fixes the hang.
+    const pitch = lane.centres[1] - lane.centres[0]
+    const laneAtStrike = (pitch * lane.centres.length * highwayScale(-1)) / HIGHWAY_HEIGHT
+    const strikeDown = highwayProject(0, -1).y / HIGHWAY_HEIGHT
+
+    expect(LANE_CROP.height).toBeCloseTo((HIGHWAY_FILL * HIGHWAY_FRAME_ASPECT) / laneAtStrike, 12)
+    expect(LANE_CROP.above).toBeCloseTo(strikeDown * LANE_CROP.height - HIGHWAY_STRIKE_AT, 12)
+    expect(LANE_CROP.above + 1 + LANE_CROP.below).toBeCloseTo(LANE_CROP.height, 12)
+    // The numbers themselves, so a change to either input shows up as a change here.
+    expect(LANE_CROP.height).toBeCloseTo(2.1863448, 6)
+    expect(LANE_CROP.below).toBeCloseTo(0.056983, 6)
+    expect(LANE_CROP).toEqual(highwayCrop(lane))
+  })
+
+  it('is handed to a frame as a height and a hang, in percentages of the frame', () => {
+    expect(LANE_CROP_STYLE).toBe('height: 218.6345%; bottom: -5.6983%;')
+    expect(highwayCropStyle(NONE)).toBe('height: 100%; bottom: 0%;')
+  })
+
+  /**
+   * The check that one crop serves all three lanes.
+   *
+   * It is worked out for five frets, the widest lane the package draws. Drums and the six-fret
+   * guitars are narrower and are drawn off centre, so whether they fit is a question and not a
+   * corollary, and the widest note is wider than any lane: an open note or a kick is laid
+   * across the whole note span.
+   */
+  it.each(TYPES)('keeps the %s lane, its frets and its widest note inside the frame', (_, type) => {
+    const reach = highwayReach(laneLayout(type), LANE_CROP, NOTE_SPAN)
+
+    for (const x of [...reach.lane, ...reach.notes, reach.frets.left, reach.frets.right]) {
+      expect(x).toBeGreaterThan(0)
+      expect(x).toBeLessThan(1)
+    }
+    expect(reach.strike).toBeGreaterThan(0)
+    expect(reach.frets.bottom).toBeLessThan(1)
+    // The lane narrows going away, so if it fits at the strike line it fits above it.
+    expect(reach.laneAtTop[0]).toBeGreaterThan(reach.lane[0])
+    expect(reach.laneAtTop[1]).toBeLessThan(reach.lane[1])
+  })
+
+  /**
+   * What the crop costs, stated rather than discovered.
+   *
+   * The frame's top edge cuts the far end of the lane off, so a note is first seen about half
+   * way down the lane's depth instead of at its horizon. Uncropped, the whole depth is in the
+   * frame and the top 41% of the frame is the black above the horizon.
+   */
+  it('shows the near half of the lane, where it showed all of it and a strip of nothing', () => {
+    expect(highwayReach(lane, LANE_CROP, NOTE_SPAN).depthShown).toBeCloseTo(0.5187, 4)
+    expect(highwayReach(lane, NONE, NOTE_SPAN).depthShown).toBe(1)
+  })
+
+  /**
+   * Why there is one crop and not one per instrument.
+   *
+   * Scaling each lane to the same width looks like the obvious thing. Worked out with the same
+   * arithmetic, it shows a drum chart a third of its lane and a six-fret chart a fifth, and the
+   * widest note then runs off both sides of the frame.
+   */
+  it('would cut the narrower lanes down to a glimpse if each were scaled to fill', () => {
+    const drums = highwayReach(laneLayout(DRUMS), highwayCrop(laneLayout(DRUMS)), NOTE_SPAN)
+    const six = highwayReach(laneLayout(SIX_FRET), highwayCrop(laneLayout(SIX_FRET)), NOTE_SPAN)
+    expect(drums.depthShown).toBeLessThan(0.34)
+    expect(six.depthShown).toBeLessThan(0.21)
+    expect(drums.notes[0]).toBeLessThan(0)
+    expect(six.notes[1]).toBeGreaterThan(1)
+  })
+
+  it('maps the projected box onto the frame, edge for edge', () => {
+    // The strike line's row, by the general mapping rather than by `highwayReach`.
+    expect(highwayInFrame(0, -1, LANE_CROP).y).toBeCloseTo(HIGHWAY_STRIKE_AT, 9)
+    // Uncropped, the frame is the box: a point lands where the projection put it.
+    const p = highwayProject(0.3, 0.2)
+    const f = highwayInFrame(0.3, 0.2, NONE)
+    expect(f.y).toBeCloseTo(p.y / HIGHWAY_HEIGHT, 12)
+    expect(f.x).toBeCloseTo(
+      0.5 + (p.x - HIGHWAY_WIDTH / 2) / HIGHWAY_HEIGHT / HIGHWAY_FRAME_ASPECT,
+      12
+    )
+    // The centre line does not move, whatever the crop.
+    expect(highwayInFrame(0, 0.5, LANE_CROP).x).toBeCloseTo(0.5, 12)
   })
 })
