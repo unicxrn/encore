@@ -6,7 +6,7 @@
  *     SIZE=1121x800 node_modules/electron/dist/electron scripts/measure-advanced-panel.mjs
  *     BAND=on node_modules/electron/dist/electron scripts/measure-advanced-panel.mjs
  *
- * A sibling of measure-explore-header.mjs, which measures the row of chips this panel drops out
+ * A sibling of measure-explore-header.mjs, which measures the filter row this panel drops out
  * of. The jsdom tests cannot answer any of this: they apply no CSS and compute no layout, so
  * every control is zero pixels wide, no column resolves and no row wraps. This runs the built
  * renderer in an offscreen window, which is never shown on any desktop, and reads the geometry
@@ -35,15 +35,17 @@
  *              height, not a row count: this run reaches no network, so Explore's list is an empty
  *              box of the right size and nothing here can say how many rows or cards fit in it.
  *
- * The widths worth passing are the ones the shell supports. The window minimum is 960px and the
- * rail is 374px wide and appears above 1120px, so the view column is 722px at a 960px window and
- * 882px at 1120px, and then drops to 509px at 1121px when the rail takes its share back. 1121 is
- * the narrowest this panel is ever asked to be, and it is not the smallest window. `railOn` in
- * the output says which side of that line the run landed on, read off the rail's own computed
- * display rather than from the number, the way `railOnScreen` does.
+ * The widths worth passing are the ones the shell supports. The window minimum is 960x600, the
+ * sidebar is 212px and the chart panel is 374px, drawn only while a chart is selected and only
+ * above 1120px. So the view column is 748px at a 960px window and 908px at 1120px, and at 1121px
+ * either 909px or, with the chart panel open, 535px. That last one is the narrowest this panel
+ * is ever asked to be, and it is not the smallest window. `railOn` in the output says whether
+ * the chart panel was drawn, read off its own computed display, the way `railOnScreen` does.
  *
- *     BAND=on   choose an instrument first, which is what turns the intensity pair live and
- *               swaps its "pick an instrument" note for the instrument's name
+ *     BAND=on    choose an instrument first, which is what turns the intensity pair live and
+ *                swaps its "pick an instrument" note for the instrument's name
+ *     RAIL=open  select a chart first, so the chart panel is beside the view. This is the leg
+ *                that reaches the 535px view, and it needs the first search to have answered.
  *
  * Both states are worth measuring: off, the intensity row carries a note no other row has; on,
  * it carries the instrument's name, and "Guitar co-op" is the longest of those.
@@ -221,7 +223,7 @@ const SHAPE = `(() => {
     viewWidth: Math.round(main.getBoundingClientRect().width),
     railOn: rail !== null && getComputedStyle(rail).display !== 'none',
     panelHeight: Math.round(panelBox.height),
-    // The whole header block: the search box, the filter row and the panel under them.
+    // The whole header block: the filter row and the panel under it.
     headerHeight: Math.round(panelBox.bottom - top),
     listHeight: table === null ? 0 : Math.round(table.getBoundingClientRect().height),
     columnCount,
@@ -260,11 +262,12 @@ app.whenReady().then(async () => {
   if (band) {
     // The intensity pair is off until an instrument is chosen, so its live width is only
     // reachable through the filter row's own control. Co-op (GHL) is the longest instrument
-    // name, which is what the row's "rated for ..." note has to fit.
+    // name, which is what the row's "rated for ..." note has to fit; it is one of the six in
+    // the list at the end of the instrument segments.
     await evalIn(
       win,
       `(() => {
-        const el = document.querySelector('[aria-label="Filter by instrument"]')
+        const el = document.querySelector('[aria-label="More instruments"]')
         el.value = 'guitarcoopghl'
         el.dispatchEvent(new Event('change', { bubbles: true }))
         return 1
@@ -272,12 +275,30 @@ app.whenReady().then(async () => {
     )
   }
 
-  // The panel is shut until it is asked for, which is the point of the button. Both the asking
-  // and the instrument above land in stores, so the round trip is what puts either on screen;
-  // `remount` in harness-lib.mjs says why.
-  await waitFor(win, `document.querySelector('.adv')`, { what: "Explore's advanced button" })
-  await evalIn(win, `document.querySelector('.adv').click(), 1`)
-  await remount(win, 'Explore')
+  const railOpen = process.env.RAIL === 'open'
+  if (railOpen) {
+    // The chart panel is drawn only while a chart is selected, so a row has to exist to press.
+    await waitFor(win, `document.querySelector('.table .name')`, {
+      what: 'a row in Explore to select'
+    })
+    await evalIn(win, `document.querySelector('.table .name').click(), 1`)
+    await waitFor(win, `document.querySelector('.rail .head')`, {
+      what: 'the chart panel beside the view',
+      timeoutMs: 8000
+    })
+  }
+
+  // The panel is shut until it is asked for: Filter, then the last entry of the menu it opens.
+  // Both the asking and the instrument above land in stores; the round trip is kept for the
+  // reason `remount` in harness-lib.mjs gives.
+  const filter = `document.querySelector('.filters button[aria-controls="filter-menu"]')`
+  await waitFor(win, filter, { what: "Explore's Filter button" })
+  await evalIn(win, `${filter}.click(), 1`)
+  await waitFor(win, `document.querySelector('.filters .menu-item.all')`, {
+    what: 'Advanced search in the Filter menu'
+  })
+  await evalIn(win, `document.querySelector('.filters .menu-item.all').click(), 1`)
+  if (!railOpen) await remount(win, 'Explore')
   await waitFor(win, `document.querySelector('#advanced-panel')`, {
     what: "Explore's advanced panel"
   })

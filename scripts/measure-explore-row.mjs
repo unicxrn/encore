@@ -3,57 +3,62 @@
  *
  *     npm run build
  *     node_modules/electron/dist/electron scripts/measure-explore-row.mjs
- *     SIZE=1121x800 node_modules/electron/dist/electron scripts/measure-explore-row.mjs
+ *     SIZES=1121x800 node_modules/electron/dist/electron scripts/measure-explore-row.mjs
  *
  * The jsdom tests cannot answer any of this: they apply no CSS and compute no layout, so every
  * row is zero pixels tall, nothing ellipsises and nothing can overflow. This runs the built
  * renderer in an offscreen window, which is never shown on any desktop but keeps producing
  * frames, and reads the geometry back out.
  *
- * The four questions, and why each one is here rather than in a test:
+ * One run sweeps every width, with the chart panel shut and then open, over the rows one search
+ * drew: the window is resized between measurements. It used to take a width per run, which was
+ * a request per width against a budget of 50 a minute.
  *
- *   clipped     Text cut off by its own box. `scrollWidth > clientWidth` on an element with
- *               `text-overflow: ellipsis` is what an ellipsis actually is, and the step before
- *               this one found labels ellipsised at 71px that every test called fine.
+ * The questions, and why each one is here rather than in a test:
+ *
  *   heights     Rows of one height. A list whose rows disagree by a few pixels is a list the
- *               eye stumbles down, and the two causes are an image sized from its column and a
- *               badge that wraps. Both are invisible until something is measured.
- *   pips        The difficulty column staying inside its track. Eighteen 3px bars plus their
- *               gaps is a fixed width, and a grid track is not, so this compares the two.
+ *               eye stumbles down. Which fold is in force is read off the same number: a row
+ *               is one line while the view has room and two below that.
+ *   visible     How many whole rows are on screen, which is the unit a taller row is paid in.
+ *   song        The column the title lives in, narrowest first: that is the row that decides
+ *               whether a title fits. `name` is the title's own box inside it.
+ *   charter     The one fact with no bound on its length, so the one that gives way.
+ *   parts       The instrument chips. A row draws one for each part the chart has and none for
+ *               one it lacks, so the count runs from none to five, and the chips must never be
+ *               squeezed: a chip narrower than its text is a rating nobody can read.
+ *   action      The one control on the row, against the fixed track it sits in. Download and
+ *               In library are both on screen, because the preload owns every fourth chart.
+ *   health      The marks Chorus's findings draw, which are words now and take room on the
+ *               title's line. Counted, and checked for being cut.
+ *   tick box    The selection box over the cover, which is drawn only under the pointer, on
+ *               focus or once ticked. Its computed opacity is read at rest and again after one
+ *               is ticked, because that rule is CSS and no test can see it.
+ *   clipped     Text cut off by its own box. `scrollWidth > clientWidth` on an element with
+ *               `text-overflow: ellipsis` is what an ellipsis actually is.
+ *   overlaps    Two cells of one row drawn over each other, and a cell past the row's own
+ *               edge. Neither is an ellipsis and neither shows up as one.
  *   sideways    `.table` scrolling horizontally, which is what a grid track with an automatic
  *               minimum does to a row holding a long title.
- *   cover       The one fixed box in the row, and the thing that used to set its height.
- *   song        The column the difficulty column is taken out of, narrowest first: that is the
- *               row that decides whether a title fits.
- *   title       The box the chart's name gets, and `charter` the box beside it. These are what
- *               a wider difficulty column is paid for, and `clipped` alone does not report a
- *               price: a title that lost 74px and has not started ellipsising yet is still a
- *               title that lost 74px, and the next long name is where that shows.
- *   band        The badges under the subtitle, and how many lines they take. The set is not
- *               fixed per chart, so a band that wraps on some rows and not others is a list of
- *               two row heights, which is the thing the eye stumbles down.
  *   bar         The results bar over the list, which is one line until a sentence appears in it.
  *
- * The widths worth passing are the ones the shell supports. The window minimum is 960px and the
- * rail is 374px wide and appears above 1120px, so the view column is 722px at a 960px window,
- * 882px at 1120px, and then drops to 509px at 1121px when the rail takes its share back. 1121
- * is the narrowest this row is ever asked to be, and it is not the smallest window. 1280, 1600
- * and 1920 are the three above it, and they are where the row's two folds are crossed: the
- * difficulty comes back up beside the song at 800px of column, and the index at 900px.
+ * The widths are the ones the shell changes shape at. The sidebar is 212px and the chart panel
+ * is 374px, drawn only while a chart is selected and only above 1120px, so the view is 748px at
+ * the 960px minimum window, 908px at 1120px, and at 1121px either 909px or, with the panel
+ * open, 535px. 1280, 1600 and 1920 are the three above it.
  *
- *     VIEW=grid       the same list as cards
- *     VIEW=installed  the Installed list, which draws the same difficulty component
+ *     SIZES=960x800,1280x800   the windows to sweep, comma separated
+ *     PANEL=closed|open|both   which panel states to measure. Both by default.
+ *     VIEW=grid                the same list as cards
+ *     VIEW=installed           the Library list, which draws the other form of the same
+ *                              difficulty component and has to be left drawing it correctly
+ *     SHOTS=<dir>              write a PNG of every state measured into that directory
+ *     RENDERER=<index.html>    measure another build
  *
  * After the rows, one more question, and it is the reason the widths above are the widths: where
- * does a click on a row actually land. Explore's destination is the preview rail, and the rail is
- * `display: none` below 1120px, so the same click has to reach the chart page there instead.
- * `LANDING` reads which of the two happened, off the same window the rows were just measured in,
- * and reports the rail's action row with it: the way through to the chart page lives in that row
- * and has to fit beside the action already in it.
- *
- * Installed is here because it shares `DiffPips` with Explore, and a component whose width is
- * fixed has to be checked against every track it is dropped into, not just the one it was
- * written for. It reads a stubbed catalogue, never the user's.
+ * does a click on a row actually land. Explore's destination is the chart panel, and there is no
+ * panel at or below 1120px, so the same click has to reach the chart page there instead.
+ * `LANDING` reads which of the two happened, at the narrowest width in the sweep and at the
+ * widest, and reports the panel's action row with it.
  *
  * What it touches: the live Chorus Encore API, one request against a budget of 50 a minute, and
  * a throwaway user-data directory. Not the catalogue, not the library, not settings: the
@@ -64,11 +69,26 @@ import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { clickNav, evalIn, exitOnFailure, openExplore, sleep, waitFor } from './harness-lib.mjs'
+import {
+  clickNav,
+  evalIn,
+  exitOnFailure,
+  openExplore,
+  reached,
+  sleep,
+  waitFor
+} from './harness-lib.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 
-const [width, height] = (process.env.SIZE || '1280x800').split('x').map(Number)
+const SIZES = (process.env.SIZES || '960x800,1120x800,1121x800,1280x800,1600x800,1920x800')
+  .split(',')
+  .map((size) => size.trim().split('x').map(Number))
+const PANEL = process.env.PANEL || 'both'
+const VIEW = process.env.VIEW || 'list'
+const SHOTS = process.env.SHOTS || ''
+const RENDERER = process.env.RENDERER || path.join(here, '..', 'out', 'renderer', 'index.html')
+
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'encore-measure-'))
 const preloadPath = path.join(scratch, 'preload.cjs')
 fs.writeFileSync(
@@ -130,7 +150,8 @@ const answers = {
   catalogFacets: () => ({ artists: [], genres: [], charters: [], years: [] }),
   playSummaries: () => [],
   playLifetime: () => ({ available: false, reason: 'noFile', entries: [] }),
-  existsByMeta: (keys) => (Array.isArray(keys) ? keys.map(() => false) : []),
+  // Every fourth chart is owned, so both states of the row's action are on screen to measure.
+  existsByMeta: (keys) => (Array.isArray(keys) ? keys.map((_, i) => i % 4 === 3) : []),
   downloadList: () => [],
   favouritesList: () => [],
   setlistsList: () => [],
@@ -142,7 +163,7 @@ window.encore = new Proxy(
   {
     get(_target, key) {
       if (typeof key !== 'string') return undefined
-      // The row's health dot reads this synchronously rather than over IPC, so it has to be a
+      // The row's health mark reads this synchronously rather than over IPC, so it has to be a
       // value and not a promise-returning function like everything else here.
       if (key === 'platform') return process.platform
       if (key.startsWith('on')) return () => () => {}
@@ -169,8 +190,6 @@ const SHAPE = `(() => {
   // How many lines a wrapping flex row actually took. Not the number of distinct tops: items of
   // different heights on one line have different tops, and counting those reports every row of
   // chips as two. A new line starts where an item begins at or below the bottom of the last one.
-  // A child folded away by a container query still has a rect, at 0x0 in the corner, and it
-  // would otherwise be counted as a line of its own. Only what is drawn takes a line.
   const lineCount = (items) => {
     const boxes = items
       .map((el) => el.getBoundingClientRect())
@@ -184,18 +203,32 @@ const SHAPE = `(() => {
     }
     return lines
   }
+  const drawn = (el) => {
+    if (!el) return false
+    const b = el.getBoundingClientRect()
+    return b.width > 0 && b.height > 0
+  }
+  const round = (n) => Math.round(n)
   const main = document.querySelector('.main') || document.querySelector('.library')
   const table = document.querySelector('.table')
+  const tableBox = table.getBoundingClientRect()
   const rows = [...document.querySelectorAll('.table .row, .table .card')]
-  const heights = [...new Set(rows.map(r => Math.round(r.getBoundingClientRect().height)))]
+  const heights = [...new Set(rows.map(r => round(r.getBoundingClientRect().height)))].sort((a, b) => a - b)
   // How many rows at each height, not just which heights exist: one tall row among twenty-four is
   // a different fact from half the list being tall, and only the counts tell the two apart.
-  const heightCounts = heights.map((h) => h + 'px x' + rows.filter((r) => Math.round(r.getBoundingClientRect().height) === h).length)
+  const heightCounts = heights.map((h) => h + 'px x' + rows.filter((r) => round(r.getBoundingClientRect().height) === h).length)
+
+  // Whole rows: the ones whose bottom edge is inside the list's box, counted by distinct tops so
+  // a line of cards is one row.
+  const whole = rows.filter((row) => {
+    const box = row.getBoundingClientRect()
+    return box.top >= tableBox.top - 1 && box.bottom <= tableBox.bottom + 1
+  })
 
   // Every element that CAN ellipsise, grouped by class, with the narrowest box any of them got
   // and how many actually ran out of room. An ellipsis on a 60-character title in a 280px box is
-  // the feature working; the same ellipsis in a 71px box is the defect the last step found, and
-  // only the box width separates the two.
+  // the feature working; the same ellipsis in a 71px box is a defect, and only the box width
+  // separates the two.
   const boxes = {}
   for (const row of rows) {
     for (const el of row.querySelectorAll('*')) {
@@ -203,9 +236,6 @@ const SHAPE = `(() => {
       const cls = el.className.toString().split(' ')[0]
       const seen = boxes[cls] || (boxes[cls] = { cls, narrowest: Infinity, of: 0, clipped: 0, says: '' })
       seen.of++
-      // Only a box that ran out of room counts toward the narrowest. A flex item sized from
-      // its own content is as wide as its text when nothing is squeezing it, so a short title
-      // in a roomy row reports a small box and means nothing by it.
       if (el.scrollWidth - el.clientWidth > 1) {
         seen.clipped++
         if (el.clientWidth < seen.narrowest) {
@@ -219,12 +249,12 @@ const SHAPE = `(() => {
   // Why the rows are the heights they are: for each distinct height, one row's tallest child.
   const byHeight = {}
   for (const row of rows) {
-    const h = Math.round(row.getBoundingClientRect().height)
+    const h = round(row.getBoundingClientRect().height)
     if (byHeight[h]) continue
     let tallest = null
     for (const el of row.children) {
       if (getComputedStyle(el).display === 'none') continue
-      const box = Math.round(el.getBoundingClientRect().height)
+      const box = round(el.getBoundingClientRect().height)
       if (!tallest || box > tallest.box) {
         tallest = { box, cls: el.className.toString().split(' ')[0] }
       }
@@ -232,132 +262,159 @@ const SHAPE = `(() => {
     byHeight[h] = tallest
   }
 
-  // The health marks actually drawn. Nothing on a clean chart is the rule, so what is checked is
-  // that the ones with something to say got a mark and that the empty track still holds its
-  // column open: a health cell that collapsed would step every row after it sideways.
-  const health = rows.map((row) => {
-    const cell = row.querySelector('.health')
-    if (!cell) return null
+  // The widths one cell took across the rows, whether or not it ran out of room. A box folded
+  // away has no width and is left out rather than reported as zero.
+  const cell = (sel) => {
+    const found = rows
+      .map((row) => row.querySelector(sel))
+      .filter(drawn)
+      .map((el) => round(el.getBoundingClientRect().width))
+    return found.length ? { min: Math.min(...found), max: Math.max(...found), of: found.length } : null
+  }
+
+  // The instrument marks: how many each row draws, and whether any of them was squeezed. A chip
+  // is as wide as its text plus its padding, so one narrower than its own content was shrunk.
+  // The icon form Library draws is a fixed 34px group in a fixed track, and is reported against
+  // that track instead.
+  const partRows = rows.map((row) => {
+    const host = row.querySelector('.parts, .c-parts, .diffs')
+    if (!host) return null
+    const parts = [...host.querySelectorAll('.part')]
+    const span = parts.length
+      ? round(Math.max(...parts.map((p) => p.getBoundingClientRect().right)) - Math.min(...parts.map((p) => p.getBoundingClientRect().left)))
+      : 0
     return {
-      track: Math.round(cell.getBoundingClientRect().width),
-      marked: !!cell.querySelector('.dot')
+      count: parts.length,
+      track: round(host.getBoundingClientRect().width),
+      span,
+      squeezed: parts.filter((p) => p.scrollWidth - p.clientWidth > 1).length,
+      lines: lineCount(parts),
+      says: parts.map((p) => (p.textContent || '').trim().replace(/\\s+/g, ' ')).join(' ')
     }
   }).filter(Boolean)
+  const counts = partRows.map((p) => p.count)
+  const fullest = partRows.slice().sort((a, b) => b.count - a.count)[0] || null
 
-  // The difficulty column against its own track. The pips are fixed at 3px with 2px gaps and
-  // 6px between the three parts, so a track that shrank under them would clip silently.
-  const pips = rows.map((row) => {
-    const cell = row.querySelector('.diffs, .c-diffs')
-    if (!cell) return null
-    const parts = [...cell.querySelectorAll('.part')]
-    const drawn = parts.length ? Math.round(
-      parts[parts.length - 1].getBoundingClientRect().right - parts[0].getBoundingClientRect().left
-    ) : 0
-    return { track: Math.round(cell.getBoundingClientRect().width), drawn, parts: parts.length }
+  // The one action, against the track it sits in.
+  const acts = rows.map((row) => {
+    const host = row.querySelector('.act, .c-foot')
+    if (!host || !host.firstElementChild) return null
+    return {
+      track: round(host.getBoundingClientRect().width),
+      width: round(host.firstElementChild.getBoundingClientRect().width),
+      says: (host.textContent || '').trim().replace(/\\s+/g, ' ')
+    }
   }).filter(Boolean)
+  const actKinds = [...new Set(acts.map((a) => a.says))].map((says) => {
+    const of = acts.filter((a) => a.says === says)
+    return { says, of: of.length, width: Math.max(...of.map((a) => a.width)), track: Math.min(...of.map((a) => a.track)) }
+  })
 
-  // The cover, which is the one fixed box in the row and the one the row's height used to be
-  // set by. Every row has to agree about it: a cover sized from its column is a cover that
-  // changes the row's height when the column does.
-  // .thumb is Installed's class for the same box Explore calls .cover. Both are here because
-  // the two lists are asked the same question and answered it with different names; without the
-  // second selector this line reported nothing at all for Installed, at every width.
+  // The health marks actually drawn. Nothing on a clean chart is the rule, so what is checked is
+  // that the ones with something to say are whole: a mark cut in half reads as a different word.
+  const marks = rows.flatMap((row) => [...row.querySelectorAll('.health')]).filter(drawn)
+  const marksCut = marks.filter((mark) => {
+    const host = mark.closest('.marks, .c-by')
+    if (!host) return false
+    return mark.getBoundingClientRect().right > host.getBoundingClientRect().right + 1
+  }).length
+
+  // The tick box over the cover: what a real engine computes for it, at rest.
+  const picks = rows.map((row) => row.querySelector('.pick')).filter(Boolean)
+  const pickOpacity = [...new Set(picks.map((p) => getComputedStyle(p).opacity + (p.checked ? ' ticked' : '')))]
+  const pickBox = picks.length ? round(picks[0].getBoundingClientRect().width) + 'x' + round(picks[0].getBoundingClientRect().height) : null
+  // Where it sits: inside the cover, which is the thing it is drawn over.
+  const pickInCover = picks.length
+    ? picks.every((p) => {
+        const art = p.parentElement.querySelector('.cover, .art')
+        if (!art) return false
+        const a = art.getBoundingClientRect()
+        const b = p.getBoundingClientRect()
+        return b.left >= a.left && b.top >= a.top && b.right <= a.right && b.bottom <= a.bottom
+      })
+    : null
+
+  // Two cells of one row drawn over each other, or a cell reaching past the row's own box.
+  let overlaps = 0
+  let pastEdge = 0
+  for (const row of rows) {
+    const rowBox = row.getBoundingClientRect()
+    const kids = [...row.children].filter(drawn).map((el) => el.getBoundingClientRect())
+    for (const k of kids) {
+      if (k.right > rowBox.right + 1 || k.left < rowBox.left - 1) pastEdge++
+    }
+    for (let i = 0; i < kids.length; i++) {
+      for (let j = i + 1; j < kids.length; j++) {
+        const a = kids[i]
+        const b = kids[j]
+        const x = Math.min(a.right, b.right) - Math.max(a.left, b.left)
+        const y = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
+        if (x > 1 && y > 1) overlaps++
+      }
+    }
+  }
+
   const covers = [...new Set(rows.map((row) => {
     const art = row.querySelector('.cover, .art, .thumb')
     if (!art) return null
     const box = art.getBoundingClientRect()
-    return Math.round(box.width) + 'x' + Math.round(box.height)
+    return round(box.width) + 'x' + round(box.height)
   }).filter(Boolean))]
-
-  // The song column, which is what the difficulty column is taken out of. Reported as the
-  // narrowest any row got, because that is the one that decides whether a title fits.
-  const songs = rows.map((row) => {
-    const cell = row.querySelector('.song')
-    return cell ? Math.round(cell.getBoundingClientRect().width) : null
-  }).filter((n) => n !== null)
-
-  // The two text boxes a wider difficulty column is paid for out of, measured whether or not
-  // they ran out of room. The boxes list below only reports a box that clipped, which says nothing
-  // about a column that got narrower and has not crossed yet: the width is the price, and the
-  // ellipsis count is what the price bought. A box folded away by a container query has no
-  // width and is left out rather than reported as zero.
-  const cell = (sel) => {
-    const found = rows
-      .map((row) => {
-        const el = row.querySelector(sel)
-        return el ? Math.round(el.getBoundingClientRect().width) : 0
-      })
-      .filter((n) => n > 0)
-    return found.length ? { min: Math.min(...found), max: Math.max(...found), of: found.length } : null
-  }
-  const title = cell('.title')
-  const charter = cell('.charter, .badge.charter')
-
-  // The badge band under the subtitle, and the one thing about it worth watching: how many lines
-  // it takes. The badges a chart carries are not a fixed set, so a band that wraps on some rows
-  // and not others is a list whose rows are two heights. Counted by how many distinct tops the
-  // badges in one band have, which is what a wrap actually is.
-  const bands = rows.map((row) => {
-    const band = row.querySelector('.badges')
-    if (!band) return null
-    const kids = [...band.children].filter((k) => k.getBoundingClientRect().width > 0)
-    return {
-      lines: lineCount(kids),
-      badges: kids.length,
-      width: Math.round(band.getBoundingClientRect().width)
-    }
-  }).filter(Boolean)
 
   // The bar over the list. One line is the design; two means something in it wrapped, which is
   // what the sentences that only appear sometimes are for.
   const barEl = document.querySelector('.rbar')
   const bar = barEl
     ? {
-        height: Math.round(barEl.getBoundingClientRect().height),
+        height: round(barEl.getBoundingClientRect().height),
         lines: lineCount([...barEl.children]),
-        says: [...barEl.children].map((k) => (k.textContent || '').trim().replace(/\\s+/g, ' ')).filter(Boolean)
+        says: [...barEl.children].filter(drawn).map((k) => (k.textContent || '').trim().replace(/\\s+/g, ' ')).filter(Boolean)
       }
     : null
 
   // Installed's row is a button and its two actions cannot sit inside it, so they are siblings
-  // under .row-wrap and every pixel they take comes off the row's own grid. That is invisible in
-  // the track list and is the first thing to look at when the title is tighter than the tracks
-  // say it should be. No backticks in this comment: it is inside a template literal.
+  // under .row-wrap and every pixel they take comes off the row's own grid. No backticks in this
+  // comment: it is inside a template literal.
   const wrap = document.querySelector('.row-wrap')
-  const actions = wrap
+  const beside = wrap
     ? [...wrap.children].filter((el) => el !== wrap.querySelector('.row')).map((el) => ({
         cls: el.className.toString().split(' ')[0],
-        width: Math.round(el.getBoundingClientRect().width)
+        width: round(el.getBoundingClientRect().width)
       }))
     : []
 
+  const rail = document.querySelector('.rail')
   return {
-    viewWidth: Math.round(main.getBoundingClientRect().width),
-    rowWidth: rows.length ? Math.round(rows[0].getBoundingClientRect().width) : null,
-    actions,
+    inner: window.innerWidth + 'x' + window.innerHeight,
+    viewWidth: round(main.getBoundingClientRect().width),
+    rail: rail && getComputedStyle(rail).display !== 'none' ? round(rail.getBoundingClientRect().width) : 0,
+    rowWidth: rows.length ? round(rows[0].getBoundingClientRect().width) : null,
+    beside,
     rows: rows.length,
     rowHeights: heightCounts,
-    // How much list the window actually shows. A taller row buys presence and is paid for in
-    // rows on screen, and that price is only readable as a count: 63px against 70px is a number
-    // nobody feels, and twelve rows against ten is the same fact in the unit the user meets it
-    // in. Whole rows only, because half a row is not a row you can read.
-    listHeight: Math.round(table.clientHeight),
-    rowsVisible: rows.length ? Math.floor(table.clientHeight / Math.round(rows[0].getBoundingClientRect().height)) : null,
+    listHeight: round(table.clientHeight),
+    wholeRows: new Set(whole.map((row) => round(row.getBoundingClientRect().top))).size,
+    wholeCharts: whole.length,
     covers,
-    songNarrowest: songs.length ? Math.min(...songs) : null,
-    songWidest: songs.length ? Math.max(...songs) : null,
-    title,
-    charter,
-    bandLines: [...new Set(bands.map((b) => b.lines))].sort(),
-    bandWidth: bands.length ? Math.min(...bands.map((b) => b.width)) : null,
-    bandBadges: [...new Set(bands.map((b) => b.badges))].sort(),
+    song: cell('.song'),
+    name: cell('.name'),
+    charter: cell('.charter, .c-charter'),
+    length: cell('.length'),
+    partCounts: counts.length ? { min: Math.min(...counts), max: Math.max(...counts) } : null,
+    partsSqueezed: partRows.reduce((n, p) => n + p.squeezed, 0),
+    partLines: [...new Set(partRows.filter((p) => p.count > 0).map((p) => p.lines))].sort(),
+    fullest,
+    actKinds,
+    marks: marks.length,
+    marksCut,
+    markSays: [...new Set(marks.map((m) => (m.textContent || '').trim()))].slice(0, 4),
+    currentRows: document.querySelectorAll('.table .row.current, .table .card.current').length,
+    pickOpacity,
+    pickBox,
+    pickInCover,
+    overlaps,
+    pastEdge,
     bar,
-    pipTrack: pips.length ? Math.min(...pips.map(p => p.track)) : null,
-    pipDrawn: pips.length ? Math.max(...pips.map(p => p.drawn)) : null,
-    pipGroups: [...new Set(pips.map(p => p.parts))],
-    healthTracks: [...new Set(health.map(h => h.track))],
-    healthMarked: health.filter(h => h.marked).length,
-    healthOf: health.length,
     boxes: Object.values(boxes).sort((a, b) => a.narrowest - b.narrowest),
     byHeight,
     // Positive means the list is wider than the box it is in, which is Explore scrolling
@@ -368,14 +425,6 @@ const SHAPE = `(() => {
   }
 })()`
 
-/**
- * Where a click on the first row landed, and what the rail's action row looks like when it did.
- *
- * Two outcomes, and exactly one of them is right at any width: the rail filled and the list is
- * still on screen, or the chart page replaced the list because there was no rail to fill. The
- * display is read rather than the window width, because that is what the code reads, and it is
- * what makes the breakpoint a single number in App.svelte rather than one repeated here.
- */
 const LANDING = `(() => {
   const round = (n) => Math.round(n)
   const rail = document.querySelector('.rail')
@@ -406,71 +455,54 @@ const LANDING = `(() => {
   }
 })()`
 
-app.whenReady().then(async () => {
-  const win = new BrowserWindow({
-    width,
-    height,
-    show: false,
-    webPreferences: {
-      preload: preloadPath,
-      contextIsolation: false,
-      sandbox: false,
-      backgroundThrottling: false,
-      offscreen: true
-    }
-  })
-  win.webContents.setFrameRate(30)
-  await win.loadFile(path.join(here, '..', 'out', 'renderer', 'index.html'))
-
-  const view = process.env.VIEW || 'list'
-  if (view === 'installed') {
-    await clickNav(win, 'Library')
-  } else {
-    // The store's default layout is grid, so both of these are chosen rather than assumed.
-    await openExplore(win, { mode: view === 'grid' ? 'Grid' : 'List' })
-  }
-  await waitFor(win, `document.querySelectorAll('.row, .card').length > 0`, {
-    what: view === 'installed' ? 'a row in Installed' : 'a row or a card in Explore'
-  })
-  // Long enough for the covers to decode and for the pages that fill the first screen to land.
-  await sleep(4000)
-
-  const shape = await evalIn(win, SHAPE)
-  console.log(`window ${width}x${height}  view ${shape.viewWidth}px  ${view}`)
+function report(label, shape) {
+  const span = (b) => (b === null ? 'not drawn' : `${b.min}px to ${b.max}px over ${b.of}`)
   console.log(
-    `  rows          ${shape.rows}${shape.rowWidth === null ? '' : `, each ${shape.rowWidth}px wide`}`
+    `\n${label}  inner ${shape.inner}  view ${shape.viewWidth}px  panel ${shape.rail ? `${shape.rail}px` : 'shut'}`
   )
-  if (shape.actions.length) {
-    console.log(`  beside a row  ${shape.actions.map((a) => `.${a.cls} ${a.width}px`).join(', ')}`)
+  console.log(
+    `  rows          ${shape.rows}${shape.rowWidth === null ? '' : `, each ${shape.rowWidth}px wide`}, heights ${JSON.stringify(shape.rowHeights)}`
+  )
+  if (shape.beside.length) {
+    console.log(`  beside a row  ${shape.beside.map((a) => `.${a.cls} ${a.width}px`).join(', ')}`)
   }
-  console.log(`  row heights   ${JSON.stringify(shape.rowHeights)}`)
-  console.log(`  rows visible  ${shape.rowsVisible} whole rows in a ${shape.listHeight}px list`)
+  console.log(
+    `  visible       ${shape.wholeRows} whole row${shape.wholeRows === 1 ? '' : 's'} (${shape.wholeCharts} charts) in a ${shape.listHeight}px list`
+  )
   console.log(`  cover         ${shape.covers.join(', ')}`)
-  if (shape.songNarrowest !== null) {
-    console.log(`  song column   ${shape.songNarrowest}px to ${shape.songWidest}px`)
-  }
-  const box = (b) => (b === null ? 'folded away' : `${b.min}px to ${b.max}px on ${b.of} rows`)
-  console.log(`  title box     ${box(shape.title)}`)
-  console.log(`  charter box   ${box(shape.charter)}`)
-  if (shape.bandWidth !== null) {
+  console.log(`  song column   ${span(shape.song)}; the name in it ${span(shape.name)}`)
+  console.log(`  charter       ${span(shape.charter)}; length ${span(shape.length)}`)
+  if (shape.partCounts !== null) {
     console.log(
-      `  badge band    ${shape.bandWidth}px wide, ${JSON.stringify(shape.bandLines)} lines, ${JSON.stringify(shape.bandBadges)} badges per row`
+      `  parts         ${shape.partCounts.min} to ${shape.partCounts.max} to a row, on ${JSON.stringify(shape.partLines)} line(s), ${shape.partsSqueezed === 0 ? 'none squeezed' : `${shape.partsSqueezed} SQUEEZED`}` +
+        (shape.fullest ? `; the fullest "${shape.fullest.says}" is ${shape.fullest.span}px` : '')
     )
   }
+  for (const act of shape.actKinds) {
+    console.log(
+      `  action        "${act.says}" on ${act.of}, ${act.width}px in a ${act.track}px track${act.width > act.track + 1 ? '   TOO WIDE FOR ITS TRACK' : ''}`
+    )
+  }
+  console.log(
+    `  health        ${shape.marks} drawn${shape.marks ? `, saying ${JSON.stringify(shape.markSays)}` : ''}${shape.marksCut ? `, ${shape.marksCut} CUT` : ''}`
+  )
+  if (shape.pickBox !== null) {
+    console.log(
+      `  tick box      ${shape.pickBox}px, opacity ${JSON.stringify(shape.pickOpacity)}, inside its cover ${shape.pickInCover}`
+    )
+  }
+  if (shape.currentRows)
+    console.log(`  open chart    ${shape.currentRows} row marked as the one the panel shows`)
   if (shape.bar) {
     console.log(
       `  results bar   ${shape.bar.height}px tall on ${shape.bar.lines} line(s): ${shape.bar.says.join(' | ')}`
     )
   }
+  const bad =
+    shape.overlaps > 0 || shape.pastEdge > 0 || shape.sidewaysBy > 0 || shape.docSidewaysBy > 0
   console.log(
-    `  pips          ${shape.pipDrawn}px drawn in a ${shape.pipTrack}px track, ${JSON.stringify(shape.pipGroups)} groups per row`
+    `  overlaps      ${shape.overlaps} cells over each other, ${shape.pastEdge} past the row's edge; sideways list ${shape.sidewaysBy}px, document ${shape.docSidewaysBy}px${bad ? '   BROKEN' : ''}`
   )
-  if (shape.healthOf) {
-    console.log(
-      `  health        ${shape.healthMarked}/${shape.healthOf} marked, track ${JSON.stringify(shape.healthTracks)}px`
-    )
-  }
-  console.log(`  sideways      list ${shape.sidewaysBy}px, document ${shape.docSidewaysBy}px`)
   for (const [h, tallest] of Object.entries(shape.byHeight)) {
     console.log(`    ${h}px tall, set by .${tallest.cls} at ${tallest.box}px`)
   }
@@ -482,20 +514,147 @@ app.whenReady().then(async () => {
         : `    .${box.cls} ${box.clipped}/${box.of} ellipsised, tightest ${box.narrowest}px: "${box.says}"`
     )
   }
+}
 
-  // Installed's row click opens the chart page and its rail button is a separate control, both
-  // measured elsewhere; this leg is about Explore's row being the rail's way in.
-  if (view !== 'installed') {
-    await evalIn(win, `document.querySelector('.table .row, .table .card').click(), 1`)
-    await sleep(1200)
-    const landed = await evalIn(win, LANDING)
-    console.log(
-      `  row click     rail ${landed.railDisplay}${landed.railWidth === null ? '' : ` ${landed.railWidth}px`}, filled ${landed.railFilled}, list up ${landed.listStillUp}, chart page ${landed.pageOpen}`
+app.whenReady().then(async () => {
+  const [firstWidth, firstHeight] = SIZES.at(-1)
+  const win = new BrowserWindow({
+    width: firstWidth,
+    height: firstHeight,
+    show: false,
+    webPreferences: {
+      preload: preloadPath,
+      contextIsolation: false,
+      sandbox: false,
+      backgroundThrottling: false,
+      offscreen: true
+    }
+  })
+  win.webContents.setFrameRate(30)
+  await win.loadFile(RENDERER)
+
+  if (VIEW === 'installed') {
+    await clickNav(win, 'Library')
+  } else {
+    // The mode is chosen rather than assumed, whichever one the store opens in.
+    await openExplore(win, { mode: VIEW === 'grid' ? 'Grid' : 'List' })
+  }
+  await waitFor(win, `document.querySelectorAll('.table .row, .table .card').length > 0`, {
+    what: VIEW === 'installed' ? 'a row in Library' : 'a row or a card in Explore'
+  })
+  // The stub settings name a version the build has never been, so the what's new panel opens
+  // itself over the view. It changes no measurement and it is in every picture.
+  await evalIn(
+    win,
+    `[...document.querySelectorAll('[role="dialog"] button')].find(b => b.textContent.trim() === 'Done')?.click(), 1`
+  )
+  // Long enough for the covers to decode and for the pages that fill the first screen to land.
+  await sleep(4000)
+
+  if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true })
+
+  async function measure(state) {
+    for (const [width, height] of SIZES) {
+      win.setContentSize(width, height)
+      // A resize moves the container queries and the observer at the end of the list, and a
+      // list whose end came into view fetches a page. Long enough for both to settle.
+      await sleep(1200)
+      const shape = await evalIn(win, SHAPE)
+      if (state === 'open' && shape.rail === 0) {
+        console.log(
+          `\nwindow ${width}x${height}  no chart panel at this width: a row opens the chart page instead`
+        )
+        continue
+      }
+      report(`window ${width}x${height}`, shape)
+      if (SHOTS) {
+        const image = await win.webContents.capturePage()
+        fs.writeFileSync(path.join(SHOTS, `row-${VIEW}-${width}-${state}.png`), image.toPNG())
+      }
+    }
+  }
+
+  if (PANEL !== 'open') {
+    console.log(`\n== chart panel shut, ${VIEW} ==`)
+    await measure('shut')
+  }
+
+  if (VIEW !== 'installed') {
+    // The tick box at rest was read in the sweep above. Tick one and read it again: the rule
+    // that brings it back is CSS, and the fade is 150ms.
+    await evalIn(win, `document.querySelector('.table .pick').click(), 1`)
+    await sleep(600)
+    const ticked = await evalIn(
+      win,
+      `(() => {
+        const picks = [...document.querySelectorAll('.table .pick')]
+        return {
+          ticked: picks.filter((p) => p.checked).map((p) => getComputedStyle(p).opacity),
+          rest: [...new Set(picks.filter((p) => !p.checked).map((p) => getComputedStyle(p).opacity))],
+          bar: [...document.querySelector('.rbar').children].map((k) => (k.textContent || '').trim().replace(/\\s+/g, ' ')).filter(Boolean)
+        }
+      })()`
     )
-    // A hidden column measures zero, which is a fact about the query and not about the row.
-    if (landed.railDisplay !== 'none' && landed.actions.length) {
+    console.log(
+      `\ntick box      ticked ${JSON.stringify(ticked.ticked)}, the rest ${JSON.stringify(ticked.rest)}; the bar reads ${ticked.bar.join(' | ')}`
+    )
+    if (SHOTS) {
+      const image = await win.webContents.capturePage()
+      fs.writeFileSync(path.join(SHOTS, `row-${VIEW}-ticked.png`), image.toPNG())
+    }
+    await evalIn(win, `document.querySelector('.table .pick').click(), 1`)
+    await sleep(300)
+  }
+
+  // Installed's row click opens the chart page and its panel button is a separate control, both
+  // measured elsewhere; these legs are about Explore's row being the panel's way in.
+  if (VIEW !== 'installed' && PANEL !== 'closed') {
+    const narrow = SIZES.filter(([width]) => width <= 1120).sort((a, b) => a[0] - b[0])[0]
+    if (narrow) {
+      win.setContentSize(narrow[0], narrow[1])
+      await sleep(1200)
+      await evalIn(win, `document.querySelector('.table .name').click(), 1`)
+      await sleep(1200)
+      const landed = await evalIn(win, LANDING)
       console.log(
-        `  rail actions  ${landed.actions.map((a) => `${a.label} ${a.width}x${a.height}${a.clipped ? ' CLIPPED' : ''}`).join(', ')} in a ${landed.actionsHeight}px row, column scrolls ${landed.railScrollsDown}`
+        `\nrow click at ${narrow[0]}px  panel ${landed.railDisplay}, list up ${landed.listStillUp}, chart page ${landed.pageOpen}`
+      )
+      // Back to the list, and the panel's close control so the next leg starts from nothing
+      // selected. Either may be missing if the click did not land where it should have, and the
+      // line above has already said where it landed.
+      await evalIn(
+        win,
+        `[...document.querySelectorAll('.detail button')].find(b => b.textContent.trim() === 'Back')?.click(), 1`
+      )
+      await sleep(800)
+      const [wide, tall] = SIZES.reduce((a, b) => (b[0] > a[0] ? b : a))
+      win.setContentSize(wide, tall)
+      await sleep(1200)
+      await evalIn(win, `document.querySelector('.rail button[aria-label^="Close"]')?.click(), 1`)
+      await sleep(600)
+    }
+
+    // Selected at the widest window, where the panel is certain to be drawn.
+    const [wide, tall] = SIZES.reduce((a, b) => (b[0] > a[0] ? b : a))
+    win.setContentSize(wide, tall)
+    await sleep(1200)
+    await evalIn(win, `document.querySelector('.table .name').click(), 1`)
+    if (await reached(win, `document.querySelector('.rail .head')`, 6000)) {
+      await sleep(1200)
+      const landed = await evalIn(win, LANDING)
+      console.log(
+        `\nrow click at ${wide}px  panel ${landed.railDisplay}${landed.railWidth === null ? '' : ` ${landed.railWidth}px`}, filled ${landed.railFilled}, list up ${landed.listStillUp}, chart page ${landed.pageOpen}`
+      )
+      if (landed.railDisplay !== 'none' && landed.actions.length) {
+        console.log(
+          `  panel actions ${landed.actions.map((a) => `${a.label} ${a.width}x${a.height}${a.clipped ? ' CLIPPED' : ''}`).join(', ')} in a ${landed.actionsHeight}px row, column scrolls ${landed.railScrollsDown}`
+        )
+      }
+      console.log(`\n== chart panel open, ${VIEW} ==`)
+      await measure('open')
+    } else {
+      console.log(
+        `\n== chart panel open: NOT REACHED. No panel was drawn at ${wide}x${tall}, so nothing was measured with it open. ==`
       )
     }
   }
