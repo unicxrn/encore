@@ -162,7 +162,7 @@
     <!-- What the second number in a square is. One line, and only where a square has two: a
          legend for a column that is entirely dashes would be explaining nothing. -->
     {#if !notCounted}
-      <p class="legend mono">NOTES, THEN PEAK NOTES PER SECOND</p>
+      <p class="legend">Notes, then peak notes per second</p>
     {:else}
       <p class="legend">{unread}</p>
     {/if}
@@ -177,7 +177,6 @@
     background: var(--ground-3);
     border: 1px solid var(--border-1);
     border-radius: var(--radius);
-    box-shadow: var(--elev-2);
     overflow: hidden;
   }
   .mono {
@@ -351,9 +350,6 @@
   .legend + .legend {
     border-top: 0;
     padding-top: 0;
-  }
-  .legend.mono {
-    letter-spacing: var(--ls-caps);
   }
   .sr-only {
     position: absolute;

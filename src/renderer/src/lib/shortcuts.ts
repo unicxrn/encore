@@ -157,7 +157,10 @@ export const SHORTCUT_VIEW_LABELS: Record<ShortcutView, string> = {
 }
 
 export const SHORTCUTS: readonly ShortcutSpec[] = [
-  { id: 'focus-search', keys: 'Mod K', what: 'Search charts', group: 'General' },
+  // The palette's own name for itself. The id is older than the palette: this chord used to
+  // put the caret in a search box, and the sheet went on saying "Search charts" after it
+  // stopped being one.
+  { id: 'focus-search', keys: 'Mod K', what: 'Search or run a command', group: 'General' },
   { id: 'show-shortcuts', keys: '?', what: 'Show this list', group: 'General' },
   {
     id: 'dismiss',

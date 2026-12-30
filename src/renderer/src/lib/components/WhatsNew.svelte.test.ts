@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import WhatsNew from './WhatsNew.svelte'
+import whatsNewSource from './WhatsNew.svelte?raw'
 import { CHANGELOG } from '../changelog'
 import { releasedOnly } from '../../../../shared/changelog'
 import { APP_VERSION } from '../../../../shared/constants'
@@ -74,10 +75,20 @@ describe('WhatsNew', () => {
     expect(dialog().textContent).not.toContain('`')
   })
 
+  it('prints each section head as the changelog wrote it', () => {
+    mount()
+    // They were upper-cased in CSS, which jsdom would not have seen, so the rule is what is
+    // pinned: the heads are "Fixed" and "Changed" in the file and are drawn that way.
+    const heads = [...dialog().querySelectorAll('h4')].map((h) => h.textContent ?? '')
+    expect(heads.length).toBeGreaterThan(0)
+    expect(heads.filter((head) => head === head.toUpperCase())).toEqual([])
+    expect(whatsNewSource).not.toMatch(/text-transform/)
+  })
+
   it('says which of the listed releases is the one running', () => {
     mount()
     const installed = [...dialog().querySelectorAll('*')].filter(
-      (el) => el.textContent === 'INSTALLED' && el.children.length === 0
+      (el) => el.textContent === 'Installed' && el.children.length === 0
     )
     expect(installed.length).toBe(1)
   })
@@ -97,6 +108,19 @@ describe('a version this build has no entry for', () => {
     offered()
     expect(dialog().textContent).toContain('Encore 9.9.9 is available')
     expect(dialog().textContent).toContain(APP_VERSION)
+  })
+
+  it('says both in one short line, and leaves the rest to the link under it', () => {
+    offered()
+    const lead = dialog().querySelector('.lead')
+    expect(lead?.textContent).toBe(
+      `Encore 9.9.9 is available. The notes in this build stop at ${APP_VERSION}.`
+    )
+  })
+
+  it('says as plainly that a version asked for by hand has no notes here', () => {
+    mount({ version: '9.9.9', offered: false })
+    expect(dialog().querySelector('.lead')?.textContent).toBe('This build has no notes for 9.9.9.')
   })
 
   it('offers the release page instead of drawing an empty release', () => {
