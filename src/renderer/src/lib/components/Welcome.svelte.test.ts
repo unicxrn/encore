@@ -143,6 +143,53 @@ describe('Welcome', () => {
     )
   })
 
+  it('says so, in the card, when the folder could not be saved, and scans nothing', async () => {
+    // The one write this screen performs. A rejection leaves the user where they were, with the
+    // reason and the button still live: nothing was saved, so there is nothing to scan.
+    const api = stubEncore({
+      settingsSet: vi.fn().mockRejectedValue(new Error('EACCES: permission denied'))
+    })
+    render(Welcome, { onNavigate: () => {} })
+
+    const use = (await screen.findByRole('button', {
+      name: /use this folder/i
+    })) as HTMLButtonElement
+    await fireEvent.click(use)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toBe('Encore could not save that folder: EACCES: permission denied')
+    expect(alert.closest('section')?.getAttribute('aria-labelledby')).toBe('welcome-offer')
+    expect(api.catalogScan).not.toHaveBeenCalled()
+    expect(get(settings).libraryFolders).toEqual([])
+    await waitFor(() => expect(use.disabled).toBe(false))
+  })
+
+  it('heads the screen once and the card in sentence case, with no second name above it', async () => {
+    stubEncore()
+    render(Welcome, { onNavigate: () => {} })
+
+    // The sidebar beside this screen already says Encore; a wordmark over the heading said it
+    // again, in capitals, above the one line that says what to do.
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Point Encore at your songs')
+    const card = await screen.findByRole('heading', { level: 2 })
+    expect(card.textContent).toBe('Found on this computer')
+    expect(screen.queryByText('ENCORE')).toBeNull()
+  })
+
+  it('offers both of its actions as the button every view uses', async () => {
+    stubEncore()
+    render(Welcome, { onNavigate: () => {} })
+
+    // jsdom draws nothing; what is pinned is that both carry the shared class and that only the
+    // one that starts a scan is the primary. Their 28px is scripts/measure-first-run.mjs.
+    const use = await screen.findByRole('button', { name: /use this folder/i })
+    const explore = screen.getByRole('button', { name: /explore/i })
+    expect(use.className).toMatch(/\bbtn\b/)
+    expect(use.className).toMatch(/\bprimary\b/)
+    expect(explore.className).toMatch(/\bbtn\b/)
+    expect(explore.className).not.toMatch(/\bprimary\b/)
+  })
+
   it('offers a detected folder that holds no charts without claiming it has any', async () => {
     stubEncore({
       libraryDetect: vi.fn().mockResolvedValue([{ ...CANDIDATE, chartCount: 0 }])

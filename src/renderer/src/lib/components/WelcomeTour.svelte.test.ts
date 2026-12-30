@@ -153,6 +153,26 @@ describe('WelcomeTour contents', () => {
     return text
   }
 
+  it('keeps every screen to a couple of lines of copy', async () => {
+    // The card is one width and its footer is pinned for a two-line body, so a body that grows
+    // moves Next under the pointer. Whether a body is two lines is a measurement, made by
+    // scripts/measure-first-run.mjs; this is the cheap half, that none has grown past the length
+    // the longest two-line body measured there has.
+    for (const title of TITLES) {
+      const body = await bodyOf(title)
+      expect(body.trim().length, title).toBeGreaterThan(40)
+      expect(body.trim().length, title).toBeLessThanOrEqual(140)
+    }
+  })
+
+  it('writes the count in the case it is read in', () => {
+    mount()
+    // It was upper-cased in CSS, which jsdom would not have seen; the rule itself is what is
+    // pinned, with the text.
+    expect(dialog().querySelector('.count')?.textContent).toBe(`1 of ${TITLES.length}`)
+    expect(/\.count\s*\{[^}]*text-transform/.test(tourSource)).toBe(false)
+  })
+
   it('covers Insights, which is where the play data went', async () => {
     // Home drew the plays in 0.3.1 and no longer does. A tour that stopped at the four older
     // views would leave the one screen that answers "where did my play counts go" unnamed.

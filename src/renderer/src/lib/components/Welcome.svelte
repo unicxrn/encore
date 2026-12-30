@@ -29,9 +29,12 @@
    * There is still no spinner here, but the reason it was left out (that an animated one would
    * stall mid-turn and read as a crash) no longer applies at four seconds. Whether one is worth
    * adding is now an ordinary UI question, not something a freeze settles.
+   *
+   * It is a clause and not a sentence, so each branch below can end its own line with it. That
+   * the window stays usable used to be said here as well; it is what any window does, and saying
+   * so only made sense beside the warning it replaced.
    */
-  const SCAN_WARNING =
-    'It takes about five seconds for every 200 charts, and the window stays usable while it runs.'
+  const SCAN_COST = 'about five seconds for every 200 charts'
 
   // null until the probe answers. The two branches below say opposite things ("here is your
   // library" / "nothing found"), so neither may render on a guess.
@@ -102,11 +105,9 @@
 
 <div class="welcome">
   <div class="card">
-    <p class="wordmark">ENCORE</p>
-    <h1>Point it at your songs.</h1>
+    <h1>Point Encore at your songs</h1>
     <p class="lede selectable">
-      Encore reads the charts you already have, finds the ones you do not, and fills in the art,
-      video and lyrics they are missing.
+      It reads the charts you have, finds new ones, and fills in missing art, video and lyrics.
     </p>
 
     {#if detected !== null}
@@ -115,16 +116,14 @@
            Both branches use the same id because only one of them ever renders. -->
       <section class="offer" aria-labelledby="welcome-offer">
         {#if candidate}
-          <h2 id="welcome-offer">FOUND ON THIS COMPUTER</h2>
+          <h2 id="welcome-offer">Found on this computer</h2>
           <p class="path selectable">{candidate.path}</p>
           <p class="count">{countLabel}</p>
           {#if candidate.chartCount > 0}
-            <p class="warn">
-              Adding it starts a one-time scan of every chart in the folder. {SCAN_WARNING}
-            </p>
+            <p class="warn">Using it starts a one-time scan, {SCAN_COST}.</p>
           {/if}
           <button
-            class="btn-primary"
+            class="btn primary"
             disabled={busy}
             onclick={() => void useFolder(candidate.path)}
           >
@@ -133,14 +132,14 @@
         {:else}
           <!-- Named for the step the user takes next, not for what the probe failed to find.
                Nothing has gone wrong here: the folder is somewhere this machine does not keep
-               it, which is ordinary, and a heading reading NO CLONE HERO FOLDER FOUND made the
+               it, which is ordinary, and a heading saying no Clone Hero folder was found made the
                one screen a new user cannot avoid open on a failure. -->
-          <h2 id="welcome-offer">CHOOSE YOUR SONGS FOLDER</h2>
+          <h2 id="welcome-offer">Choose your songs folder</h2>
           <p class="warn">
-            Encore looked where Clone Hero keeps its songs by default and it is not there. Point it
-            at yours, which starts a one-time scan of every chart in it. {SCAN_WARNING}
+            Encore looked where Clone Hero keeps its songs by default and they are not there.
+            Choosing a folder starts a one-time scan, {SCAN_COST}.
           </p>
-          <button class="btn-primary" disabled={busy} onclick={() => void chooseFolder()}>
+          <button class="btn primary" disabled={busy} onclick={() => void chooseFolder()}>
             {busy ? 'Scanning…' : 'Choose a folder'}
           </button>
         {/if}
@@ -156,13 +155,13 @@
       <!-- Dismissing before navigating is what keeps Home from throwing this view back up when
            the user clicks it in the sidebar. It lasts the session only; see welcomeDismissed. -->
       <button
-        class="ghost"
+        class="btn"
         onclick={() => {
           welcomeDismissed.set(true)
           onNavigate('browse')
         }}>Explore charts instead</button
       >
-      <span class="hint">Browsing needs no folder; downloading one does.</span>
+      <span class="hint">Browsing needs no folder. Downloading does.</span>
     </div>
   </div>
 </div>
@@ -179,20 +178,11 @@
     width: min(460px, 100%);
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 12px;
   }
-  /* The name, set as the app's own micro-caps rather than as a heading: the heading is the thing
-     the screen is asking for, and a wordmark competing with it at the same size would make the
-     first screen say "Encore" louder than it says what to do. */
-  .wordmark {
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    font-weight: 500;
-    letter-spacing: var(--ls-caps);
-    line-height: var(--lh-tight);
-    color: var(--accent-text);
-    margin-bottom: -8px;
-  }
+  /* One step above a page title, because this is the one screen with no page under it: the
+     heading is the whole of what the screen asks. The sidebar beside it already says Encore, so
+     nothing above the heading says it again. */
   h1 {
     font-size: var(--fs-display);
     font-weight: 700;
@@ -204,23 +194,21 @@
     color: var(--text-2);
     line-height: var(--lh-prose);
   }
-  /* Same mono micro-caps as Settings' section heads and Home's row heads. */
+  /* A card heading as Insights and Settings write one: sentence case, in the interface font. */
   h2 {
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    font-weight: 500;
-    letter-spacing: var(--ls-caps);
-    color: var(--text-3);
-    margin-bottom: 10px;
+    font-size: var(--fs-secondary);
+    font-weight: 600;
+    line-height: var(--lh-tight);
+    color: var(--text-2);
+    margin-bottom: 8px;
   }
-  /* A card on the elevation scale's card step, which is what it is: the one block on this screen
-     that is lifted off the window rather than printed on it. The ground scale alone does not
-     separate two planes this close together. */
+  /* Insights' card: one ground and one hairline, no shadow. The two are enough to lift it off
+     the window in all three themes, which was read off the screenshots
+     scripts/measure-first-run.mjs takes and is not something that script can assert. */
   .offer {
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
+    background: var(--ground-3);
+    border: 1px solid var(--border-1);
     border-radius: var(--radius);
-    box-shadow: var(--elev-2);
     padding: 14px 16px 16px;
   }
   .path {
@@ -230,7 +218,6 @@
     overflow-wrap: anywhere;
   }
   .count {
-    font-family: var(--font-mono);
     font-size: var(--fs-secondary);
     color: var(--text-3);
     margin-top: 3px;
@@ -241,53 +228,60 @@
     line-height: var(--lh-prose);
     margin-top: 10px;
   }
+  /* Settings' mark for something that failed: a rule down the edge, and the words in the
+     ordinary text colour, which clears contrast on this card in every theme where a coloured
+     sentence would have to be checked in each. */
   .err {
-    font-size: var(--fs-secondary);
-    color: var(--accent-hi);
-    margin-top: 10px;
-  }
-  .btn-primary {
     margin-top: 12px;
-    border: 0;
-    border-radius: var(--radius-sm);
-    background: var(--accent-grad);
-    color: var(--on-accent);
-    font-weight: 600;
+    padding-left: 10px;
+    border-left: 2px solid var(--danger);
     font-size: var(--fs-secondary);
+    line-height: var(--lh-snug);
+    color: var(--text-1);
+    overflow-wrap: anywhere;
+  }
+  /* The one button shape Library and Settings use. */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    padding: 0 12px;
+    background: var(--ground-4);
+    border: 1px solid var(--border-2);
+    border-radius: var(--radius-sm);
+    color: var(--text-1);
     font-family: var(--font-ui);
-    padding: 6px 14px;
+    font-size: var(--fs-secondary);
+    font-weight: 600;
+    line-height: var(--lh-flat);
+    white-space: nowrap;
     cursor: pointer;
-    transition: filter var(--t-fast) var(--ease);
+    transition:
+      background var(--t-fast) var(--ease),
+      filter var(--t-fast) var(--ease);
   }
-  .btn-primary:hover:not(:disabled) {
-    filter: brightness(1.12);
+  .btn:hover:not(:disabled) {
+    background: var(--ground-5);
   }
-  .btn-primary:disabled {
+  .btn:disabled {
     opacity: 0.5;
     cursor: default;
   }
+  .btn.primary {
+    margin-top: 12px;
+    background: var(--accent-grad);
+    border-color: transparent;
+    color: var(--on-accent);
+  }
+  .btn.primary:hover:not(:disabled) {
+    background: var(--accent-grad);
+    filter: brightness(1.12);
+  }
   .past {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 10px;
     flex-wrap: wrap;
-  }
-  .ghost {
-    background: var(--surface-2);
-    border: 1px solid var(--hairline);
-    border-radius: var(--radius-sm);
-    color: var(--text-2);
-    font-family: var(--font-ui);
-    font-size: var(--fs-secondary);
-    padding: 4px 11px;
-    cursor: pointer;
-    transition:
-      color var(--t-fast) var(--ease),
-      border-color var(--t-fast) var(--ease);
-  }
-  .ghost:hover {
-    color: var(--text-1);
-    border-color: var(--border-hover);
   }
   .hint {
     font-size: var(--fs-caption);
