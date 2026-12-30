@@ -508,8 +508,8 @@ describe('Home: the row', () => {
   }
 
   /**
-   * The `.row` rule's declared track count, read out of the component source, the way
-   * Library.svelte.test.ts reads its own. jsdom applies no CSS, so `getComputedStyle` cannot
+   * The `.row` rule's declared track count, read out of the component source. jsdom applies no
+   * CSS, so `getComputedStyle` cannot
    * answer this and a constant written here would only restate one half of the pair. A child
    * added to the markup without a track added to the grid falls silently onto a second line.
    */
@@ -571,22 +571,24 @@ describe('Home: the row', () => {
 })
 
 /**
- * One row, drawn three times.
+ * One row, drawn twice.
  *
- * Explore, Installed and Home are three files with three copies of the same row rule, and the
- * thing that goes wrong is one of them being edited and the other two not: the covers were 52px,
- * 40px and 40px for exactly that reason. jsdom applies no CSS and there is no shared stylesheet
- * to read, so the source is the only place a test can see this at all. It says nothing about how
- * any of it looks; it says the three numbers are still one number.
+ * Explore and Home are two files with two copies of the same row rule, and the thing that goes
+ * wrong is one of them being edited and the other not: the covers were 52px and 40px for exactly
+ * that reason. jsdom applies no CSS and there is no shared stylesheet to read, so the source is
+ * the only place a test can see this at all. It says nothing about how any of it looks; it says
+ * the two numbers are still one number.
+ *
+ * Library was the third and is not this row any more. It is a table with a 38px cover and
+ * columns where this row has a band, and Library.svelte.test.ts pins that shape.
  */
-describe('the three lists draw one row', () => {
-  const FILES = ['Browse.svelte', 'Library.svelte', 'Home.svelte']
+describe('the two lists draw one row', () => {
+  const FILES = ['Browse.svelte', 'Home.svelte']
   const source = (file: string): string => readFileSync(join(__dirname, file), 'utf8')
 
-  /** The row's cover rule, by the name each file gives it. Library calls its square a thumb. */
+  /** The row's cover rule, in each file. */
   const COVERS: [string, string][] = [
     ['Browse.svelte', '\\.cover'],
-    ['Library.svelte', '\\.thumb'],
     ['Home.svelte', '\\.cover']
   ]
   const declaration = (text: string, rule: string, prop: string): string => {

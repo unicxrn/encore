@@ -253,15 +253,18 @@ describe('the row tracks are wide enough for the groups in them', () => {
   /**
    * Each row that draws the ring form, with the track it was given.
    *
-   * Explore draws five and the other two draw three, which is not a disagreement: Explore's row
-   * folds the difficulty onto a line of its own below 800px of column and theirs do not, so five
+   * Explore draws five and Home draws three, which is not a disagreement: Explore's row folds
+   * the difficulty onto a line of its own below 800px of column and Home's does not, so five
    * groups there are free at the widths where the column is narrow and would come straight off
-   * the title in Installed and Home. Both scripts above priced it at 74px of title at every
-   * width the shell supports.
+   * the title in Home. Both scripts above priced it at 74px of title at every width the shell
+   * supports.
+   *
+   * Library draws three as well, in a table cell rather than a grid track, so its width is not
+   * a `grid-template-columns` entry this can read. Library.svelte.test.ts does the same
+   * arithmetic against the cell.
    */
   const ROWS = [
     { file: 'Browse.svelte', rule: '\\.diffs', parts: 5, track: 210 },
-    { file: 'Library.svelte', rule: '\\.diffs', parts: 3, track: 124 },
     { file: 'Home.svelte', rule: '\\.diffs', parts: 3, track: 124 }
   ]
 

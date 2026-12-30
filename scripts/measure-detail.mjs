@@ -401,10 +401,15 @@ app.whenReady().then(async () => {
     await evalIn(win, `(${buttonNamed('All details')} || { click() {} }).click(), 1`)
   } else {
     await clickNav(win, 'Library')
-    await waitFor(win, `document.querySelectorAll('.table .row, .table .card').length > 0`, {
+    await waitFor(win, `document.querySelectorAll('.table .row').length > 0`, {
       what: 'a row in Library'
     })
-    await evalIn(win, `document.querySelector('.table .row, .table .card').click(), 1`)
+    // A press on a Library row fills the rail where there is one, as Explore's does. The
+    // double-click is the row's way straight to the page, and it is the same at every width.
+    await evalIn(
+      win,
+      `document.querySelector('.table .row').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })), 1`
+    )
   }
   await waitFor(win, `document.querySelector('.detail')`, { what: 'the chart page' })
 
