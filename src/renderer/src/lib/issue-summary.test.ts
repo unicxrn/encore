@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { issueSummary, issueTitle } from './issue-summary'
+import { issueSummary, issueTitle, summarizeIssues, summaryOfMark } from './issue-summary'
 import type { ChartData } from './api/enchor'
 
 const LINUX = 'linux'
@@ -130,6 +130,67 @@ describe('issueSummary', () => {
     )
     expect(summary.quality).toBe(50)
     expect(summary.labels).toHaveLength(1)
+  })
+})
+
+describe('summaryOfMark', () => {
+  type Mark = Parameters<typeof summaryOfMark>[0]
+  const mark = (fields: Partial<Mark> = {}): Mark => ({
+    blocking: 0,
+    quality: 0,
+    portability: 0,
+    top: [],
+    ...fields
+  })
+
+  it('takes the counts main already made, and looks up only the labels', () => {
+    const summary = summaryOfMark(
+      mark({
+        blocking: 1,
+        quality: 49,
+        top: [
+          { code: 'badSustainGap', severity: 'quality' },
+          { code: 'noChart', severity: 'blocking' }
+        ]
+      }),
+      LINUX
+    )
+    expect(summary.blocking).toBe(1)
+    expect(summary.quality).toBe(49)
+    expect(summary.worst).toBe('blocking')
+    // Breakage is named first, whatever order main listed the codes in.
+    expect(summary.labels[0]).toBe(
+      summarizeIssues([{ code: 'noChart', description: '' }], LINUX).labels[0]
+    )
+    expect(summary.labels).toHaveLength(2)
+  })
+
+  it('is no mark at all for a chart that was checked and is clean', () => {
+    const summary = summaryOfMark(mark(), LINUX)
+    expect(summary.worst).toBeNull()
+    expect(issueTitle(summary, "Encore's last check")).toBeNull()
+  })
+
+  it('counts a portability finding with the notes, never as breakage', () => {
+    const summary = summaryOfMark(
+      mark({ portability: 1, top: [{ code: 'badVideo', severity: 'portability' }] }),
+      'win32'
+    )
+    expect(summary.worst).toBe('quality')
+    expect(summary.blocking).toBe(0)
+    expect(issueTitle(summary, "Encore's last check")).toContain('The chart plays.')
+  })
+
+  it('names at most three kinds, each once', () => {
+    const summary = summaryOfMark(
+      mark({
+        quality: 9,
+        top: ['a', 'a', 'b', 'c', 'd'].map((code) => ({ code, severity: 'quality' as const }))
+      }),
+      LINUX
+    )
+    expect(summary.labels).toHaveLength(3)
+    expect(new Set(summary.labels).size).toBe(3)
   })
 })
 

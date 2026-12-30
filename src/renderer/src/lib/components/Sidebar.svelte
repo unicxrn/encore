@@ -49,25 +49,26 @@
    *
    * The rule they all obey: **a count is drawn only when it is greater than zero.** On every one
    * of these, a zero is at least as likely to mean "nothing has looked" as "there is none". An
-   * unscanned catalog counts no charts; a launch where nobody opened Health has no report. A nav
+   * unscanned catalog counts no charts; a library no check has finished on has no report. A nav
    * drawing the same glyph for both would be telling the user something it does not know, so it
    * draws none. An absent count claims nothing, which is the honest thing to claim.
    *
    * - `library` is `catalogCount({})`, the same call Home's hero makes, on the same channel. One
    *   indexed `SELECT COUNT(*)`, asked once on mount and again when a library scan stops. Nothing
    *   is asked per render.
-   * - `issues` is the only one that cannot be asked for. Main's report is a cache that is null
-   *   until a scan completes in this launch, and reading it copies 24,151 rows to count them. It
-   *   is published by the Health view instead, so the pill appears once something has looked and
-   *   is absent every launch nothing has. stores/issue-tally.ts carries the whole reasoning.
+   * - `issues` is the charts main's stored report finds broken. Main keeps the report in the
+   *   catalog, checks by itself after every library scan and counts it in SQL, so the figure is
+   *   there at launch for a library that has ever been checked, and is absent only until the
+   *   first check finishes. stores/issue-tally.ts reads it off the health summary and carries
+   *   the reasoning.
    * - `setlists` is how many setlists there are, off the store App loads once per launch. It costs
    *   one property read per render and no query at all: the list is already in memory so the
    *   chart panel can draw which setlists hold a chart, and this is a second reader of it. It
    *   counts setlists and not the charts in them, because the row names the destination rather
    *   than its contents.
    *
-   * The spare-copy count that sat beside Duplicates went with that row. Health's own card for
-   * Duplicates draws it, which is where a user now meets the word.
+   * The spare-copy count that sat beside Duplicates went with that row. Health's tile for
+   * spare copies draws it, which is where a user now meets the word.
    */
   type CountId = 'library' | 'issues' | 'setlists'
 

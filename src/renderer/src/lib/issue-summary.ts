@@ -94,6 +94,36 @@ export function issueSummary(chart: ChartData, platform: string): IssueSummary {
 }
 
 /**
+ * The same summary for a chart in the library, from the mark main keeps for it.
+ *
+ * Main has already graded and counted the findings, so nothing is explained twice here: the
+ * counts are the mark's, and only the labels are looked up, by code. A portability finding is
+ * counted with the charting notes, as `summarizeIssues` counts it, because this summary has two
+ * severities and "plays here, not everywhere" is the milder of them.
+ */
+export function summaryOfMark(
+  mark: {
+    blocking: number
+    quality: number
+    portability: number
+    top: readonly { code: string; severity: IssueSeverity }[]
+  },
+  platform: string
+): IssueSummary {
+  const quality = mark.quality + mark.portability
+  const labelsOf = (blocking: boolean): string[] =>
+    mark.top
+      .filter((finding) => (finding.severity === 'blocking') === blocking)
+      .map((finding) => explainIssue(finding.code, undefined, platform).label)
+  return {
+    blocking: mark.blocking,
+    quality,
+    worst: mark.blocking > 0 ? 'blocking' : quality > 0 ? 'quality' : null,
+    labels: [...new Set([...labelsOf(true), ...labelsOf(false)])].slice(0, 3)
+  }
+}
+
+/**
  * The sentence the indicator carries, or null for a clean chart.
  *
  * Null rather than "no problems found" because the row draws nothing at all when a chart is

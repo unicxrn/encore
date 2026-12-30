@@ -574,3 +574,40 @@ describe('Duplicates names written in Clone Hero markup', () => {
     expect(written).not.toContain(`,${EIGHT_TAG_CHARTER_TEXT},`)
   })
 })
+
+describe('Duplicates: mounted inside Health', () => {
+  /** Health heads the section itself, so the page title and the summary line are left out. */
+  async function embed(result: DuplicateReport): Promise<Stubs> {
+    const stubs = stub(result)
+    await loadDuplicates()
+    render(Duplicates, { embedded: true })
+    return stubs
+  }
+
+  it('draws no page title and no summary of its own', async () => {
+    await embed(report({ identical: [identical()] }))
+
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull()
+    expect(screen.queryByText(/2 charts are the same chart file/)).toBeNull()
+  })
+
+  it('keeps the whole report and every rule about removing from it', async () => {
+    const { remove } = await embed(report({ identical: [identical()], versions: [versions()] }))
+
+    expect(screen.getByText('The same chart, installed twice')).toBeTruthy()
+    expect(screen.getByText('/library/Rush - YYZ (1)')).toBeTruthy()
+    expect(screen.getByText(/A removal goes to your system Trash/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Export CSV' })).toBeTruthy()
+    // Still two presses, and nothing leaves on the first.
+    await confirmFor('/library/Rush - YYZ (1)')
+    expect(remove).not.toHaveBeenCalled()
+  })
+
+  it('still says the report could not be read', async () => {
+    stub(report(), { catalogDuplicates: () => Promise.reject(new Error('locked')) })
+    await loadDuplicates()
+    render(Duplicates, { embedded: true })
+
+    expect(screen.getByText(/ERROR: locked/)).toBeTruthy()
+  })
+})
