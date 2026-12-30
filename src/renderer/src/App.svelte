@@ -763,7 +763,7 @@
             {:else if view === 'assets'}
               <Assets />
             {:else if view === 'stats'}
-              <Stats />
+              <Stats onNavigate={goTo} />
             {:else if view === 'tools'}
               <!-- Health points at Duplicates rather than holding it, and that card is the only
                  way in: Duplicates is a view with no sidebar row and no digit. `goTo` is what
