@@ -819,7 +819,11 @@
               <!-- Given `selectChart` and not `onOpenChart`: a setlist row's job is to let a reader
                  check a chart without leaving the order they are reading, which is the panel's
                  whole purpose, and the chart page is one navigation away from there. -->
-              <Setlists onSelectChart={selectChart} onPlayAll={playRecords} />
+              <Setlists
+                onSelectChart={selectChart}
+                onPlayAll={playRecords}
+                onFindChart={onSearchInput}
+              />
             {:else if view === 'assets'}
               <Assets scopeCharts={assetScope} onClearScope={() => (assetScope = null)} />
             {:else if view === 'stats'}
