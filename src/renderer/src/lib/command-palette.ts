@@ -53,6 +53,7 @@ import type { ShortcutId, ShortcutView } from './shortcuts'
  */
 export type PaletteAction =
   | 'launchGame'
+  | 'launchYarg'
   | 'surpriseMe'
   | 'scanLibrary'
   | 'importCharts'
@@ -66,8 +67,8 @@ export type PaletteAction =
  * build: a palette with no way to import does not list the command, see `canImport`.
  */
 export type PaletteActions = {
-  [K in Exclude<PaletteAction, 'importCharts'>]: () => unknown
-} & { importCharts?: () => unknown }
+  [K in Exclude<PaletteAction, 'importCharts' | 'launchYarg'>]: () => unknown
+} & { importCharts?: () => unknown; launchYarg?: () => unknown }
 
 export type CommandRun =
   | { kind: 'navigate'; view: ShortcutView }
@@ -90,6 +91,8 @@ export interface PaletteContext {
   canLaunchGame: boolean
   /** Whether Settings holds a path to Clone Hero. */
   gameChosen: boolean
+  /** Whether Settings holds a path to YARG. */
+  yargChosen?: boolean
   /** Whether at least one library folder is configured. */
   hasLibraryFolder: boolean
   /** Whether a library scan is running now. */
@@ -199,6 +202,23 @@ export const COMMANDS: readonly PaletteCommand[] = [
         : context.gameChosen
           ? null
           : { reason: 'No game chosen yet. Opens Settings to pick it.', fix: 'settings' }
+  },
+  {
+    id: 'launch-yarg',
+    title: 'Launch YARG',
+    name: 'Launch YARG',
+    keywords: ['play', 'start', 'game', 'yet another rhythm game'],
+    group: 'Actions',
+    shortcut: null,
+    run: { kind: 'action', action: 'launchYarg' },
+    // Listed whether or not YARG is set up, like Clone Hero above it: somebody typing "yarg"
+    // in front of an empty list would have no idea Encore can start it at all.
+    blocked: (context) =>
+      !context.canLaunchGame
+        ? 'hidden'
+        : context.yargChosen
+          ? null
+          : { reason: 'YARG is not chosen yet. Opens Settings to pick it.', fix: 'settings' }
   },
   {
     id: 'surprise-me',

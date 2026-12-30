@@ -61,6 +61,13 @@
   import { matchShortcut, type ShortcutView } from './lib/shortcuts'
   import { surprise } from './lib/stores/surprise'
   import { playCharts } from './lib/preview/queue-entry'
+  import {
+    ALL_GAMES,
+    canLaunchGames,
+    chosenGames,
+    launchGame as startGame
+  } from './lib/stores/games'
+  import type { GameId } from '../../shared/game-launch'
   import { themeOf } from './lib/appearance'
   import type { Theme } from '../../shared/settings-defaults'
   import CommandPalette from './lib/components/CommandPalette.svelte'
@@ -177,7 +184,7 @@
    * `window.encore` is read directly because the platform is a value on the bridge rather than a
    * channel, and it cannot change while the process runs.
    */
-  const canLaunchGame = typeof window === 'undefined' || window.encore?.platform !== 'darwin'
+  const canLaunchGame = canLaunchGames()
 
   /**
    * Start Clone Hero, or go and ask where it is.
@@ -187,17 +194,11 @@
    * they can say. A path that IS set is main's to check and to run, and its refusal is what the
    * note below shows.
    */
-  const launchGame = async (): Promise<void> => {
+  const launchGame = async (game: GameId = 'cloneHero'): Promise<void> => {
     topbarError = null
-    if ($settings.gamePath === '') {
-      goTo('settings')
-      return
-    }
-    try {
-      await encore().gameLaunch()
-    } catch (err) {
-      topbarError = errorHeadline(err)
-    }
+    const outcome = await startGame(game)
+    if (outcome.kind === 'unset') goTo('settings')
+    else if (outcome.kind === 'refused') topbarError = outcome.message
   }
 
   /**
@@ -637,14 +638,16 @@
           searchLibrary={(text, limit) => encore().catalogQuery({ search: text, limit })}
           conditions={{
             canLaunchGame,
-            gameChosen: $settings.gamePath !== '',
+            gameChosen: $chosenGames.some((game) => game.id === 'cloneHero'),
+            yargChosen: $chosenGames.some((game) => game.id === 'yarg'),
             hasLibraryFolder: $settings.libraryFolders.length > 0,
             scanning: $scanProgress?.status === 'running',
             theme: themeOf($settings),
             onExplore: view === 'browse' && detailChart === null
           }}
           actions={{
-            launchGame: () => void launchGame(),
+            launchGame: () => void launchGame('cloneHero'),
+            launchYarg: () => void launchGame('yarg'),
             surpriseMe: surpriseFromPalette,
             scanLibrary: scanFromPalette,
             importCharts: openImport,
@@ -663,14 +666,25 @@
            window controls. Both are `no-drag`, or a press would begin a window move instead. -->
         <div class="actions">
           {#if canLaunchGame}
-            <button
-              class="action"
-              onclick={() => void launchGame()}
-              ondblclick={(e) => e.stopPropagation()}
-            >
-              <Icon name="play" size={13} />
-              <span>Launch Clone Hero</span>
-            </button>
+            <!-- One button per game that has a program chosen. With none chosen it is Clone
+               Hero's, which goes to Settings: a title bar with no way to start a game at all
+               would hide that Encore can. -->
+            <!-- With two, each says only the game. Both spelled out are 280px of labels, and
+               at the 960px minimum that pushed the window controls 78px past the edge
+               (scripts/measure-top-bar.mjs with YARG=1). The play glyph still says what a
+               press does, and the name a screen reader gets is the whole sentence. -->
+            {#each $chosenGames.length > 0 ? $chosenGames : [ALL_GAMES[0]] as game (game.id)}
+              <button
+                class="action"
+                aria-label={game.launchLabel}
+                title={$chosenGames.length > 1 ? game.launchLabel : undefined}
+                onclick={() => void launchGame(game.id)}
+                ondblclick={(e) => e.stopPropagation()}
+              >
+                <Icon name="play" size={13} />
+                <span>{$chosenGames.length > 1 ? game.name : game.launchLabel}</span>
+              </button>
+            {/each}
           {/if}
           <button
             class="action"

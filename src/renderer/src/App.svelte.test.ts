@@ -1790,8 +1790,35 @@ describe('the title bar buttons', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Launch Clone Hero' }))
 
     await waitFor(() => expect(api.gameLaunch).toHaveBeenCalledTimes(1))
-    // No payload. The path main runs is the one main stored, not one the renderer named.
-    expect(api.gameLaunch).toHaveBeenCalledWith()
+    // Which game, and no path. The path main runs is the one main stored, not one the renderer
+    // named.
+    expect(api.gameLaunch).toHaveBeenCalledWith('cloneHero')
+  })
+
+  it('offers YARG beside Clone Hero once it has a program, and starts the one pressed', async () => {
+    const api = withSettings({ gamePath: GAME, yargPath: '/opt/yarg/YARG' })
+    render(App)
+    await waitFor(() => expect(get(settings).yargPath).toBe('/opt/yarg/YARG'))
+
+    await fireEvent.click(await screen.findByRole('button', { name: 'Launch YARG' }))
+
+    await waitFor(() => expect(api.gameLaunch).toHaveBeenCalledTimes(1))
+    expect(api.gameLaunch).toHaveBeenCalledWith('yarg')
+    // Clone Hero's button is still there, and was not the one that ran.
+    expect(screen.getByRole('button', { name: 'Launch Clone Hero' })).toBeTruthy()
+  })
+
+  it('draws no Launch YARG while YARG has no program, and no Clone Hero button for YARG alone', async () => {
+    withSettings({ gamePath: GAME })
+    const { unmount } = render(App)
+    await waitFor(() => expect(get(settings).gamePath).toBe(GAME))
+    expect(screen.queryByRole('button', { name: 'Launch YARG' })).toBeNull()
+    unmount()
+
+    withSettings({ gamePath: '', yargPath: '/opt/yarg/YARG' })
+    render(App)
+    await screen.findByRole('button', { name: 'Launch YARG' })
+    expect(screen.queryByRole('button', { name: 'Launch Clone Hero' })).toBeNull()
   })
 
   it('puts a refused launch on screen, where the user pressing the button is looking', async () => {
