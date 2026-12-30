@@ -7,6 +7,7 @@ import type {
 } from '../../shared/duplicates'
 import { readableColumn, type CatalogDb } from './db'
 import { stripRichText } from '../../shared/format'
+import { BLANK_FIELD_NAMES } from '../../shared/metadata-fields'
 
 /**
  * Find what a library holds more than one copy of, entirely in SQL.
@@ -25,7 +26,7 @@ import { stripRichText } from '../../shared/format'
 
 /** The columns a duplicate row needs. Shared by both statements so the mapping below is one. */
 const COPY_COLUMNS = `path, chartType, name, artist, album, charter, songLength, modifiedTime,
-	cloneHeroChecksum, hasAlbumArt, hasVideo, hasBackground, hasLyrics`
+	cloneHeroChecksum, hasAlbumArt, hasVideo, hasBackground, hasLyrics, noteCounts`
 
 /**
  * Tier 1: every chart whose Clone Hero checksum is shared with at least one other chart.
@@ -91,6 +92,21 @@ interface CopyRow {
   hasVideo: number
   hasBackground: number
   hasLyrics: number
+  noteCounts: string
+}
+
+/** Every counted note on a row, or null when the column holds no counts to add up. */
+function noteTotal(noteCounts: string): number | null {
+  try {
+    const counts: unknown = JSON.parse(noteCounts)
+    if (!Array.isArray(counts) || counts.length === 0) return null
+    const total = counts.reduce((sum: number, entry: { count?: unknown }) => {
+      return sum + (typeof entry?.count === 'number' ? entry.count : 0)
+    }, 0)
+    return total > 0 ? total : null
+  } catch {
+    return null
+  }
 }
 
 function toCopy(row: CopyRow): DuplicateCopy {
@@ -106,6 +122,7 @@ function toCopy(row: CopyRow): DuplicateCopy {
     charter: row.charter,
     songLength: row.songLength,
     modifiedTime: row.modifiedTime,
+    noteTotal: noteTotal(row.noteCounts),
     cloneHeroChecksum: row.cloneHeroChecksum,
     // NOT NULL INTEGER columns, written as 0 or 1 by the scanner. Anything non-zero reads as
     // present, which is the safe direction: a copy wrongly said to hold art is one the user
@@ -114,8 +131,8 @@ function toCopy(row: CopyRow): DuplicateCopy {
     hasVideo: row.hasVideo !== 0,
     hasBackground: row.hasBackground !== 0,
     hasLyrics: row.hasLyrics !== 0,
-    // Read from the filesystem, not from the catalog, and only for the tier that offers a
-    // removal. See withCopySizes in chart-size.ts: nothing in this module opens a file.
+    // Read from the filesystem, not from the catalog, and only for two of the tiers. See
+    // withCopySizes in chart-size.ts: nothing in this module opens a file.
     sizeBytes: null
   }
 }
@@ -146,7 +163,10 @@ function runs<T>(rows: T[], keyOf: (row: T) => string): T[][] {
 
 /** Charter as the sub-grouping key: case and whitespace folded, blank staying blank. */
 function charterKey(copy: DuplicateCopy): string {
-  return stripRichText(copy.charter).toLowerCase()
+  const charter = stripRichText(copy.charter).toLowerCase()
+  // What the catalog holds when song.ini names nobody. Two charts by "Unknown Charter" are two
+  // charts whose charter is not known, and not two versions by one person.
+  return charter === BLANK_FIELD_NAMES.charter.toLowerCase() ? '' : charter
 }
 
 /** The first non-blank spelling of a field in a group, for display. Falls back to the first row. */
@@ -156,23 +176,6 @@ function displayValue(copies: DuplicateCopy[], field: 'artist' | 'name' | 'chart
     if (value) return value
   }
   return ''
-}
-
-/**
- * How many copies in this group share a checksum with another copy in it.
- *
- * Counted so a version group can say out loud which of its copies are also in the identical list.
- * Groups here are two to a handful of rows, so the map costs nothing worth avoiding.
- */
-function identicalCopyCount(copies: DuplicateCopy[]): number {
-  const seen = new Map<string, number>()
-  for (const copy of copies) {
-    if (copy.cloneHeroChecksum === null) continue
-    seen.set(copy.cloneHeroChecksum, (seen.get(copy.cloneHeroChecksum) ?? 0) + 1)
-  }
-  let total = 0
-  for (const count of seen.values()) if (count > 1) total += count
-  return total
 }
 
 /**
@@ -213,8 +216,7 @@ function classifySong(
       charter: displayValue(bucket, 'charter'),
       copies: bucket,
       versionCount: known.size,
-      unknownCount,
-      identicalCopies: identicalCopyCount(bucket)
+      unknownCount
     })
   }
 

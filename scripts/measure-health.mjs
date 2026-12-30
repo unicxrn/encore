@@ -25,20 +25,22 @@
  *   clipped    Text cut off by its own box, on anything but a chart's name, its artist line or
  *              a path. Those three are allowed to end in an ellipsis; a count, a tile's name or
  *              a button is not.
- *   tiles      The three lead tiles sharing one row wherever three fit, and every tile a box
- *              with its count inside it.
+ *   tiles      All six tiles, in two rows of three wherever three fit, and every tile a box with
+ *              its count inside it.
+ *   buttons    Every row of every open list holding a control beside Show in folder. A row with
+ *              nothing to press is what this page exists not to have.
  *   opening    How long a press on a section takes to put its content on screen, timed on the
  *              24,000 finding library. The page holds no report, so this should not grow with
- *              the report: opening Charting notes draws one line per code, and opening a code
- *              asks for fifty rows.
+ *              the report.
  *   rows       That a list never holds more rows than it asked for, which is what "paged" means.
  *
  * The libraries:
  *
  *   clean      1,204 charts and no findings: the all-clear.
  *   forty      Forty findings on twelve charts, with every kind of section on the page: broken,
- *              repairable, an undo, charting notes, three outdated charts (one with room, one
- *              whose own copy is in the way, one with two offers), duplicates, missing assets.
+ *              repairable, an undo, duplicates in all three tiers, three outdated charts (one
+ *              with room, one whose own copy is in the way, one with two offers), missing details
+ *              and missing assets.
  *   huge       24,000 findings on 219 charts, the reference library's shape.
  *   never      No check has ever finished and one is running.
  *
@@ -87,14 +89,15 @@ const settings = {
 // How each code used below is graded on this platform: severity, group, the kind of row it is
 // and the repair that covers it. The same answers main gives, written out because a preload
 // cannot import the app's own rules.
-const badVideo = platform === 'linux' ? ['blocking', 'other'] : ['portability', 'portability']
+const badVideo = platform === 'linux' ? ['quality', 'other'] : ['portability', 'portability']
 const GRADE = {
   noAudio: ['blocking', 'missing', 'folder', null],
   noNotes: ['blocking', 'chart', 'chart', null],
+  badAlbumArt: ['blocking', 'damaged', 'folder', null],
   badChart: ['blocking', 'chart', 'folder', null],
-  multipleChart: ['blocking', 'chart', 'folder', null],
-  missingProperty: ['blocking', 'metadata', 'metadata', null],
-  invalidIni: ['blocking', 'metadata', 'folder', 'invalidIni'],
+  multipleChart: ['quality', 'chart', 'folder', null],
+  missingProperty: ['quality', 'metadata', 'metadata', null],
+  invalidIni: ['quality', 'metadata', 'folder', 'invalidIni'],
   badVideo: [badVideo[0], badVideo[1], 'folder', 'badVideo'],
   albumArtSize: ['quality', 'damaged', 'folder', 'albumArtSize'],
   extraValue: ['quality', 'metadata', 'metadata', 'extraValue'],
@@ -110,6 +113,7 @@ const GRADE = {
 const SAYS = {
   noAudio: () => 'No audio files were found.',
   noNotes: () => 'This chart has no notes.',
+  badAlbumArt: () => 'This chart has a cover that could not be read.',
   badChart: () => 'This chart could not be parsed: unexpected end of file in notes.mid.',
   multipleChart: () => 'This chart has both notes.mid and notes.chart.',
   missingProperty: () => 'Metadata is missing the "charter" property.',
@@ -174,11 +178,13 @@ let chartsChecked = 0
 if (state === 'forty' || state === 'checking') {
   chartsChecked = 12
   spread('noAudio', 2, 2)
+  spread('noNotes', 1, 1)
+  spread('badAlbumArt', 1, 1, 9)
   spread('multipleChart', 1, 1, 2)
   spread('badVideo', 1, 1, 3)
   spread('missingProperty', 1, 1, 4)
   spread('invalidIni', 1, 1, 5)
-  spread('albumArtSize', 9, 9)
+  spread('albumArtSize', 7, 7)
   spread('extraValue', 5, 4)
   spread('missingRating', 6, 6, 3)
   for (let i = 0; i < 10; i++) add('badSustainGap', i < 7 ? 6 : 7)
@@ -354,7 +360,8 @@ const dupeCopy = (p, extra) =>
       charter: 'SomeCharterName',
       album: null,
       songLength: 250000,
-      modifiedTime: 1,
+      modifiedTime: NOW - 400 * 24 * 60 * MIN,
+      noteTotal: 2140,
       cloneHeroChecksum: 'a'.repeat(32),
       hasAlbumArt: true,
       hasVideo: false,
@@ -376,13 +383,21 @@ const duplicates = some
           artist: 'An Artist With A Reasonably Long Name',
           name: 'A Very Long Chart Title Indeed',
           charter: 'SomeCharterName',
-          copies: [dupeCopy(LONG + ' v1'), dupeCopy(LONG + ' v2', { cloneHeroChecksum: 'b'.repeat(32) })],
+          copies: [dupeCopy(LONG + ' v1'), dupeCopy(LONG + ' v2', { cloneHeroChecksum: 'b'.repeat(32), noteTotal: 2204 })],
           versionCount: 2,
-          unknownCount: 0,
-          identicalCopies: 0
+          unknownCount: 0
         }
       ],
-      alternates: [],
+      alternates: [
+        {
+          artist: 'An Artist With A Reasonably Long Name',
+          name: 'A Very Long Chart Title Indeed',
+          charters: [
+            { charter: 'SomeCharterName', copies: [dupeCopy(LONG + ' v1', { sizeBytes: null })] },
+            { charter: 'Wagsii', copies: [dupeCopy(LONG + ' (Wagsii)', { charter: 'Wagsii', sizeBytes: null, noteTotal: 1874 })] }
+          ]
+        }
+      ],
       totalCharts: chartsChecked,
       unidentifiedCharts: 0
     }
@@ -391,8 +406,17 @@ const duplicates = some
 const MISSING = { video: 251, background: 240, albumArt: 4, lyrics: 120 }
 const answers = {
   settingsGet: () => settings,
-  catalogQuery: () => [],
+  catalogQuery: (filter) =>
+    some && filter && filter.missingDetails
+      ? Array.from({ length: Math.min(filter.limit, 73 - (filter.offset || 0)) }, (_, i) => {
+          const at = chartAt((filter.offset || 0) + i)
+          return Object.assign({ path: at.path }, at.chart, {
+            album: i % 2 ? 'Unknown Album' : 'An Album', genre: 'Unknown Genre', year: null
+          })
+        })
+      : [],
   catalogCount: (filter) => {
+    if (filter && filter.missingDetails) return some ? 73 : 0
     if (!some) return filter && filter.missing ? 0 : chartsChecked
     if (!filter || !filter.missing) return 1204
     if (filter.missingMode === 'any') return 273
@@ -475,7 +499,7 @@ const SHAPE = `(() => {
   const cls = (el) => el.className.toString().split(' ')[0] || el.tagName.toLowerCase()
 
   // A chart's name, its artist line and a path may end in an ellipsis. Nothing else may.
-  const MAY_CLIP = new Set(['name', 'by', 'live-path', 'c-path', 'g-name', 'c-path'])
+  const MAY_CLIP = new Set(['name', 'by', 'live-path', 'c-name'])
   const clipped = []
   const outside = []
   for (const el of inner.querySelectorAll('*')) {
@@ -510,14 +534,19 @@ const SHAPE = `(() => {
     }
   }
 
+  // The rows a reader can only look at: no button but the one that opens the folder.
+  const idle = [...document.querySelectorAll('.health .rows > li, .health .copy')].filter((row) =>
+    [...row.querySelectorAll('button')].every((b) => (b.getAttribute('aria-label') || '').startsWith('Show in folder'))
+  ).length
+
   const lists = [...document.querySelectorAll('.health .rows')].map((l) => l.children.length)
   return {
     theme: document.documentElement.dataset.theme,
     viewWidth: round(page.getBoundingClientRect().width),
     columnWidth: round(column.width),
     pageHeight: round(inner.getBoundingClientRect().height),
-    lead: rowsOf('.tiles.lead .tile'),
-    rest: rowsOf('.tiles.rest .tile'),
+    tiles: rowsOf('.tiles .tile'),
+    idle,
     sections: [...document.querySelectorAll('.health .sec-head')].map(
       (h) => h.querySelector('.sec-title').textContent.trim() + (h.getAttribute('aria-expanded') === 'true' ? ' (open)' : '')
     ),
@@ -565,7 +594,7 @@ async function open(win, spec) {
     query: { state: spec.state, theme: spec.theme ?? 'violet', platform: spec.platform ?? 'linux' }
   })
   await clickNav(win, 'Health')
-  await waitFor(win, `document.querySelector('.health .tiles.rest .tile')`, {
+  await waitFor(win, `document.querySelector('.health .tiles .tile')`, {
     what: "the Health page's tiles"
   })
   // The summary, the update status, the duplicate report and the asset counts land separately.
@@ -594,27 +623,28 @@ function faultsOf(spec, shape) {
     faults.push(`the document scrolls sideways by ${shape.docSidewaysBy}px`)
   for (const o of shape.outside) faults.push(`outside the column: ${o}`)
   for (const c of shape.clipped) faults.push(`clipped: ${c}`)
-  if (shape.lead.count !== 3) faults.push(`${shape.lead.count} lead tiles drawn, not 3`)
-  // One row at every width a window can have; the 509px column is the one place they stack.
-  if (spec.width !== 509 && shape.lead.rows !== 1) {
-    faults.push(`the lead tiles take ${shape.lead.rows} rows in a ${shape.columnWidth}px column`)
+  if (shape.tiles.count !== 6) faults.push(`${shape.tiles.count} tiles drawn, not 6`)
+  // Two rows at every width a window can have; the 509px column is the one place there are more.
+  if (spec.width !== 509 && shape.tiles.rows !== 2) {
+    faults.push(`the tiles take ${shape.tiles.rows} rows in a ${shape.columnWidth}px column`)
   }
-  if (shape.lead.blank + shape.rest.blank > 0) faults.push('a tile has a count with no box')
+  if (shape.tiles.blank > 0) faults.push('a tile has a count with no box')
+  if (shape.idle > 0) faults.push(`${shape.idle} rows have nothing to press`)
   if (shape.asked.largest > 500) faults.push(`one request asked for ${shape.asked.largest} rows`)
   if (shape.longestList > 500) faults.push(`a list holds ${shape.longestList} rows`)
   return faults
 }
 
 const line = (spec, shape, faults) =>
-  `${`${spec.state} ${spec.width} ${spec.theme ?? 'violet'}`.padEnd(26)} view ${String(shape.viewWidth).padStart(4)}  column ${String(shape.columnWidth).padStart(4)}  lead ${shape.lead.count} in ${shape.lead.rows} row${shape.lead.rows === 1 ? ' ' : 's'} ${shape.lead.widths.join('/')}px  rest ${shape.rest.count} in ${shape.rest.rows}  page ${String(shape.pageHeight).padStart(5)}px  rows ${String(shape.rowsDrawn).padStart(3)}  asked ${shape.asked.requests}x up to ${shape.asked.largest}  ${faults.length === 0 ? 'ok' : 'FAULT'}`
+  `${`${spec.state} ${spec.width} ${spec.theme ?? 'violet'}`.padEnd(26)} view ${String(shape.viewWidth).padStart(4)}  column ${String(shape.columnWidth).padStart(4)}  tiles ${shape.tiles.count} in ${shape.tiles.rows} rows ${shape.tiles.widths.join('/')}px  page ${String(shape.pageHeight).padStart(5)}px  rows ${String(shape.rowsDrawn).padStart(3)}  asked ${shape.asked.requests}x up to ${shape.asked.largest}  ${faults.length === 0 ? 'ok' : 'FAULT'}`
 
 /** What each library has open when it is measured and photographed. */
 const OPEN = {
   clean: [],
   never: [],
   checking: ['broken'],
-  forty: ['broken', 'repairs', 'outdated', 'assets'],
-  huge: ['broken', 'repairs', 'notes']
+  forty: ['broken', 'repairs', 'duplicates', 'details', 'assets'],
+  huge: ['broken', 'repairs', 'duplicates']
 }
 
 app.whenReady().then(async () => {
@@ -648,14 +678,13 @@ app.whenReady().then(async () => {
     }
   }
 
-  // ── off Linux, where a fourth quiet tile and a fifth section exist ────────
+  // ── off Linux, where converting a video is an offer and not a repair ──────
   if (!only || only === 'forty') {
     for (const width of [509, 960, 1280]) {
-      const spec = { state: 'forty', width, platform: 'win32', open: ['repairs', 'portability'] }
+      const spec = { state: 'forty', width, platform: 'win32', open: ['repairs'] }
       await open(win, spec)
       const shape = await evalIn(win, SHAPE)
       const faults = faultsOf(spec, shape)
-      if (shape.rest.count !== 4) faults.push(`${shape.rest.count} quiet tiles on win32, not 4`)
       console.log(`win32 ${line(spec, shape, faults)}`)
       for (const f of faults) console.log(`    FAULT  ${f}`)
       failed += faults.length
@@ -668,54 +697,37 @@ app.whenReady().then(async () => {
     const closeAll = `[...document.querySelectorAll('.health .sec-head[aria-expanded="true"]')].forEach((h) => h.click())`
     await evalIn(win, `${closeAll}, 1`)
     await sleep(200)
-    const asked = await evalIn(win, 'window.__healthAsked.requests')
-    const notes = await evalIn(
-      win,
-      pressAndTime(sectionHead('notes'), `document.querySelector('#health-notes .list-head')`)
-    )
-    const codes = await evalIn(win, `document.querySelectorAll('#health-notes .list-head').length`)
-    const afterNotes = await evalIn(win, 'window.__healthAsked.requests')
-    // The largest code in the fixture, which main sends first: nine thousand findings or more.
-    const first = `document.querySelector('#health-notes .list-head')`
-    const rows = await evalIn(
-      win,
-      pressAndTime(first, `document.querySelector('#health-notes .rows li')`)
-    )
-    const drawn = await evalIn(win, `document.querySelectorAll('#health-notes .rows li').length`)
-    const total = await evalIn(
-      win,
-      `document.querySelector('#health-notes .more .figure')?.textContent.trim()`
-    )
-    const more = await evalIn(
-      win,
-      pressAndTime(
-        `document.querySelector('#health-notes .more .btn')`,
-        `document.querySelector('#health-notes .more .figure').textContent.trim().startsWith('100 ')`
-      )
-    )
     const broken = await evalIn(
       win,
       pressAndTime(sectionHead('broken'), `document.querySelector('#health-broken .rows li')`)
     )
+    const repairs = await evalIn(
+      win,
+      pressAndTime(sectionHead('repairs'), `document.querySelector('#health-repairs .list-head')`)
+    )
+    const rows = await evalIn(
+      win,
+      pressAndTime(
+        `document.querySelector('#health-repairs .list-head')`,
+        `document.querySelector('#health-repairs .rows li')`
+      )
+    )
+    const details = await evalIn(
+      win,
+      pressAndTime(sectionHead('details'), `document.querySelector('#health-details .rows li')`)
+    )
     const shape = await evalIn(win, SHAPE)
     console.log('\nopening, on 24,000 findings at 1280')
-    console.log(
-      `  Charting notes          ${notes}ms to ${codes} codes, ${afterNotes - asked} requests`
-    )
-    console.log(`  its largest code        ${rows}ms to ${drawn} chart rows (${total})`)
-    console.log(`  Show 50 more            ${more}ms`)
     console.log(`  Broken charts           ${broken}ms`)
+    console.log(`  Repairable              ${repairs}ms, and one repair's charts ${rows}ms`)
+    console.log(`  Missing details         ${details}ms`)
     console.log(
       `  requests                ${shape.asked.requests}, the largest for ${shape.asked.largest} rows`
     )
-    const slow = [notes, rows, more, broken].filter((ms) => ms < 0 || ms > 100)
+    const slow = [broken, repairs, rows, details].filter((ms) => ms < 0 || ms > 100)
     if (slow.length > 0) {
       console.log(`    FAULT  a press took ${slow.join(', ')}ms to draw`)
       failed += slow.length
-    }
-    if (afterNotes !== asked) {
-      console.log('    FAULT  opening Charting notes asked main for rows before a code was opened')
-      failed += 1
     }
   }
 
@@ -723,7 +735,7 @@ app.whenReady().then(async () => {
   if (process.env.SHOTS) {
     // EVERY=1 opens every section for the pictures, which is how to look at the ones the
     // sweep leaves closed.
-    const every = ['broken', 'repairs', 'undo', 'notes', 'outdated', 'duplicates', 'assets']
+    const every = ['broken', 'repairs', 'undo', 'duplicates', 'outdated', 'details', 'assets']
     fs.mkdirSync(process.env.SHOTS, { recursive: true })
     for (const state of states) {
       for (const width of [1280, 1920]) {

@@ -23,17 +23,17 @@ Search and download new ones without leaving the app.
 Encore reads the chart folders you already have, in both shapes Clone Hero uses: plain folders and
 `.sng` archives. Everything below works on either.
 
-|                  |                                                                                                             |
-| ---------------- | ----------------------------------------------------------------------------------------------------------- |
-| **Home**         | The size of the library, what is broken or outdated, what you played last and what its charters uploaded.   |
-| **Explore**      | Search the Chorus Encore catalogue as a grid or a list, filter it, tick several charts and download them.   |
-| **Library**      | Your charts as a sortable table with saved views. Tick some to play, add to a setlist, repair or remove.    |
-| **Setlists**     | Charts in the order you mean to play them, with a running time. Kept in Encore, not read by the game.       |
-| **Insights**     | What the library is made of, and what Encore has recorded of your playing.                                  |
-| **Health**       | A stored report of charting and metadata problems, kept current after every scan. Four kinds it can repair. |
-| **Asset Studio** | Add missing album art, video, backgrounds and synced lyrics, one chart at a time or as a batch.             |
-| **Metadata**     | Edit the six fields that do not affect how a chart plays or matches online.                                 |
-| **Downloads**    | A parallel, resumable, cancellable queue with retry.                                                        |
+|                  |                                                                                                           |
+| ---------------- | --------------------------------------------------------------------------------------------------------- |
+| **Home**         | The size of the library, what is broken or outdated, what you played last and what its charters uploaded. |
+| **Explore**      | Search the Chorus Encore catalogue as a grid or a list, filter it, tick several charts and download them. |
+| **Library**      | Your charts as a sortable table with saved views. Tick some to play, add to a setlist, repair or remove.  |
+| **Setlists**     | Charts in the order you mean to play them, with a running time. Kept in Encore, not read by the game.     |
+| **Insights**     | What the library is made of, and what Encore has recorded of your playing.                                |
+| **Health**       | Broken charts, repairs Encore can make and undo, duplicates, outdated charts and missing details.         |
+| **Asset Studio** | Add missing album art, video, backgrounds and synced lyrics, one chart at a time or as a batch.           |
+| **Metadata**     | Edit the six fields that do not affect how a chart plays or matches online.                               |
+| **Downloads**    | A parallel, resumable, cancellable queue with retry.                                                      |
 
 A preview player draws the note highway and plays a selection or a setlist as a queue. The command
 palette (Ctrl K) searches the library and runs any command. Charts you already have can be imported

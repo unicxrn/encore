@@ -80,7 +80,7 @@ export const ISSUE_CHECK_VERSION = 1
  * user's library to learn nothing new about a single file. health.test.ts pins a digest of the
  * rules beside this number, so a grading change that forgets the bump fails the suite.
  */
-export const HEALTH_GRADING_VERSION = 1
+export const HEALTH_GRADING_VERSION = 2
 
 const CHECKED_AT = 'health.checkedAt'
 const CHECKED_KIND = 'health.checkedKind'
@@ -278,11 +278,26 @@ export function markHealthChecked(db: CatalogDb, now: number, kind: 'full' | 'in
  * is a chart that is not there.
  */
 export function pruneHealth(db: CatalogDb, keep: ReadonlySet<string>): number {
+  return dropHealthWhere(db, (path) => !keep.has(path))
+}
+
+/**
+ * Drop what is stored for one chart, for a chart the user has just removed.
+ *
+ * The trigger does this for a chart with a catalog row. The charts Health offers to remove are
+ * often the ones without: a file nothing can read is never indexed, and left to the next check
+ * it would stay on the page after the press that removed it.
+ */
+export function dropHealth(db: CatalogDb, path: string): void {
+  dropHealthWhere(db, (stored) => stored === path)
+}
+
+function dropHealthWhere(db: CatalogDb, matches: (path: string) => boolean): number {
   const stored = db.prepare('SELECT id, path FROM chart_health').all() as {
     id: number
     path: string
   }[]
-  const gone = stored.filter((row) => !keep.has(row.path))
+  const gone = stored.filter((row) => matches(row.path))
   if (gone.length === 0) return 0
   const dropCodes = db.prepare('DELETE FROM chart_issue_codes WHERE chart = ?')
   const dropFindings = db.prepare('DELETE FROM chart_findings WHERE chart = ?')

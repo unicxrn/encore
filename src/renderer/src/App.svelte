@@ -253,6 +253,16 @@
     view = id
   }
 
+  // The two ways Library and Health open another view on particular charts.
+  const openAssets = (charts: ChartRecord[]): void => {
+    assetScope = charts
+    view = 'assets'
+  }
+  const editMetadata = (chart: ChartRecord): void => {
+    metadataChart = chart
+    view = 'metadata'
+  }
+
   /**
    * The palette's commands that are more than one existing call.
    *
@@ -546,8 +556,8 @@
     const offDownloads = initDownloads()
     const offScan = initScan()
     const offAssets = initAssets()
-    // Read once for the launch rather than once per visit, because two views draw off it: Health
-    // counts the spare copies on its Open Duplicates card, and Duplicates is the report itself.
+    // Read once for the launch rather than once per visit, because two parts of Health
+    // draw off it: the Duplicates tile counts it, and the section below lists it.
     // App recreates a view on every navigation, so a read per mount would be a read per look.
     // See the store for what one read costs.
     const offDuplicates = initDuplicates()
@@ -806,14 +816,8 @@
                 onSelectChart={selectChart}
                 onImport={openImport}
                 onPlayAll={playRecords}
-                onOpenAssets={(charts) => {
-                  assetScope = charts
-                  view = 'assets'
-                }}
-                onEditMetadata={(chart) => {
-                  metadataChart = chart
-                  view = 'metadata'
-                }}
+                onOpenAssets={openAssets}
+                onEditMetadata={editMetadata}
               />
             {:else if view === 'setlists'}
               <!-- Given `selectChart` and not `onOpenChart`: a setlist row's job is to let a reader
@@ -829,10 +833,12 @@
             {:else if view === 'stats'}
               <Stats onNavigate={goTo} />
             {:else if view === 'tools'}
-              <!-- Health points at Duplicates rather than holding it, and that card is the only
-                 way in: Duplicates is a view with no sidebar row and no digit. `goTo` is what
-                 the card is handed, so it lands there the way any navigation does. -->
-              <Tools onNavigate={goTo} />
+              <Tools
+                onNavigate={goTo}
+                onFindChart={onSearchInput}
+                onEditMetadata={editMetadata}
+                onOpenAssets={openAssets}
+              />
             {:else if view === 'duplicates'}
               <Duplicates />
             {:else if view === 'metadata'}

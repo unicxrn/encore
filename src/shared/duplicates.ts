@@ -6,11 +6,12 @@
  * implies they should, and it would bury the one case that really is pure waste. So the report
  * keeps them apart and each tier carries its own sentence about what it is.
  *
- * Only tier 1 offers to remove a copy, and only because its claim is the one that survives being
- * acted on: the copies hold the same notes byte for byte. Tiers 2 and 3 are listings, and a
- * button on either of them would be Encore inviting a user to throw away a chart it has no
- * grounds to call spare. See DUPLICATE_TIERS for the wording each tier is presented with, which
- * is the part that has to stay honest.
+ * Every copy in every tier can be removed, one at a time and after a question that names it. Only
+ * tier 1 has a button that clears several at once, because its claim is the one that survives
+ * being acted on without looking: the copies hold the same notes byte for byte. In tiers 2 and 3
+ * Encore has no grounds to call either chart spare, so which one goes is the user's to say. See
+ * DUPLICATE_TIERS for the wording each tier is presented with, which is the part that has to stay
+ * honest.
  */
 
 /** One chart in a duplicate group, as much of its catalog row as the report shows. */
@@ -24,6 +25,11 @@ export interface DuplicateCopy {
   songLength: number | null
   /** Last modified time of the chart, so the newer copy of a pair can be told from the older. */
   modifiedTime: number
+  /**
+   * Notes across every instrument and difficulty, the count an update offer from Chorus carries
+   * too. What tells two versions of one chart apart on screen. Null when none were counted.
+   */
+  noteTotal: number | null
   /**
    * Clone Hero's own identity for this chart (`ChartRecord.cloneHeroChecksum`). Null for a chart
    * with no readable chart file, and for any row not rescanned since Encore started recording it.
@@ -44,9 +50,8 @@ export interface DuplicateCopy {
   /**
    * Size of the chart on disk in bytes: the file for a .sng, the whole folder for a folder chart.
    *
-   * Filled for tier 1 copies only, which are the ones a removal can be offered on, because it is
-   * the one field here that is not already in the catalog and has to be read from the filesystem.
-   * Null everywhere else, and null for a copy whose size could not be read, which is also what a
+   * Filled for the copies of one chart, tiers 1 and 2, because it is the one field here that is
+   * not already in the catalog and has to be read from the filesystem. Null for tier 3, and null for a copy whose size could not be read, which is also what a
    * chart that has since left the disk looks like.
    */
   sizeBytes: number | null
@@ -61,8 +66,8 @@ export interface DuplicateCopy {
  * here. This is the only tier where nothing unique is lost by having one copy instead of two.
  *
  * What it does not cover: audio, album art, video, background and lyrics live outside the chart
- * file, so two copies here can still differ in what is around the notes. That is why the report
- * shows every copy rather than nominating one to keep.
+ * file, so two copies here can still differ in what is around the notes. That is why `sparePlan`
+ * only calls a copy spare when the one it keeps has everything the others have.
  */
 export interface IdenticalGroup {
   checksum: string
@@ -87,15 +92,6 @@ export interface VersionGroup {
   copies: DuplicateCopy[]
   versionCount: number
   unknownCount: number
-  /**
-   * How many of these copies are also byte-identical to another copy in this same group, and so
-   * also appear under tier 1.
-   *
-   * Stated rather than hidden, because the overlap is real: three copies at two versions, two of
-   * them the same file, belong in both lists and the user should not have to work that out by
-   * comparing paths across two sections.
-   */
-  identicalCopies: number
 }
 
 /**
@@ -167,6 +163,34 @@ export function assetsOnlyHere(copy: DuplicateCopy, group: DuplicateCopy[]): str
   ).map((asset) => asset.label)
 }
 
+/** One set of the same chart file: the copy that stays, and the copies that add nothing to it. */
+export interface SpareSet {
+  keep: DuplicateCopy
+  remove: DuplicateCopy[]
+}
+
+/**
+ * The copies that can go without the library losing a file it does not have twice.
+ *
+ * Only sets of the same chart file, and in each only when one copy holds every kind of asset any
+ * copy holds. A set where one copy has the video and another the lyrics is left out whole: some
+ * of it would be lost whichever stayed, and that is the user's call, copy by copy.
+ *
+ * What is compared is which kinds a copy has and not the bytes of them. Two copies with
+ * different album art both "have album art", so the confirmation names each path that goes.
+ */
+export function sparePlan(groups: readonly IdenticalGroup[]): SpareSet[] {
+  const plan: SpareSet[] = []
+  for (const { copies } of groups) {
+    const keep = copies.find((copy) =>
+      COPY_ASSETS.every(({ key }) => copy[key] || !copies.some((other) => other[key]))
+    )
+    if (keep === undefined || copies.length < 2) continue
+    plan.push({ keep, remove: copies.filter((copy) => copy.path !== keep.path) })
+  }
+  return plan
+}
+
 export type DuplicateTierId = 'identical' | 'versions' | 'alternates'
 
 /**
@@ -186,26 +210,16 @@ export const DUPLICATE_TIERS: {
   {
     id: 'identical',
     title: 'The same chart, installed twice',
-    blurb:
-      'These copies hold the same notes, byte for byte. Clone Hero shows each of them as a ' +
-      'separate song. Keeping one loses nothing from the chart itself, though the copies can ' +
-      'still differ in album art, video or lyrics, so each one lists what it holds and nothing ' +
-      'is chosen for you.'
+    blurb: 'Identical notes. Keep whichever copy has the files you want.'
   },
   {
     id: 'versions',
-    title: 'Different versions of one chart',
-    blurb:
-      'The same song by the same charter, at more than one version. Usually an update that ' +
-      'landed beside the copy it was meant to replace. They are different charts: a score set ' +
-      'on one is not recorded against the other.'
+    title: 'Two versions of one chart',
+    blurb: 'Same song and charter, different chart files. Usually an update beside the old copy.'
   },
   {
     id: 'alternates',
     title: 'The same song by different charters',
-    blurb:
-      'Nothing is wrong here. Several people charted this song and you have more than one of ' +
-      'their charts, which is a normal thing to want. Listed so the song showing up more than ' +
-      'once in Clone Hero has an explanation.'
+    blurb: 'Different charts, both fine to keep.'
   }
 ]

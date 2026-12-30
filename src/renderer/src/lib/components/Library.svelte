@@ -654,16 +654,13 @@
   })
 
   /** The row's health mark, or null for a chart with nothing recorded against it. */
-  function healthOf(chart: ChartRecord): { broken: boolean; title: string } | null {
+  function healthOf(chart: ChartRecord): { title: string } | null {
     const mark = marksByPath.get(chart.path)
     if (!mark) return null
-    const summary = summaryOfMark(mark, platform)
     // Named for what actually looked. These findings came off this disk, not off api.enchor.us,
     // and they are as fresh as the last check and not as fresh as the chart.
-    const title = issueTitle(summary, "Encore's last check")
-    return summary.worst === null || title === null
-      ? null
-      : { broken: summary.worst === 'blocking', title }
+    const title = issueTitle(summaryOfMark(mark, platform), "Encore's last check")
+    return title === null ? null : { title }
   }
 
   /**
@@ -1821,7 +1818,7 @@
       <!-- Whose word this list is. The check runs by itself after every library scan and
          after a repair, so there is no age to warn about any more. -->
       <p class="caveat">
-        Charts Encore's last check found broken. Health says what is wrong with each.
+        Charts Encore's last check found broken. Health can replace or remove each one.
       </p>
     {/if}
 
@@ -2040,12 +2037,7 @@
                 <td class="c-health">
                   <span class="health">
                     {#if health}
-                      <span
-                        class="dot"
-                        class:broken={health.broken}
-                        role="img"
-                        aria-label={health.title}
-                        title={health.title}
+                      <span class="dot" role="img" aria-label={health.title} title={health.title}
                       ></span>
                     {/if}
                   </span>
@@ -2935,21 +2927,14 @@
     display: flex;
     justify-content: center;
   }
-  /* Explore's mark, drawn the same way here because it is the same claim about a chart and two
-     drawings of it would be two claims. Hollow for a charting note, filled for breakage: a ring
-     and a disc differ in shape and not only in colour, which is what keeps them apart for a
-     red-green colour blind reader. */
+  /* Only ever breakage. The words are the tooltip and the accessible name. */
   .dot {
     display: block;
     width: 8px;
     height: 8px;
     border-radius: 50%;
-    border: 1.5px solid var(--text-3);
-    cursor: help;
-  }
-  .dot.broken {
-    border-color: var(--danger);
     background: var(--danger);
+    cursor: help;
   }
   /* The app's own visually hidden text, for the words a column header already says to the eye
      and a screen reader still needs said in the cell. */

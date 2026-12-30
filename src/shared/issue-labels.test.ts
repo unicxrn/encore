@@ -79,6 +79,28 @@ describe('explainIssue', () => {
     expect(explainIssue('someBrandNewIssue', undefined, LINUX).severity).toBe('blocking')
   })
 
+  /**
+   * The whole of what Encore may call broken. Health offers to replace or remove every chart
+   * with one of these, so a finding about a chart that plays does not belong on the list.
+   */
+  it('calls broken only what leaves a chart, its audio or its cover unreadable', () => {
+    const broken = ALL_CODES.filter(
+      (code) => explainIssue(code, undefined, LINUX).severity === 'blocking'
+    )
+    expect(broken.sort()).toEqual([
+      'badAlbumArt',
+      'badAudio',
+      'badChart',
+      'invalidChart',
+      'invalidMetadata',
+      'noAudio',
+      'noChart',
+      'noMetadata',
+      'noNotes',
+      'scanFailed'
+    ])
+  })
+
   it('classifies the charting-craft checks as quality, not breakage', () => {
     expect(explainIssue('badSustainGap', undefined, LINUX).severity).toBe('quality')
     expect(explainIssue('difficultyForbiddenNote', undefined, LINUX).severity).toBe('quality')
@@ -103,17 +125,13 @@ describe('explainIssue', () => {
         explainIssue('missingValue', 'Metadata is missing a "diff_vocals" value.', LINUX).severity
       ).toBe('quality')
     })
-    it('grades an absent song property as blocking', () => {
+    it('grades an absent song property as a blank and not as breakage', () => {
       for (const prop of ['name', 'artist', 'album', 'genre', 'year', 'charter']) {
         expect(
           explainIssue('missingValue', `Metadata is missing the "${prop}" property.`, LINUX)
             .severity
-        ).toBe('blocking')
+        ).toBe('quality')
       }
-    })
-    it('stays blocking when no description is available', () => {
-      // The safer default: over-reporting is recoverable, silently hiding breakage is not.
-      expect(explainIssue('missingValue', undefined, LINUX).severity).toBe('blocking')
     })
     it('does not let the description downgrade any other code', () => {
       expect(
@@ -134,12 +152,6 @@ describe('explainIssue', () => {
     })
   })
 
-  it('keeps star power that Clone Hero will ignore in the default view', () => {
-    // The chart plays, but a whole scoring mechanic is dead and the cause is a one-line
-    // song.ini fix. That is breakage, not a charting opinion.
-    expect(explainIssue('badStarPower', undefined, LINUX).severity).toBe('blocking')
-  })
-
   it('falls back to a humanized label for an unknown code', () => {
     const explained = explainIssue('someBrandNewIssue', undefined, LINUX)
     expect(explained.label).toBe('Some brand new issue')
@@ -156,9 +168,10 @@ describe('explainIssue', () => {
   describe('badVideo across platforms', () => {
     const DESCRIPTION = '"video.mp4" will not work on Linux and should be converted to .webm.'
 
-    it('is breakage on Linux, where the format really does not play', () => {
+    it('is one for the repairs on Linux, where the format really does not play', () => {
       const linux = explainIssue('badVideo', DESCRIPTION, 'linux')
-      expect(linux.severity).toBe('blocking')
+      // Not broken: the chart plays without its video, and Encore can convert it.
+      expect(linux.severity).toBe('quality')
       expect(linux.group).toBe('other')
       expect(linux.meaning).toMatch(/Clone Hero on Linux cannot play this format/)
     })
@@ -202,7 +215,7 @@ describe('explainIssue', () => {
       for (const platform of ['linux', 'win32', 'darwin']) {
         expect(explainIssue('noAudio', undefined, platform).severity).toBe('blocking')
         expect(explainIssue('badSustainGap', undefined, platform).severity).toBe('quality')
-        expect(explainIssue('multipleVideo', undefined, platform).severity).toBe('blocking')
+        expect(explainIssue('multipleVideo', undefined, platform).severity).toBe('quality')
       }
     })
   })

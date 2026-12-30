@@ -1,11 +1,5 @@
 import type { HealthBreakdown, HealthRow, HealthSummary } from '../../../shared/health'
 import { fixForRow, type FixActionCode } from '../../../shared/issue-fixes'
-import {
-  explainIssue,
-  ISSUE_GROUPS,
-  type IssueGroupId,
-  type IssueSeverity
-} from '../../../shared/issue-labels'
 import type { UpdateLibraryStatus, UpdateOffer } from '../../../shared/updates'
 
 /**
@@ -17,22 +11,20 @@ import type { UpdateLibraryStatus, UpdateOffer } from '../../../shared/updates'
  */
 
 /**
- * Which of its six faces the page is showing.
+ * Which of its faces the page is showing.
  *
  * `never` and `clean` are the two that must not be confused: a library nobody has checked and a
  * library with nothing wrong both have no findings to list, and only one of them is good news.
- * `settled` is the state most checked libraries are in for good: nothing broken and nothing to
- * repair, with charting notes still on file, because scan-chart notes something about most
- * charts and none of it stops them playing.
+ * `clean` means nothing broken and nothing to repair. Findings can still be on file: scan-chart
+ * notes something about most charts, none of it stops them playing, and the page does not list it.
  */
-export type HealthFace = 'reading' | 'failed' | 'never' | 'empty' | 'clean' | 'settled' | 'findings'
+export type HealthFace = 'reading' | 'failed' | 'never' | 'empty' | 'clean' | 'findings'
 
 export function healthFace(summary: HealthSummary | null, error: string | null): HealthFace {
   if (summary === null) return error === null ? 'reading' : 'failed'
   if (summary.checkedAt === null) return 'never'
   if (summary.chartsChecked === 0) return 'empty'
-  if (summary.chartsWithFindings === 0) return 'clean'
-  if (summary.attentionCharts === 0) return 'settled'
+  if (summary.attentionCharts === 0) return 'clean'
   return 'findings'
 }
 
@@ -84,67 +76,6 @@ export function countOf(n: number, one: string, many = `${one}s`): string {
   return `${n.toLocaleString()} ${n === 1 ? one : many}`
 }
 
-/** One code under a severity, with the name a person reads and the counts beside it. */
-export interface CodeLine {
-  code: string
-  label: string
-  group: IssueGroupId
-  charts: number
-  findings: number
-  /** How many of these findings Encore has a repair for. */
-  fixable: number
-}
-
-/** One of `ISSUE_GROUPS`, holding the codes of one severity that fall under it. */
-export interface GroupBlock {
-  id: IssueGroupId
-  label: string
-  blurb: string
-  charts: number
-  findings: number
-  codes: CodeLine[]
-}
-
-/**
- * One severity of the breakdown, arranged the way the page lists it: `ISSUE_GROUPS` order, and
- * inside a group the order main sent, which is most findings first.
- *
- * The group's own counts come from `byGroup` and not from adding its codes up. Findings would
- * add; charts would not, because one chart can carry two codes of a group and is one chart.
- * The sum is the fallback for a group main sent codes for and no entry, which would be a fault
- * in main and should still draw.
- */
-export function groupBlocks(
-  breakdown: HealthBreakdown,
-  severity: IssueSeverity,
-  platform: string
-): GroupBlock[] {
-  const blocks: GroupBlock[] = []
-  for (const group of ISSUE_GROUPS) {
-    const codes = breakdown.byCode
-      .filter((entry) => entry.severity === severity && entry.group === group.id)
-      .map((entry) => ({
-        code: entry.code,
-        label: explainIssue(entry.code, undefined, platform).label,
-        group: entry.group,
-        charts: entry.charts,
-        findings: entry.findings,
-        fixable: entry.fixable
-      }))
-    if (codes.length === 0) continue
-    const counted = breakdown.byGroup.find(
-      (entry) => entry.severity === severity && entry.group === group.id
-    )
-    blocks.push({
-      ...group,
-      charts: counted?.charts ?? Math.max(...codes.map((code) => code.charts)),
-      findings: counted?.findings ?? codes.reduce((sum, code) => sum + code.findings, 0),
-      codes
-    })
-  }
-  return blocks
-}
-
 /**
  * The codes each repair covers.
  *
@@ -176,14 +107,6 @@ const SAMPLE_ROW: Record<FixActionCode, { kind: string; code: string; descriptio
 /** What a repair does, in the words the confirmation heads itself with. */
 export function actionTitle(action: FixActionCode): string {
   return fixForRow(SAMPLE_ROW[action])?.title ?? action
-}
-
-/** The repair a code falls under, or null when no repair covers it. */
-export function actionOfCode(code: string): FixActionCode | null {
-  for (const action of Object.keys(CODES_OF_ACTION) as FixActionCode[]) {
-    if (CODES_OF_ACTION[action].includes(code)) return action
-  }
-  return null
 }
 
 /** One repair Encore can make, and how much of the report it reaches. */
@@ -229,31 +152,24 @@ export function repairGroups(breakdown: HealthBreakdown): RepairGroup[] {
 export interface ChartEntry {
   chartPath: string
   chart: HealthRow['chart']
-  code: string
   rows: HealthRow[]
 }
 
 /**
- * Fold a page of findings into one entry per run of the same chart and code.
+ * Fold a page of findings into one entry per chart, in the order the charts first appear.
  *
- * A page arrives ordered by code and then chart, so a chart with two hundred short sustains is
- * two hundred adjacent rows that differ in a timestamp. Drawn one per line they are a page of
- * the same chart name; folded they are the chart once with a count.
- *
- * Adjacent only, on purpose. Folding across the page would reorder it, and the order is what
- * makes "Show more" continue where the list stopped.
+ * A page arrives ordered by code and then chart, so a chart with no audio and no notes is two
+ * rows with other charts between them. Both are reasons to replace that one chart, and it gets
+ * one row and one pair of buttons.
  */
 export function chartEntries(rows: readonly HealthRow[]): ChartEntry[] {
-  const entries: ChartEntry[] = []
+  const entries = new Map<string, ChartEntry>()
   for (const row of rows) {
-    const last = entries[entries.length - 1]
-    if (last !== undefined && last.chartPath === row.chartPath && last.code === row.code) {
-      last.rows.push(row)
-    } else {
-      entries.push({ chartPath: row.chartPath, chart: row.chart, code: row.code, rows: [row] })
-    }
+    const have = entries.get(row.chartPath)
+    if (have !== undefined) have.rows.push(row)
+    else entries.set(row.chartPath, { chartPath: row.chartPath, chart: row.chart, rows: [row] })
   }
-  return entries
+  return [...entries.values()]
 }
 
 /**

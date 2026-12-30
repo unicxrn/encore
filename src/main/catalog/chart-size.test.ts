@@ -15,6 +15,7 @@ const copy = (path: string): DuplicateCopy => ({
   album: null,
   songLength: null,
   modifiedTime: 1,
+  noteTotal: null,
   cloneHeroChecksum: 'a'.repeat(32),
   hasAlbumArt: false,
   hasVideo: false,
@@ -74,10 +75,10 @@ describe('chartSizeOnDisk', () => {
 })
 
 describe('withCopySizes', () => {
-  it('sizes the identical tier and leaves the other two untouched', () => {
+  it('sizes the copies of one chart, and leaves charts by other people untouched', () => {
     // The cost argument, pinned: the report is two SQL statements, and a stat per chart in the
     // whole library behind it would put a filesystem walk under a query that answers in
-    // milliseconds. Only the tier that offers a removal needs the number.
+    // milliseconds. Two charts by two charters are not weighed against each other by size.
     const sizeOf = vi.fn(() => 1234)
     const before = report({
       identical: [{ checksum: 'a'.repeat(32), copies: [copy('/lib/a'), copy('/lib/b')] }],
@@ -86,10 +87,10 @@ describe('withCopySizes', () => {
           artist: 'Rush',
           name: 'YYZ',
           charter: 'Ann',
-          copies: [copy('/lib/c')],
+          // /lib/a is in the tier above as well, and is measured once for both.
+          copies: [copy('/lib/c'), copy('/lib/a')],
           versionCount: 2,
-          unknownCount: 0,
-          identicalCopies: 0
+          unknownCount: 0
         }
       ],
       alternates: [
@@ -100,9 +101,9 @@ describe('withCopySizes', () => {
     const after = withCopySizes(before, sizeOf)
 
     expect(after.identical[0].copies.map((c) => c.sizeBytes)).toEqual([1234, 1234])
-    expect(after.versions[0].copies[0].sizeBytes).toBeNull()
+    expect(after.versions[0].copies.map((c) => c.sizeBytes)).toEqual([1234, 1234])
     expect(after.alternates[0].charters[0].copies[0].sizeBytes).toBeNull()
-    expect(sizeOf.mock.calls).toEqual([['/lib/a'], ['/lib/b']])
+    expect(sizeOf.mock.calls).toEqual([['/lib/a'], ['/lib/b'], ['/lib/c']])
   })
 })
 

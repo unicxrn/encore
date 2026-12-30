@@ -50,9 +50,8 @@ const FIX_ACTIONS = [
  * Charts and findings under one heading.
  *
  * `charts` is distinct charts carrying at least one such finding. Counts under different
- * headings overlap: a chart with no audio and a hundred short sustains is counted by both, for
- * the reason `countBySeverity` in the renderer gives, which is that a card's number has to match
- * the list it opens.
+ * headings overlap: a chart with no audio and a hundred short sustains is counted by both, so
+ * that a number on a screen matches the list it opens.
  */
 export interface HealthCount {
   charts: number

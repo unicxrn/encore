@@ -767,9 +767,8 @@ describe('Library: the table', () => {
 /**
  * The health mark, which is Explore's dot drawn from Encore's own check of the library.
  *
- * What is pinned here is the claim, not the drawing: whether a mark appears at all, and whether
- * it says breakage or a charting note. jsdom applies no CSS, so the ring and the disc are the
- * same element to this test and only the class tells them apart.
+ * What is pinned here is the claim, not the drawing: a mark appears for breakage and for nothing
+ * else, and says in words what was found.
  */
 describe('Library: the health mark', () => {
   function renderScanned(
@@ -802,14 +801,13 @@ describe('Library: the health mark', () => {
     renderScanned(LIBRARY, [noChart('/library/Rush - YYZ')])
 
     await waitFor(async () => expect(dot(await rowTitled('YYZ'))).not.toBeNull())
-    expect(dot(await rowTitled('YYZ'))?.classList.contains('broken')).toBe(true)
     expect(dot(await rowTitled('Limelight'))).toBeNull()
   })
 
-  // The distinction the severity model exists for: this chart plays, and a filled dot would say
-  // it does not.
-  it('draws a charting note as the quieter mark, not as breakage', async () => {
+  // This chart plays. A mark on it would say something is wrong and offer nothing to do about it.
+  it('draws nothing for a chart that only has notes against it', async () => {
     renderScanned(LIBRARY, [
+      noChart('/library/Rush - Limelight'),
       {
         chartPath: '/library/Rush - YYZ',
         kind: 'folder',
@@ -818,8 +816,8 @@ describe('Library: the health mark', () => {
       }
     ])
 
-    await waitFor(async () => expect(dot(await rowTitled('YYZ'))).not.toBeNull())
-    expect(dot(await rowTitled('YYZ'))?.classList.contains('broken')).toBe(false)
+    await waitFor(async () => expect(dot(await rowTitled('Limelight'))).not.toBeNull())
+    expect(dot(await rowTitled('YYZ'))).toBeNull()
   })
 
   // The hover has to name who looked. These findings came off this disk, and Explore's wording

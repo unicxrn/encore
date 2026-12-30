@@ -39,8 +39,12 @@ release.
   queued and keeps playing when you change screen.
 - Previous, Next and Repeat in the player bar, and a Lane button that shows the note highway
   above it.
-- Health is one page that says how your library is doing: a score, what is broken, what Encore
-  can repair, outdated charts, spare copies and missing assets.
+- Health is one page, and everything listed on it has a button that deals with it. A broken chart
+  can be looked up on Chorus or removed, a repair can be made on one chart or all of them and
+  undone, and blank details and missing assets open in the view that fills them in.
+- Duplicates, in Health: charts installed twice, charts installed at two versions, and songs you
+  have by more than one charter. Each copy shows its notes, size and files and can be removed, and
+  one button clears every copy that adds nothing.
 - The health check runs by itself after every scan and its report is stored, so the counts are
   there at launch.
 - Encore checks the whole library against Chorus for newer versions, at most once a day. An
@@ -89,8 +93,15 @@ release.
 - A player bar control that cannot act says why when you hover over it.
 - Tick boxes are drawn in the theme.
 
+### Removed
+
+- Notes about how a chart was charted, and warnings about harmless extra files, are gone from
+  Health, the Library, Explore and the chart page. They covered most charts and there was nothing
+  to do about them. The CSV export in Health still has every one.
+
 ### Fixed
 
+- One chart reached through two linked library folders was listed as two copies of itself.
 - The chart page could show another chart's progress under its lane.
 - Insights never asked for the library's size again after one failed read.
 - Complete missing in Asset Studio with nothing listed came back as an error.

@@ -3,13 +3,11 @@ import type { HealthBreakdown, HealthRow, HealthSummary } from '../../../shared/
 import { fixForRow, type FixActionCode } from '../../../shared/issue-fixes'
 import type { UpdateLibraryStatus, UpdateOffer } from '../../../shared/updates'
 import {
-  actionOfCode,
   actionTitle,
   agoLabel,
   chartEntries,
   CODES_OF_ACTION,
   countOf,
-  groupBlocks,
   healthFace,
   offerLine,
   offerRoom,
@@ -54,8 +52,8 @@ describe('which face the page shows', () => {
     expect(healthFace(summary({ chartsChecked: 0 }), null)).toBe('empty')
   })
 
-  it('is settled when findings remain and none of them asks for anything', () => {
-    expect(healthFace(summary({ chartsWithFindings: 180 }), null)).toBe('settled')
+  it('is clean when all that is left is notes nobody has to act on', () => {
+    expect(healthFace(summary({ chartsWithFindings: 180 }), null)).toBe('clean')
     expect(healthFace(summary({ chartsWithFindings: 180, attentionCharts: 1 }), null)).toBe(
       'findings'
     )
@@ -159,32 +157,6 @@ const breakdown: HealthBreakdown = {
   ]
 }
 
-describe('the index of one severity', () => {
-  it('lists its groups in the order the labels define, with only its own codes', () => {
-    const blocks = groupBlocks(breakdown, 'blocking', 'linux')
-    expect(blocks.map((block) => block.id)).toEqual(['missing', 'metadata'])
-    expect(blocks[1].codes.map((line) => line.code)).toEqual(['invalidIni', 'multipleIniFiles'])
-    expect(blocks[0].codes[0].label).toBe('No audio')
-  })
-
-  it("takes a group's chart count from main, which is not the sum of its codes", () => {
-    // Two codes on two charts each, three charts between them: only main can know that.
-    const [, metadata] = groupBlocks(breakdown, 'blocking', 'linux')
-    expect(metadata.charts).toBe(3)
-    expect(metadata.findings).toBe(4)
-  })
-
-  it('still draws a group main did not count, from its codes', () => {
-    const blocks = groupBlocks({ ...breakdown, byGroup: [] }, 'blocking', 'linux')
-    expect(blocks[1].charts).toBe(2)
-    expect(blocks[1].findings).toBe(4)
-  })
-
-  it('is empty for a severity with no findings', () => {
-    expect(groupBlocks({ byGroup: [], byCode: [] }, 'quality', 'linux')).toEqual([])
-  })
-})
-
 describe('the repairs', () => {
   it('names every action by the title its own fix carries', () => {
     for (const action of Object.keys(CODES_OF_ACTION) as FixActionCode[]) {
@@ -212,10 +184,8 @@ describe('the repairs', () => {
     for (const row of rows) {
       const fix = fixForRow(row)
       expect(fix, row.code).not.toBeNull()
-      expect(actionOfCode(row.code)).toBe(fix!.actionCode)
       expect(CODES_OF_ACTION[fix!.actionCode]).toContain(row.code)
     }
-    expect(actionOfCode('noAudio')).toBeNull()
   })
 
   it('groups the repairable findings by action, counting only what can be repaired', () => {
@@ -280,24 +250,22 @@ const row = (chartPath: string, code: string, description = ''): HealthRow => ({
 })
 
 describe('folding rows into charts', () => {
-  it('draws a chart once per code, keeping every finding under it', () => {
+  it('draws a chart once, with everything found in it, in the order it first appears', () => {
     const entries = chartEntries([
-      row('/a', 'badSustainGap', 'one'),
-      row('/a', 'badSustainGap', 'one'),
-      row('/a', 'badSustainGap', 'two'),
-      row('/b', 'badSustainGap'),
-      row('/b', 'noSections')
+      row('/a', 'noAudio'),
+      row('/b', 'noAudio'),
+      row('/a', 'noNotes'),
+      row('/c', 'noNotes')
     ])
-    expect(entries.map((entry) => [entry.chartPath, entry.code, entry.rows.length])).toEqual([
-      ['/a', 'badSustainGap', 3],
-      ['/b', 'badSustainGap', 1],
-      ['/b', 'noSections', 1]
+    expect(entries.map((entry) => [entry.chartPath, entry.rows.map((r) => r.code)])).toEqual([
+      ['/a', ['noAudio', 'noNotes']],
+      ['/b', ['noAudio']],
+      ['/c', ['noNotes']]
     ])
   })
 
-  it('folds only neighbours, so a page boundary cannot merge two different charts', () => {
-    const entries = chartEntries([row('/a', 'x'), row('/b', 'x'), row('/a', 'x')])
-    expect(entries).toHaveLength(3)
+  it('keeps a finding that is there twice, byte for byte', () => {
+    expect(chartEntries([row('/a', 'x', 'same'), row('/a', 'x', 'same')])[0].rows).toHaveLength(2)
   })
 
   it('matches a finding on the four fields main looks it up by', () => {

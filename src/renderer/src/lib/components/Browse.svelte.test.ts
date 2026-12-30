@@ -1483,7 +1483,6 @@ describe('Explore result rows', () => {
   it('marks a chart Chorus found a real problem in, before anything is downloaded', async () => {
     await renderRows(RICH, 'rich-row')
     const mark = document.querySelector('.row .health')
-    expect(mark?.classList.contains('broken')).toBe(true)
     expect(mark?.getAttribute('title')).toContain('No audio')
     // The mark says what it is in words. It was a bare 8px disc, which said that something was
     // being claimed about the row and left the reader to hover to find out what.
@@ -1492,7 +1491,7 @@ describe('Explore result rows', () => {
     expect(mark?.getAttribute('aria-label')).toBe(mark?.getAttribute('title'))
   })
 
-  it('counts charting notes in words too, and keeps them apart from breakage', async () => {
+  it('draws no mark for charting notes, on a chart that plays', async () => {
     const NOTED: ChartData[] = [
       {
         ...chart(33, null, 'CharterNoted'),
@@ -1517,11 +1516,7 @@ describe('Explore result rows', () => {
       }
     ]
     await renderRows(NOTED, 'noted-row')
-    const mark = document.querySelector('.row .health')
-    expect(mark?.textContent?.trim()).toBe('2 notes')
-    // Not the danger state: the chart plays, and the sentence behind the mark says so.
-    expect(mark?.classList.contains('broken')).toBe(false)
-    expect(mark?.getAttribute('title')).toContain('The chart plays')
+    expect(document.querySelector('.row .health')).toBeNull()
   })
 
   it('draws no health mark at all on a chart with nothing wrong', async () => {

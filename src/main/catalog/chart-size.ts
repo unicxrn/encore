@@ -77,23 +77,31 @@ export function measureSng(
 }
 
 /**
- * Fill in `sizeBytes` for the copies in the identical tier, and only those.
+ * Fill in `sizeBytes` for the copies of one chart: the identical tier and the versions tier.
  *
  * Kept out of `findDuplicates`, which is two SQL statements and a walk over their rows and does
- * not open, stat or even name a file. Sizing every copy in the report would put a filesystem
- * walk per chart behind a query that currently answers in tens of milliseconds, and the other
- * two tiers have no removal to inform: what they need to say about a copy is on the row already.
+ * not open, stat or even name a file. The third tier is left unsized. Those are different charts
+ * of one song, a library can hold hundreds of them, and how big each is decides nothing.
  *
- * Bounded by the number of byte-identical copies, which is exactly the number the report has
- * just called spare. `sizeOf` is a parameter so a test can count the calls.
+ * Bounded by the number of copies in those two tiers. `sizeOf` is a parameter so a test can count
+ * the calls, and a copy listed in both tiers is measured once.
  */
 export function withCopySizes(
   report: DuplicateReport,
   sizeOf: (path: string) => number | null = chartSizeOnDisk
 ): DuplicateReport {
-  const sized = (copy: DuplicateCopy): DuplicateCopy => ({ ...copy, sizeBytes: sizeOf(copy.path) })
+  const measured = new Map<string, number | null>()
+  const sized = (copy: DuplicateCopy): DuplicateCopy => {
+    let sizeBytes = measured.get(copy.path)
+    if (sizeBytes === undefined) {
+      sizeBytes = sizeOf(copy.path)
+      measured.set(copy.path, sizeBytes)
+    }
+    return { ...copy, sizeBytes }
+  }
   return {
     ...report,
-    identical: report.identical.map((group) => ({ ...group, copies: group.copies.map(sized) }))
+    identical: report.identical.map((group) => ({ ...group, copies: group.copies.map(sized) })),
+    versions: report.versions.map((group) => ({ ...group, copies: group.copies.map(sized) }))
   }
 }

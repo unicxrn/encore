@@ -13,9 +13,8 @@ import { scanProgress } from './scan'
  * that opens Duplicates, which it cannot do from a view that is not mounted.
  *
  * What one load costs: two grouped SQL statements over the catalog, plus a size walk over the
- * byte-identical copies alone (`withCopySizes` in main, which is bounded by the number of copies
- * the report has just called spare, and is nothing at all on a library with none). No chart is
- * parsed, no library folder is walked, and nothing here talks to the network.
+ * copies of one chart (`withCopySizes` in main, which is nothing at all on a library with none).
+ * No chart is parsed, no library folder is walked, and nothing here talks to the network.
  */
 export const duplicates = writable<DuplicateReport | null>(null)
 
@@ -23,22 +22,18 @@ export const duplicates = writable<DuplicateReport | null>(null)
 export const duplicatesError = writable<string | null>(null)
 
 /**
- * Copies that could be removed without losing a chart: every copy past the first in each
- * byte-identical group, and null until a report has arrived.
+ * Charts the library holds more than once: sets of the same chart file, and charts installed at
+ * more than one version. Null until a report has arrived.
  *
- * The only number in this report that means "there is something to do". The other two tiers are
- * deliberately not added to it: a chart installed at two versions is two different charts, and a
- * song charted by two people is not a fault at all, so counting either of them here would put a
- * number on Health's card that the view itself refuses to call spare.
+ * The number Health draws. The same song by different charters is left out of it: that is two
+ * charts somebody wanted, and a count of them would ask for a clean-up nobody needs.
  */
-export const spareCopies = derived(duplicates, (report) =>
-  report === null
-    ? null
-    : report.identical.reduce((total, group) => total + group.copies.length - 1, 0)
+export const repeatedCharts = derived(duplicates, (report) =>
+  report === null ? null : report.identical.length + report.versions.length
 )
 
 /**
- * Enough of the shape for `spareCopies` to count it without throwing.
+ * Enough of the shape for `repeatedCharts` to count it without throwing.
  *
  * Only the three lists and the copies inside the identical ones, because those are what is read
  * inside a store notification. The rest of the report is read by the view, from runes, where a
@@ -59,7 +54,7 @@ export async function loadDuplicates(): Promise<void> {
   try {
     const report = await encore().catalogDuplicates()
     // The rule stores/search.ts states about a search body, for the same reason and earlier in
-    // the launch. This answer is handed straight to `spareCopies`, which reads three fields off
+    // the launch. This answer is handed straight to `repeatedCharts`, which reads two fields off
     // it, and that read runs inside a store notification. svelte/store's notification queue is
     // module-global and an exception escaping one leaves it non-empty, so every `set` in the
     // renderer afterwards updates its value and tells nobody: the app keeps running, stops

@@ -18,20 +18,21 @@
     VIDEO_CONVERSION_SECONDS,
     type FixActionCode
   } from '../../../../shared/issue-fixes'
+  import { explainIssue, videoConversionPurpose } from '../../../../shared/issue-labels'
+  import { blankDetails } from '../../../../shared/metadata-fields'
   import {
-    explainIssue,
-    videoConversionPurpose,
-    type IssueSeverity
-  } from '../../../../shared/issue-labels'
+    PLAY_HISTORY_PROMISE,
+    removalMessage,
+    TRASH_PROMISE
+  } from '../../../../shared/chart-removal'
+  import type { ChartRecord } from '../../../../shared/schemas'
   import type { OutdatedChart, UpdateOffer } from '../../../../shared/updates'
   import { takeFocus, wrapTab } from '../focus-trap'
   import {
-    actionOfCode,
     agoLabel,
     chartEntries,
     CODES_OF_ACTION,
     countOf,
-    groupBlocks,
     healthFace,
     offerLine,
     offerRoom,
@@ -41,15 +42,13 @@
     updateOutcomeLine,
     updateRunLine,
     type ChartEntry,
-    type GroupBlock,
     type RepairGroup
   } from '../health-page'
-  import { unrepairableNote } from '../issue-cards'
   import { ASSET_KINDS, countMissingAssets, type MissingAssets } from '../missing-assets'
   import { assetJobs } from '../stores/assets'
   import { encore } from '../stores/bridge'
   import { downloads } from '../stores/downloads'
-  import { duplicates, duplicatesError, spareCopies } from '../stores/duplicates'
+  import { duplicates, duplicatesError, repeatedCharts } from '../stores/duplicates'
   import {
     cancelHealthCheck,
     fetchHealthRows,
@@ -88,17 +87,33 @@
    * page that listed them all took the whole report across the boundary to draw its first row.
    *
    * The one thing that still reads every row is the CSV export, on the press that asks for it.
+   *
+   * **Everything listed here has a control that deals with it.** scan-chart notes something about
+   * most charts, and nearly all of it is about how the notes were charted: nothing in Encore can
+   * answer that, and changing the notes would cost the chart its multiplayer. This page used to
+   * list those as well, thousands to a library, and a list of faults with nothing to press is a
+   * list of worries. They are still in the export, for the charter who wants them.
    */
-  let { onNavigate }: { onNavigate: (id: ViewId) => void } = $props()
+  let {
+    onNavigate,
+    onFindChart,
+    onEditMetadata,
+    onOpenAssets
+  }: {
+    onNavigate: (id: ViewId) => void
+    /** Search Chorus for these words. How a chart that cannot be read is replaced. */
+    onFindChart: (query: string) => void
+    /** Open the metadata editor on this chart. */
+    onEditMetadata: (chart: ChartRecord) => void
+    /** Open Asset Studio on these charts. */
+    onOpenAssets: (charts: ChartRecord[]) => void
+  } = $props()
 
   /** Findings asked for at a time. A page is one request and at most this many rows drawn. */
   const PAGE = 50
 
   /** Charts named individually in a confirmation before it summarises the rest. */
   const CONFIRM_CHARTS = 8
-
-  /** Findings of one chart spelled out in a row before the rest are counted. */
-  const DETAILS_SHOWN = 2
 
   /**
    * Which machine this is, from the preload's `process.platform`. Read once: it cannot change
@@ -178,18 +193,16 @@
   })
 
   // ── sections ──────────────────────────────────────────────────────────────
-  type SectionId =
-    'broken' | 'repairs' | 'undo' | 'notes' | 'portability' | 'outdated' | 'duplicates' | 'assets'
+  type SectionId = 'broken' | 'repairs' | 'undo' | 'duplicates' | 'outdated' | 'details' | 'assets'
 
   /** Every section starts closed, so a section costs nothing until somebody opens it. */
   let open = $state<Record<SectionId, boolean>>({
     broken: false,
     repairs: false,
     undo: false,
-    notes: false,
-    portability: false,
-    outdated: false,
     duplicates: false,
+    outdated: false,
+    details: false,
     assets: false
   })
 
@@ -222,17 +235,11 @@
     untrack(() => {
       if (broken > 0) open.broken = true
       else if (fixableCharts > 0) open.repairs = true
+      else if (($repeatedCharts ?? 0) > 0) open.duplicates = true
     })
   })
 
   // ── findings, a page at a time ────────────────────────────────────────────
-  const brokenBlocks = $derived(
-    breakdown === null ? [] : groupBlocks(breakdown, 'blocking', platform)
-  )
-  const noteBlocks = $derived(breakdown === null ? [] : groupBlocks(breakdown, 'quality', platform))
-  const portabilityBlocks = $derived(
-    breakdown === null ? [] : groupBlocks(breakdown, 'portability', platform)
-  )
   const repairs = $derived(breakdown === null ? [] : repairGroups(breakdown))
 
   /**
@@ -255,21 +262,18 @@
    * five hundred of them is work with no reader.
    */
   let pages = $state.raw<Record<string, PageState>>({})
-  /** Which lists the user opened or closed by hand. Absent means the list's own default. */
+  /** Which repairs the user has opened to see their charts. They start closed: a repair is read
+   * by its count and its button. */
   let listOpen = $state<Record<string, boolean>>({})
   /** The newest request per list. An older answer arriving late is dropped. */
   const pageAsked: Record<string, number> = {}
 
-  /**
-   * Broken and portability lists open with their section, because the charts are what the
-   * section is for. Charting notes and repairs open closed: the first can be forty codes and
-   * ten thousand rows, and a repair is read by its count and its button.
-   */
-  const OPEN_BY_DEFAULT: Record<string, boolean> = { broken: true, portability: true }
+  /** The one list of broken charts, whatever is wrong with each. */
+  const BROKEN = 'broken'
+  const BROKEN_REQUEST: Partial<HealthRowsRequest> = { severity: 'blocking' }
 
   const listKey = (section: SectionId, id: string): string => `${section}:${id}`
-  const isListOpen = (key: string): boolean =>
-    listOpen[key] ?? OPEN_BY_DEFAULT[key.slice(0, key.indexOf(':'))] ?? false
+  const isListOpen = (key: string): boolean => listOpen[key] ?? false
 
   function toggleList(key: string): void {
     listOpen[key] = !isListOpen(key)
@@ -284,19 +288,7 @@
   /** Every list the page is showing right now, with the request that fills it. */
   const wanted = $derived.by(() => {
     const list: Wanted[] = []
-    const codeLists = (section: SectionId, blocks: GroupBlock[], severity: IssueSeverity): void => {
-      if (!open[section]) return
-      for (const block of blocks) {
-        for (const line of block.codes) {
-          const key = listKey(section, line.code)
-          if (isListOpen(key))
-            list.push({ key, request: { severity, codes: [line.code] }, rows: true })
-        }
-      }
-    }
-    codeLists('broken', brokenBlocks, 'blocking')
-    codeLists('notes', noteBlocks, 'quality')
-    codeLists('portability', portabilityBlocks, 'portability')
+    if (open.broken) list.push({ key: BROKEN, request: BROKEN_REQUEST, rows: true })
     if (open.repairs) {
       for (const group of repairs) {
         const key = listKey('repairs', group.action)
@@ -399,7 +391,12 @@
     const revision = $healthRevision
     if (revision === seenRevision) return
     seenRevision = revision
-    untrack(reloadPages)
+    untrack(() => {
+      reloadPages()
+      // A check follows every library scan, so this is also when the catalog has moved.
+      void loadDetailsCount()
+      if (open.details) void loadDetails(Math.max(PAGE, detailRows.length), 0)
+    })
   })
 
   function showMore(key: string, request: Partial<HealthRowsRequest>): void {
@@ -439,6 +436,67 @@
     actionError = null
     try {
       await encore().chartReveal(path)
+    } catch (err) {
+      actionError = asMessage(err)
+    }
+  }
+
+  // ── broken charts: replace or remove ──────────────────────────────────────
+  /** What is wrong with one chart, each kind once, in the words a person reads. */
+  function faultsOf(entry: ChartEntry): { code: string; label: string; meaning: string }[] {
+    const faults: { code: string; label: string; meaning: string }[] = []
+    for (const row of entry.rows) {
+      if (faults.some((fault) => fault.code === row.code)) continue
+      const { label, meaning } = explainIssue(row.code, row.description, platform)
+      faults.push({ code: row.code, label, meaning })
+    }
+    return faults
+  }
+
+  /** The words to search Chorus with: the title and artist, or whatever the path gives. */
+  function searchFor(entry: ChartEntry): string {
+    return [entryName(entry), stripRichText(entry.chart?.artist ?? null)].filter(Boolean).join(' ')
+  }
+
+  /** The chart whose removal is being confirmed, by path, and the one being removed. */
+  let askingRemove = $state<string | null>(null)
+  let removing = $state<string | null>(null)
+  let removed = $state<string | null>(null)
+
+  /**
+   * Move one broken chart to the Trash, after it has been confirmed by name.
+   *
+   * The list is not touched here. Main forgets the chart's findings and says the report changed,
+   * and `healthRevision` moving is what re-reads the page, as it is after a repair.
+   */
+  async function removeBroken(entry: ChartEntry): Promise<void> {
+    if (removing !== null) return
+    askingRemove = null
+    removing = entry.chartPath
+    actionError = null
+    try {
+      const { outcome } = await encore().chartRemove(entry.chartPath)
+      removed = removalMessage(outcome, entryName(entry))
+    } catch (err) {
+      actionError = `${entryName(entry)} was not removed and is still on disk. ${asMessage(err)}`
+    } finally {
+      removing = null
+    }
+  }
+
+  /**
+   * Open Asset Studio on a chart whose cover cannot be read.
+   *
+   * Asset Studio takes catalog rows and a finding carries only a path, so the row is looked up by
+   * the chart's own title and then matched on the path.
+   */
+  async function replaceArt(entry: ChartEntry): Promise<void> {
+    actionError = null
+    try {
+      const found = await encore().catalogQuery({ search: entry.chart?.name ?? '', limit: 500 })
+      const chart = found.find((row) => row.path === entry.chartPath)
+      if (chart === undefined) throw new Error('This chart is not in the catalog. Scan and retry.')
+      onOpenAssets([chart])
     } catch (err) {
       actionError = asMessage(err)
     }
@@ -890,6 +948,50 @@
     }
   }
 
+  // ── missing details ───────────────────────────────────────────────────────
+  /**
+   * Charts with a blank title, artist, album, genre, year or charter.
+   *
+   * Read off the catalog and not off the report, because the editor needs the catalog's row and
+   * writes the catalog when it saves: the count is right the moment an edit is.
+   */
+  let detailsCount = $state<number | null>(null)
+  let detailsError = $state<string | null>(null)
+  let detailRows = $state.raw<ChartRecord[]>([])
+  let detailsLoading = $state(false)
+
+  async function loadDetailsCount(): Promise<void> {
+    try {
+      const count: unknown = await encore().catalogCount({ missingDetails: true })
+      if (typeof count !== 'number') throw new Error('Missing details: invalid answer')
+      detailsCount = count
+      detailsError = null
+    } catch (err) {
+      detailsError = asMessage(err)
+    }
+  }
+
+  async function loadDetails(limit: number, offset: number): Promise<void> {
+    if (detailsLoading) return
+    detailsLoading = true
+    try {
+      const page = await encore().catalogQuery({ missingDetails: true, limit, offset })
+      detailRows = offset === 0 ? page : [...detailRows, ...page]
+      detailsError = null
+    } catch (err) {
+      detailsError = asMessage(err)
+    } finally {
+      detailsLoading = false
+    }
+  }
+
+  $effect(() => {
+    if (!open.details) return
+    untrack(() => {
+      if (detailRows.length === 0) void loadDetails(PAGE, 0)
+    })
+  })
+
   // ── CSV export ────────────────────────────────────────────────────────────
   type CsvState =
     | { status: 'saved'; path: string; rowCount: number }
@@ -950,22 +1052,11 @@
   const checked = $derived(summary !== null && summary.checkedAt !== null)
   const brokenCount = $derived(checked && summary ? summary.brokenCharts : null)
   const repairCount = $derived(checked && summary ? summary.fixable.charts : null)
-  const noteCount = $derived(checked && summary ? summary.bySeverity.quality.charts : null)
-  const portabilityCount = $derived(
-    checked && summary ? summary.bySeverity.portability.charts : null
-  )
   const outdatedCount = $derived(status === null ? null : status.outdated)
   /** Asked about at least once. Until then "0 outdated" would be a claim nobody has checked. */
   const updatesAsked = $derived(
     status !== null && (status.checked > 0 || status.lastRunAt !== null)
   )
-  /**
-   * `badVideo` is the only portability finding and is graded as a fault on Linux, so there the
-   * tile and its section could never hold anything. Drawn wherever one could, and anywhere a
-   * report somehow holds one.
-   */
-  const showPortability = $derived(platform !== 'linux' || (portabilityCount ?? 0) > 0)
-
   const duplicateReport = $derived($duplicates)
   const hasDuplicates = $derived(
     duplicateReport !== null &&
@@ -973,19 +1064,6 @@
         duplicateReport.versions.length > 0 ||
         duplicateReport.alternates.length > 0)
   )
-
-  /** The four checks the all-clear lists, each a claim the summary supports. */
-  const clearLines = $derived.by(() => {
-    if (summary === null) return []
-    const lines = ['No broken charts', 'Nothing to repair']
-    const notes = summary.bySeverity.quality
-    lines.push(
-      notes.charts === 0
-        ? 'No charting notes'
-        : `${countOf(notes.charts, 'chart')} with charting notes, all of which play`
-    )
-    return lines
-  })
 
   onMount(() => {
     const stopHealth = initHealth()
@@ -996,6 +1074,7 @@
     // Backups outlive the session, so a repair made yesterday is still undoable today.
     void loadBackups()
     void loadMissing()
+    void loadDetailsCount()
     const clock = setInterval(() => (now = Date.now()), 30_000)
     return () => {
       stopHealth()
@@ -1123,11 +1202,13 @@
     {#if actionError}
       <p class="note bad" role="alert">{actionError}</p>
     {/if}
+    {#if removed}
+      <p class="note" role="status">{removed}</p>
+    {/if}
 
     <!-- ── tiles ─────────────────────────────────────────────────────────────
-         Three that ask for something, then the ones that are only worth knowing. Each is the
-         way into the section that lists what it counts. -->
-    <div class="tiles lead">
+         One for each section below, and the way into it. -->
+    <div class="tiles">
       {@render tile(
         'broken',
         'Broken',
@@ -1136,8 +1217,8 @@
         brokenCount === null
           ? 'Not checked yet'
           : brokenCount === 0
-            ? 'Every chart plays'
-            : 'Something is missing or wrong'
+            ? 'Every chart can be read'
+            : 'Replace or remove these'
       )}
       {@render tile(
         'repairs',
@@ -1148,7 +1229,23 @@
           ? 'Not checked yet'
           : repairCount === 0
             ? 'Nothing to repair'
-            : 'One press each, and undoable'
+            : 'One press, and undoable'
+      )}
+      {@render tile(
+        'duplicates',
+        'Duplicates',
+        $repeatedCharts,
+        'warning',
+        $repeatedCharts === null
+          ? $duplicatesError === null
+            ? 'Reading'
+            : 'Could not be read'
+          : $repeatedCharts > 0
+            ? 'Installed more than once'
+            : hasDuplicates
+              ? "Only other charters' versions"
+              : 'Nothing installed twice',
+        hasDuplicates
       )}
       {@render tile(
         'outdated',
@@ -1166,49 +1263,24 @@
               : 'Chorus has other notes',
         true
       )}
-    </div>
-    <div class="tiles rest" class:four={showPortability}>
       {@render tile(
-        'notes',
-        'Charting notes',
-        noteCount,
-        'quiet',
-        noteCount === null ? 'Not checked yet' : noteCount === 0 ? 'None' : 'These play'
-      )}
-      {#if showPortability}
-        {@render tile(
-          'portability',
-          'Other platforms',
-          portabilityCount,
-          'quiet',
-          portabilityCount === null
-            ? 'Not checked yet'
-            : portabilityCount === 0
-              ? 'Play everywhere'
-              : 'Videos Linux cannot play'
-        )}
-      {/if}
-      {@render tile(
-        'duplicates',
-        'Spare copies',
-        $spareCopies,
-        'quiet',
-        $spareCopies === null
-          ? $duplicatesError === null
+        'details',
+        'Missing details',
+        detailsCount,
+        'accent',
+        detailsCount === null
+          ? detailsError === null
             ? 'Reading'
             : 'Could not be read'
-          : $spareCopies === 0
-            ? hasDuplicates
-              ? 'Other versions installed'
-              : 'Nothing installed twice'
-            : 'The same chart file twice',
-        hasDuplicates
+          : detailsCount === 0
+            ? 'Every chart is filled in'
+            : 'Blank album, year or charter'
       )}
       {@render tile(
         'assets',
         'Missing assets',
         missing === null ? null : missing.any,
-        'quiet',
+        'accent',
         missing === null
           ? missingError === null
             ? 'Reading'
@@ -1245,22 +1317,15 @@
         <p class="panel-say">The library folders hold no charts yet.</p>
         <button class="btn" onclick={() => onNavigate('library')}>Open Library</button>
       </div>
-    {:else if (face === 'clean' || face === 'settled') && summary !== null}
+    {:else if face === 'clean' && summary !== null}
       <div class="panel clear" data-face={face}>
         <span class="clear-mark" aria-hidden="true"><Icon name="check" size={22} /></span>
         <div class="clear-text">
-          <h2 class="panel-title">Nothing needs fixing</h2>
+          <h2 class="panel-title">Nothing is broken</h2>
           <p class="panel-say">
-            {face === 'clean'
-              ? `All ${countOf(summary.chartsChecked, 'chart')} passed every check.`
-              : `All ${countOf(summary.chartsChecked, 'chart')} play, and none has anything Encore can repair.`}
+            All {countOf(summary.chartsChecked, 'chart')} can be read, and none needs a repair.
           </p>
         </div>
-        <ul class="clear-list">
-          {#each clearLines as line (line)}
-            <li><Icon name="check" size={13} />{line}</li>
-          {/each}
-        </ul>
       </div>
     {/if}
 
@@ -1279,11 +1344,11 @@
             'broken',
             'Broken charts',
             'danger',
-            `${countOf(summary.bySeverity.blocking.charts, 'chart')} · ${countOf(summary.bySeverity.blocking.findings, 'finding')}`
+            countOf(summary.brokenCharts, 'chart')
           )}
           {#if open.broken}
             <div class="sec-body" id="health-broken">
-              {@render findingBlocks('broken', brokenBlocks, 'blocking')}
+              {@render pageRows(BROKEN, pages[BROKEN], BROKEN_REQUEST, true)}
             </div>
           {/if}
         </section>
@@ -1297,9 +1362,9 @@
         <section class="sec" class:open={open.repairs}>
           {@render sectionHead(
             'repairs',
-            'Repairable findings',
+            'Repairable charts',
             'warning',
-            `${countOf(summary.fixable.charts, 'chart')} · ${countOf(summary.fixable.findings, 'finding')}`
+            countOf(summary.fixable.charts, 'chart')
           )}
           {#if open.repairs}
             <div class="sec-body" id="health-repairs">
@@ -1365,37 +1430,32 @@
         </section>
       {/if}
 
-      <!-- ── charting notes ──────────────────────────────────────────────────── -->
-      {#if checked && summary !== null && summary.bySeverity.quality.findings > 0}
-        <section class="sec" class:open={open.notes}>
+      <!-- ── duplicates ──────────────────────────────────────────────────────
+           The Duplicates view itself, mounted here while the section is open. It reads the
+           launch-wide report, so opening this asks main nothing. -->
+      {#if hasDuplicates && duplicateReport !== null}
+        <section class="sec" class:open={open.duplicates}>
           {@render sectionHead(
-            'notes',
-            'Charting notes',
-            'quiet',
-            `${countOf(summary.bySeverity.quality.charts, 'chart')} · ${countOf(summary.bySeverity.quality.findings, 'finding')}`
+            'duplicates',
+            'Duplicates',
+            'warning',
+            [
+              duplicateReport.identical.length > 0
+                ? `${duplicateReport.identical.length} installed twice`
+                : null,
+              duplicateReport.versions.length > 0
+                ? `${duplicateReport.versions.length} at two versions`
+                : null,
+              duplicateReport.alternates.length > 0
+                ? `${duplicateReport.alternates.length} by two charters`
+                : null
+            ]
+              .filter(Boolean)
+              .join(' · ')
           )}
-          {#if open.notes}
-            <div class="sec-body" id="health-notes">
-              {@render findingBlocks('notes', noteBlocks, 'quality')}
-            </div>
-          {/if}
-        </section>
-      {/if}
-
-      <!-- ── other platforms ───────────────────────────────────────────────────
-           Only ever holds anything off Linux. Not broken here, and never counted as broken. -->
-      {#if checked && summary !== null && summary.bySeverity.portability.findings > 0}
-        <section class="sec" class:open={open.portability}>
-          {@render sectionHead(
-            'portability',
-            'Plays here, not everywhere',
-            'quiet',
-            `${countOf(summary.bySeverity.portability.charts, 'chart')} · ${countOf(summary.bySeverity.portability.findings, 'finding')}`
-          )}
-          {#if open.portability}
-            <div class="sec-body" id="health-portability">
-              <!-- One group, and the section is already named for it. -->
-              {@render findingBlocks('portability', portabilityBlocks, 'portability', false)}
+          {#if open.duplicates}
+            <div class="sec-body" id="health-duplicates">
+              <Duplicates embedded />
             </div>
           {/if}
         </section>
@@ -1528,30 +1588,61 @@
         {/if}
       </section>
 
-      <!-- ── duplicates ──────────────────────────────────────────────────────
-           The Duplicates view itself, mounted here while the section is open. It reads the
-           launch-wide report, so opening this asks main nothing. -->
-      {#if hasDuplicates && duplicateReport !== null}
-        <section class="sec" class:open={open.duplicates}>
+      <!-- ── missing details ─────────────────────────────────────────────────── -->
+      {#if detailsCount !== null && detailsCount > 0}
+        <section class="sec" class:open={open.details}>
           {@render sectionHead(
-            'duplicates',
-            'Duplicates',
-            'quiet',
-            [
-              $spareCopies ? countOf($spareCopies, 'spare copy', 'spare copies') : null,
-              duplicateReport.versions.length > 0
-                ? `${duplicateReport.versions.length} at two versions`
-                : null,
-              duplicateReport.alternates.length > 0
-                ? `${duplicateReport.alternates.length} by two charters`
-                : null
-            ]
-              .filter(Boolean)
-              .join(' · ')
+            'details',
+            'Missing details',
+            'accent',
+            countOf(detailsCount, 'chart')
           )}
-          {#if open.duplicates}
-            <div class="sec-body flush" id="health-duplicates">
-              <Duplicates embedded />
+          {#if open.details}
+            <div class="sec-body" id="health-details">
+              {#if detailsError !== null}
+                <p class="quiet-line bad">
+                  Could not be read: {detailsError}
+                  <button class="btn" onclick={() => void loadDetails(PAGE, 0)}>Try again</button>
+                </p>
+              {:else if detailRows.length === 0}
+                <p class="quiet-line">Reading…</p>
+              {/if}
+              <ul class="rows">
+                {#each detailRows as chart (chart.path)}
+                  <li class="row">
+                    {@render thumb(chart.albumArtMd5)}
+                    <div class="who" title={chart.path}>
+                      <span class="name">{entryName({ chartPath: chart.path, chart })}</span>
+                      <span class="by">{entryBy(chart)}</span>
+                    </div>
+                    <div class="what">
+                      <span class="detail">No {blankDetails(chart).join(', ').toLowerCase()}</span>
+                    </div>
+                    <div class="acts">
+                      <button
+                        class="btn"
+                        aria-label={`Edit details: ${chart.path}`}
+                        onclick={() => onEditMetadata(chart)}
+                      >
+                        Edit details
+                      </button>
+                    </div>
+                  </li>
+                {/each}
+              </ul>
+              {#if detailRows.length > 0 && detailRows.length < detailsCount}
+                <div class="more">
+                  <button
+                    class="btn ghost"
+                    disabled={detailsLoading}
+                    onclick={() => void loadDetails(PAGE, detailRows.length)}
+                  >
+                    {detailsLoading
+                      ? 'Reading…'
+                      : `Show ${Math.min(PAGE, detailsCount - detailRows.length)} more`}
+                  </button>
+                </div>
+              {/if}
             </div>
           {/if}
         </section>
@@ -1560,7 +1651,7 @@
       <!-- ── missing assets ──────────────────────────────────────────────────── -->
       {#if missing !== null && missing.any > 0}
         <section class="sec" class:open={open.assets}>
-          {@render sectionHead('assets', 'Missing assets', 'quiet', countOf(missing.any, 'chart'))}
+          {@render sectionHead('assets', 'Missing assets', 'accent', countOf(missing.any, 'chart'))}
           {#if open.assets}
             <div class="sec-body" id="health-assets">
               <div class="bar">
@@ -1583,7 +1674,7 @@
     {#if checked}
       <div class="foot">
         <button class="btn ghost" disabled={exporting} onclick={() => void exportCsv()}>
-          {exporting ? 'Exporting…' : 'Export every finding as CSV'}
+          {exporting ? 'Exporting…' : 'Export the full scan report as CSV'}
         </button>
         {#if csvState}
           <span class="foot-say mono" role="status">
@@ -1772,61 +1863,6 @@
   </span>
 {/snippet}
 
-<!-- The codes of one severity, group by group, each a list that is asked for when it opens. -->
-{#snippet findingBlocks(
-  section: SectionId,
-  blocks: GroupBlock[],
-  severity: IssueSeverity,
-  headed = true
-)}
-  {#if breakdown === null}
-    <p class="quiet-line">Reading…</p>
-  {/if}
-  {#each blocks as block (block.id)}
-    <div class="block">
-      {#if headed}
-        <h3 class="block-h" title={block.blurb}>
-          <span>{block.label}</span>
-          <!-- With one code under it the line below says the same number. -->
-          {#if block.codes.length > 1}
-            <span class="figure">{countOf(block.charts, 'chart')}</span>
-          {/if}
-        </h3>
-      {/if}
-      {#each block.codes as line (line.code)}
-        {@const key = listKey(section, line.code)}
-        {@const shown = isListOpen(key)}
-        {@const page = pages[key]}
-        {@const action = actionOfCode(line.code)}
-        {@const blocked = action !== null && line.fixable > 0 ? fixBlockedReason(action) : null}
-        <div class="list" class:open={shown}>
-          <button
-            class="list-head"
-            aria-expanded={shown}
-            title={explainIssue(line.code, page?.rows[0]?.description, platform).meaning}
-            onclick={() => toggleList(key)}
-          >
-            {@render chevron(shown)}
-            <span class="list-name">{line.label}</span>
-            <span class="list-code mono">{line.code}</span>
-            <span class="figure">
-              {countOf(line.charts, 'chart')}{line.findings !== line.charts
-                ? ` · ${countOf(line.findings, 'finding')}`
-                : ''}
-            </span>
-          </button>
-          {#if blocked !== null}
-            {@render blockedLine(blocked, action)}
-          {/if}
-          {#if shown}
-            {@render pageRows(key, page, { severity, codes: [line.code] })}
-          {/if}
-        </div>
-      {/each}
-    </div>
-  {/each}
-{/snippet}
-
 <!-- One repair: what it does, how much it reaches, and the button that does all of it. -->
 {#snippet repairBlock(group: RepairGroup)}
   {@const key = listKey('repairs', group.action)}
@@ -1847,7 +1883,7 @@
         <span class="figure">
           {page !== undefined && page.charts !== null
             ? `${countOf(page.charts, 'chart')} · `
-            : ''}{countOf(group.findings, 'finding')}
+            : ''}{countOf(group.findings, 'fix', 'fixes')}
         </span>
       </button>
       <!-- Only once main has said the repair can run. Quiet, with the accent in its ink: four
@@ -1892,7 +1928,12 @@
   </p>
 {/snippet}
 
-{#snippet pageRows(key: string, page: PageState | undefined, request: Partial<HealthRowsRequest>)}
+{#snippet pageRows(
+  key: string,
+  page: PageState | undefined,
+  request: Partial<HealthRowsRequest>,
+  broken = false
+)}
   {#if page === undefined || (page.loading && page.rows.length === 0)}
     <p class="quiet-line">Reading…</p>
   {:else}
@@ -1906,7 +1947,11 @@
       <!-- Keyed by position: a chart can hold the same finding twice, byte for byte, and a
            duplicate key is a runtime error that blanks the list. -->
       {#each chartEntries(page.rows) as entry, i (i)}
-        {@render entryRow(entry)}
+        {#if broken}
+          {@render brokenRow(entry)}
+        {:else}
+          {@render repairRow(entry)}
+        {/if}
       {/each}
     </ul>
     {#if page.total !== null && page.rows.length < page.total}
@@ -1922,13 +1967,76 @@
   {/if}
 {/snippet}
 
-<!-- One chart under one code: the chart once, what was found, and what can be done about it. A
-     row with no repair draws no button and no hint that one could exist. -->
-{#snippet entryRow(entry: ChartEntry)}
+{#snippet folderButton(path: string)}
+  <button
+    class="btn ghost icon"
+    aria-label={`Show in folder: ${path}`}
+    title="Show in folder"
+    onclick={() => void reveal(path)}
+  >
+    <Icon name="folder" size={14} />
+  </button>
+{/snippet}
+
+<!-- One broken chart: what is wrong with it once, and the ways out of it. -->
+{#snippet brokenRow(entry: ChartEntry)}
+  {@const faults = faultsOf(entry)}
+  <li class="row">
+    {@render thumb(entry.chart?.albumArtMd5 ?? null)}
+    <div class="who" title={entry.chartPath}>
+      <span class="name">{entryName(entry)}</span>
+      <span class="by">{entryBy(entry.chart) || entry.chartPath}</span>
+    </div>
+    <div class="what">
+      {#each faults as fault (fault.code)}
+        <span class="detail" title={fault.meaning}>{fault.label}</span>
+      {/each}
+    </div>
+    <div class="acts pair">
+      <!-- An unreadable cover is the one fault here that leaves the chart itself fine, so it is
+           answered with a new cover and not with a new chart. -->
+      {#if faults.every((fault) => fault.code === 'badAlbumArt')}
+        <button
+          class="btn"
+          aria-label={`Replace art: ${entry.chartPath}`}
+          onclick={() => void replaceArt(entry)}
+        >
+          Replace art
+        </button>
+      {:else}
+        <button
+          class="btn"
+          aria-label={`Find on Chorus: ${entry.chartPath}`}
+          onclick={() => onFindChart(searchFor(entry))}
+        >
+          Find on Chorus
+        </button>
+        <button
+          class="btn"
+          aria-label={`Remove: ${entry.chartPath}`}
+          disabled={removing !== null}
+          onclick={() => (askingRemove = askingRemove === entry.chartPath ? null : entry.chartPath)}
+        >
+          {removing === entry.chartPath ? 'Removing…' : 'Remove'}
+        </button>
+      {/if}
+      {@render folderButton(entry.chartPath)}
+    </div>
+    {#if askingRemove === entry.chartPath}
+      <div class="ask">
+        <p>Remove {entryName(entry)}? {TRASH_PROMISE} {PLAY_HISTORY_PROMISE}</p>
+        <button class="btn" onclick={() => void removeBroken(entry)}>Move to Trash</button>
+        <button class="btn ghost" onclick={() => (askingRemove = null)}>Keep it</button>
+      </div>
+    {/if}
+  </li>
+{/snippet}
+
+<!-- One chart under one repair: what the repair will do to it, and the button that does it. -->
+{#snippet repairRow(entry: ChartEntry)}
   {@const first = entry.rows[0]}
   {@const fixes = repairable(entry)}
   {@const details = entry.rows.map(detailOf).filter((said) => said !== null)}
-  {@const decision = unrepairableNote(first.code, first.description)}
   {@const verb = first.severity === 'portability' ? 'Convert' : 'Fix'}
   <li class="row">
     {@render thumb(entry.chart?.albumArtMd5 ?? null)}
@@ -1937,23 +2045,10 @@
       <span class="by">{entryBy(entry.chart) || entry.chartPath}</span>
     </div>
     <div class="what">
-      {#each details.slice(0, DETAILS_SHOWN) as said, i (i)}
-        <span class="detail">{said}</span>
-      {/each}
-      {#if details.length > 0 && entry.rows.length > Math.min(details.length, DETAILS_SHOWN)}
-        <span class="detail faint">
-          and {entry.rows.length - Math.min(details.length, DETAILS_SHOWN)} more like it
+      {#if details.length > 0}
+        <span class="detail" title={details.join('\n')}>
+          {details[0]}{details.length > 1 ? ` And ${details.length - 1} more.` : ''}
         </span>
-      {:else if details.length === 0 && entry.rows.length > 1}
-        <span class="detail faint">{entry.rows.length} findings</span>
-      {/if}
-      <!-- The two findings Encore was asked to repair and refused. A decision, not an error:
-           the sentence says what repairing it would cost. -->
-      {#if decision !== null}
-        <details class="why">
-          <summary>Left alone on purpose</summary>
-          <p>{decision}</p>
-        </details>
       {/if}
     </div>
     <div class="acts">
@@ -1968,14 +2063,7 @@
           {verb}{fixes.length > 1 ? ` ${fixes.length}` : ''}
         </button>
       {/if}
-      <button
-        class="btn ghost icon"
-        aria-label={`Show in folder: ${entry.chartPath}`}
-        title="Show in folder"
-        onclick={() => void reveal(entry.chartPath)}
-      >
-        <Icon name="folder" size={14} />
-      </button>
+      {@render folderButton(entry.chartPath)}
     </div>
   </li>
 {/snippet}
@@ -2206,31 +2294,23 @@
   }
 
   /* ── tiles ────────────────────────────────────────────────────────────────
-     Three lead tiles on one row and the quiet ones on the next, three or four of them.
-     `minmax(0, 1fr)` is the half that stops a long word widening a track past its share.
-
-     Measured, not assumed. Four quiet tiles in the 685px a 960px window leaves are 162px each,
-     and "Missing assets" beside a three digit count needs 160px of the 134px inside one, so
-     under 760px four become two rows of two. Under 560px, which is the column the chart panel
-     leaves at a 1121px window, three across is 145px a tile and everything stacks. */
+     Two rows of three. `minmax(0, 1fr)` is the half that stops a long word widening a track past
+     its share. Under 560px, which is the column the chart panel leaves at a 1121px window, three
+     across is 145px a tile and they go two across, then one under 380px. */
   .tiles {
     display: grid;
     gap: 12px;
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-  .tiles.rest.four {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-  @container (max-width: 760px) {
-    .tiles.rest.four {
+  @container (max-width: 560px) {
+    .tiles {
       grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
     }
   }
-  @container (max-width: 560px) {
-    .tiles,
-    .tiles.rest.four {
+  @container (max-width: 380px) {
+    .tiles {
       grid-template-columns: minmax(0, 1fr);
-      gap: 8px;
     }
   }
   .tile {
@@ -2255,9 +2335,6 @@
     border-color: var(--border-2);
   }
   /* Only the three that lead are lifted, which is half of what makes them lead. */
-  .lead .tile {
-    box-shadow: var(--elev-1);
-  }
   /* Nothing to open, which is not the same as switched off: it keeps its full ink. */
   .tile:disabled {
     cursor: default;
@@ -2289,26 +2366,6 @@
     line-height: var(--lh-snug);
     color: var(--text-2);
   }
-  .rest .tile {
-    padding: 11px 14px 10px;
-    gap: 3px;
-    background: var(--ground-2);
-  }
-  .rest .tile:hover:not(:disabled) {
-    background: var(--ground-3);
-  }
-  .rest .tile-name {
-    font-size: var(--fs-secondary);
-    color: var(--text-2);
-  }
-  .rest .tile-n {
-    font-size: var(--fs-emphasis);
-    line-height: var(--lh-tight);
-  }
-  .rest .tile-say {
-    font-size: var(--fs-caption);
-    color: var(--text-3);
-  }
 
   /* The dot says what kind of thing a count is, and at zero it says there is none of it. */
   .dot {
@@ -2327,7 +2384,7 @@
   [data-tone='accent'] .dot {
     background: var(--accent-hi);
   }
-  .lead [data-tone='none'] .dot {
+  [data-tone='none'] .dot {
     background: var(--success);
   }
   [data-tone='unknown'] .dot {
@@ -2384,26 +2441,6 @@
     display: flex;
     flex-direction: column;
     gap: 3px;
-  }
-  .clear-list {
-    flex: 0 1 auto;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    font-size: var(--fs-secondary);
-    line-height: var(--lh-snug);
-    color: var(--text-2);
-  }
-  .clear-list li {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .clear-list :global(.icon) {
-    color: var(--success);
   }
 
   /* ── sections ───────────────────────────────────────────────────────────── */
@@ -2474,31 +2511,6 @@
   .sec-body {
     padding: 0 16px 14px;
   }
-  .sec-body.flush {
-    padding: 0 6px 6px;
-  }
-
-  .block + .block {
-    margin-top: 12px;
-  }
-  .block-h {
-    display: flex;
-    align-items: baseline;
-    gap: 10px;
-    margin: 0;
-    padding: 6px 0 5px;
-    font-size: var(--fs-caption);
-    font-weight: 500;
-    letter-spacing: var(--ls-caps);
-    text-transform: uppercase;
-    color: var(--text-3);
-    border-bottom: 1px solid var(--border-1);
-  }
-  .block-h .figure {
-    letter-spacing: 0;
-    text-transform: none;
-    font-size: var(--fs-caption);
-  }
 
   .list {
     border-bottom: 1px solid var(--row-rule);
@@ -2523,16 +2535,6 @@
     font-weight: 500;
     line-height: var(--lh-tight);
     min-width: 0;
-  }
-  @container (max-width: 560px) {
-    .list-code {
-      display: none;
-    }
-  }
-  .list-code {
-    flex: none;
-    font-size: var(--fs-caption);
-    color: var(--text-3);
   }
   .tag {
     flex: none;
@@ -2619,9 +2621,6 @@
     color: var(--text-2);
     overflow-wrap: anywhere;
   }
-  .detail.faint {
-    color: var(--text-3);
-  }
   /* A floor on the width, so a row with a Fix button and a row without one start their text
      at the same place. Measured at 641px and 658px before it. */
   .acts {
@@ -2632,6 +2631,11 @@
     gap: 6px;
     min-width: 92px;
     margin-left: auto;
+  }
+  /* The width of the two buttons and the folder, so a row with one button starts its columns
+     where the rows with two do. */
+  .acts.pair {
+    min-width: 230px;
   }
   .offer .acts {
     min-width: 0;
@@ -2650,19 +2654,23 @@
   .row-note .btn {
     margin-left: 8px;
   }
-  .why {
-    font-size: var(--fs-caption);
-    line-height: var(--lh-snug);
-    color: var(--text-3);
+  .ask {
+    flex-basis: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 11px 13px;
+    border: 1px solid var(--border-2);
+    border-radius: var(--radius-sm);
+    background: var(--ground-4);
   }
-  .why summary {
-    cursor: pointer;
-    width: fit-content;
-  }
-  .why p {
-    margin: 4px 0 2px;
-    max-width: 72ch;
+  .ask p {
+    flex-basis: 100%;
+    margin: 0;
+    max-width: 78ch;
     font-size: var(--fs-secondary);
+    line-height: var(--lh-prose);
     color: var(--text-2);
   }
   .quiet-line {

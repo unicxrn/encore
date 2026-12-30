@@ -2,7 +2,7 @@
   import { albumArtUrl, type ChartData } from '../api/enchor'
   import { artUrl } from '../../../../shared/art'
   import { msToTime, fallbackChartName, stripRichText } from '../../../../shared/format'
-  import { explainIssue, type IssueSeverity } from '../../../../shared/issue-labels'
+  import { explainIssue } from '../../../../shared/issue-labels'
   import Icon from './Icon.svelte'
   import { diffMatrix, partMatrix, type MaxNpsEntry } from '../matrix'
   import { emptyAdvanced, type AdvancedTextField } from '../api/advanced'
@@ -444,31 +444,15 @@
     code: string
     label: string
     meaning: string
-    severity: IssueSeverity
     count: number
   }
 
-  const SEVERITY_ORDER: Record<IssueSeverity, number> = {
-    blocking: 0,
-    portability: 1,
-    quality: 2
-  }
-  const SEVERITY_WORD: Record<IssueSeverity, string> = {
-    blocking: 'BREAKS',
-    portability: 'PORTABILITY',
-    quality: 'CRAFT'
-  }
-
-  // Only a chart whose result actually carried the arrays can be called clean. A hand-built
-  // ChartData with all three absent has not been checked, and saying "nothing wrong" about it
-  // would be inventing a clean bill of health.
-  const issuesReported = $derived(
-    chart !== null &&
-      (chart.folderIssues !== undefined ||
-        chart.metadataIssues !== undefined ||
-        chart.notesData?.chartIssues !== undefined)
-  )
-
+  /**
+   * What would stop this chart working once it is downloaded, and nothing else Chorus noted.
+   *
+   * scan-chart also notes how most charts were charted. None of that changes whether to download
+   * one, nobody but the charter can act on it, and listing it here made good charts look faulty.
+   */
   const issueRows = $derived.by<IssueRow[]>(() => {
     if (chart === null) return []
     const platform = encore()?.platform ?? ''
@@ -488,8 +472,7 @@
     ]
     // Linear search over the rows built so far rather than a lookup table. scan-chart has a few
     // dozen codes and a chart carries a handful of them, so the search is over a list of that
-    // size whatever the occurrence count is, and it keeps the output in the order it was found
-    // before the sort below reorders it by severity.
+    // size whatever the occurrence count is, and it keeps the output in the order it was found.
     const rows: IssueRow[] = []
     for (const issue of found) {
       const seen = rows.find((row) => row.code === issue.code)
@@ -498,9 +481,10 @@
         continue
       }
       const { label, meaning, severity } = explainIssue(issue.code, issue.description, platform)
-      rows.push({ code: issue.code, label, meaning, severity, count: 1 })
+      if (severity !== 'blocking') continue
+      rows.push({ code: issue.code, label, meaning, count: 1 })
     }
-    return rows.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity])
+    return rows
   })
 
   // Keyed by field name, not by text: two chips can legitimately carry the same
@@ -761,29 +745,22 @@
             </section>
           {/if}
 
-          {#if issuesReported}
+          {#if issueRows.length > 0}
             <section class="card issues">
-              <h2>What Chorus found</h2>
-              {#if issueRows.length === 0}
-                <p class="issue-none">
-                  Chorus Encore ran scan-chart over this chart and found nothing wrong with it.
-                </p>
-              {:else}
-                <ul>
-                  {#each issueRows as issue (issue.code)}
-                    <li class="issue" data-severity={issue.severity}>
-                      <div class="issue-head">
-                        <span class="issue-label">{issue.label}</span>
-                        {#if issue.count > 1}
-                          <span class="issue-count mono">{issue.count}×</span>
-                        {/if}
-                        <span class="issue-sev mono">{SEVERITY_WORD[issue.severity]}</span>
-                      </div>
-                      <p class="issue-meaning">{issue.meaning}</p>
-                    </li>
-                  {/each}
-                </ul>
-              {/if}
+              <h2>Problems Chorus found</h2>
+              <ul>
+                {#each issueRows as issue (issue.code)}
+                  <li class="issue">
+                    <div class="issue-head">
+                      <span class="issue-label">{issue.label}</span>
+                      {#if issue.count > 1}
+                        <span class="issue-count mono">{issue.count}×</span>
+                      {/if}
+                    </div>
+                    <p class="issue-meaning">{issue.meaning}</p>
+                  </li>
+                {/each}
+              </ul>
             </section>
           {/if}
         </div>
@@ -1276,25 +1253,8 @@
     color: var(--text-3);
     flex-shrink: 0;
   }
-  .issue-sev {
-    flex-shrink: 0;
-    font-size: var(--fs-caption);
-    letter-spacing: var(--ls-caps);
-    color: var(--text-3);
-  }
-  .issue[data-severity='blocking'] .issue-sev {
-    color: var(--danger);
-  }
-  .issue[data-severity='portability'] .issue-sev {
-    color: var(--warning);
-  }
   .issue-meaning {
     margin-top: 2px;
-    font-size: var(--fs-caption);
-    line-height: var(--lh-snug);
-    color: var(--text-3);
-  }
-  .issue-none {
     font-size: var(--fs-caption);
     line-height: var(--lh-snug);
     color: var(--text-3);

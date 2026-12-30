@@ -1,4 +1,4 @@
-import { render, screen, within, waitFor } from '@testing-library/svelte'
+import { cleanup, render, screen, within, waitFor } from '@testing-library/svelte'
 import { get } from 'svelte/store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChartRecordSchema, type ChartRecord } from '../../../../shared/schemas'
@@ -506,45 +506,40 @@ describe('Detail: on disk', () => {
  * Explore's one-dot indicator has ever shown. The rail cannot afford it and the dot cannot say
  * which problem it means.
  */
-describe('Detail: what Chorus found', () => {
-  it('names each problem, what it means and how many of them there are', async () => {
+describe('Detail: problems Chorus found', () => {
+  const withIssues = (issues: { noteIssue: string; description: string }[]): void => {
     renderDetail({
       kind: 'remote',
       chart: remoteChart({
         folderIssues: [],
         metadataIssues: [],
-        notesData: {
-          noteCounts: NOTE_COUNTS,
-          chartIssues: [
-            { noteIssue: 'babySustain', description: 'a very short sustain' },
-            { noteIssue: 'babySustain', description: 'another very short sustain' }
-          ]
-        }
+        notesData: { noteCounts: NOTE_COUNTS, chartIssues: issues }
       })
     })
+  }
 
-    expect(await screen.findByText('What Chorus found')).toBeTruthy()
+  it('names each problem once, what it means and how many of them there are', async () => {
+    withIssues([
+      { noteIssue: 'noNotes', description: 'a' },
+      { noteIssue: 'noNotes', description: 'b' }
+    ])
+
+    expect(await screen.findByText('Problems Chorus found')).toBeTruthy()
+    expect(screen.getAllByText('No notes')).toHaveLength(1)
     expect(screen.getByText('2\u00d7')).toBeTruthy()
-    // One line per code, not one per occurrence: a chart with 200 of these would otherwise
-    // repeat the same sentence 200 times.
-    expect(screen.getAllByText(/sustain/i).length).toBeGreaterThan(0)
   })
 
-  // "Nothing wrong" is a claim, and only a result that actually carried the arrays supports it.
-  it('says a chart is clean only when the result carried the checks', async () => {
-    renderDetail({
-      kind: 'remote',
-      chart: remoteChart({ folderIssues: [], metadataIssues: [], notesData: { chartIssues: [] } })
-    })
-
-    expect(await screen.findByText(/found nothing wrong with it/)).toBeTruthy()
-  })
-
-  it('draws no card at all for a result with no checks on it', async () => {
+  it('draws no card for charting notes, for a clean chart or for a result with no checks', async () => {
+    const note = { noteIssue: 'babySustain', description: 'a very short sustain' }
+    for (const issues of [[note], []]) {
+      withIssues(issues)
+      expect(await screen.findByRole('table')).toBeTruthy()
+      expect(screen.queryByText('Problems Chorus found')).toBeNull()
+      cleanup()
+    }
     renderDetail({ kind: 'remote', chart: remoteChart({ notesData: { noteCounts: NOTE_COUNTS } }) })
-
     expect(await screen.findByRole('table')).toBeTruthy()
-    expect(screen.queryByText('What Chorus found')).toBeNull()
+    expect(screen.queryByText('Problems Chorus found')).toBeNull()
   })
 })
 

@@ -10,12 +10,14 @@
     assetsHeld,
     assetsOnlyHere,
     DUPLICATE_TIERS,
+    sparePlan,
     type DuplicateCopy,
     type DuplicateTierId
   } from '../../../../shared/duplicates'
   import { fallbackChartName, formatBytes, stripRichText } from '../../../../shared/format'
   import { encore } from '../stores/bridge'
   import { dropDuplicateCopy, duplicates, duplicatesError } from '../stores/duplicates'
+  import Icon from './Icon.svelte'
 
   /**
    * What the library holds more than one copy of.
@@ -26,16 +28,16 @@
    * on a button press and takes seconds; this is two grouped queries over the catalog, read once
    * per launch by the store below, so there is no button to press and no progress to report.
    *
-   * **Removal is offered on tier 1 and nowhere else.** Tier 1 is the only claim here that
-   * survives being acted on: those copies hold the same notes byte for byte. Removing a tier 2
-   * copy throws away a different chart and orphans the scores set on it, and tier 3 is not waste
-   * at all and says so, so neither carries a button.
+   * **Every copy can be removed, and the confirmation says what that costs.** It is different in
+   * each tier. In the first the notes are byte for byte the same, so at most some art or a video
+   * goes. In the second a different version of the chart goes, and in the third a different chart
+   * by somebody else. Removing used to be offered in the first tier alone, which on a library
+   * with no byte-identical copies left a list of duplicates and nothing to do about them.
    *
-   * **Nothing is preselected and nothing is recommended.** Encore could work out which copy is
-   * the richer one, and deliberately does not: a recommendation nobody checked is a decision
-   * Encore made on the user's behalf, and the whole point of showing what each copy holds is
-   * that the user sees the difference before choosing. The copies are listed in path order, as
-   * they arrive.
+   * **Nothing is chosen for the user, with one exception that loses nothing.** The button that
+   * clears every spare copy at once covers only sets of the same chart file, and in each only
+   * when one copy already holds everything the others do (`sparePlan`). It lists what it keeps
+   * and what goes before it runs. Any set where each copy has something of its own is left out.
    */
 
   /**
@@ -72,6 +74,12 @@
    * meant to read before pressing anything.
    */
   let confirming = $state<string | null>(null)
+  /** Whether the "remove every spare copy" confirmation is open. */
+  let confirmingAll = $state(false)
+  /** How far that run has got, or null when none is going. */
+  let clearing = $state<{ done: number; of: number } | null>(null)
+  /** Set by Stop: the copy being moved finishes, and none after it starts. */
+  let stopClearing = false
   /** The path currently being removed, so its buttons can say so and cannot be pressed twice. */
   let removing = $state<string | null>(null)
   /** Why a removal failed, against the path that failed. The chart and its row are untouched. */
@@ -104,6 +112,10 @@
     (report?.identical ?? []).reduce((total, group) => total + group.copies.length, 0)
   )
 
+  /** Every copy that can go without losing a file any other copy lacks. */
+  const spares = $derived(sparePlan(report?.identical ?? []))
+  const spareCount = $derived(spares.reduce((total, set) => total + set.remove.length, 0))
+
   const anything = $derived(
     report !== null &&
       (report.identical.length > 0 || report.versions.length > 0 || report.alternates.length > 0)
@@ -133,9 +145,33 @@
     return `${parts.join('. ')}.`
   })
 
-  /** `3 SETS`, `1 SET`. The counts beside the tier headings are the only place it is needed. */
-  function counted(n: number, word: string): string {
-    return `${n} ${word}${n === 1 ? '' : 'S'}`
+  /** The copy's own folder or file, which is what tells two copies apart. */
+  const leafOf = (path: string): string => path.split(/[\\/]/).pop() ?? path
+
+  /** Size, notes and date, as far as each is known. */
+  function factsOf(copy: DuplicateCopy): string {
+    return [
+      copy.noteTotal === null ? null : `${copy.noteTotal.toLocaleString()} notes`,
+      copy.sizeBytes === null ? null : formatBytes(copy.sizeBytes),
+      `modified ${new Date(copy.modifiedTime).toLocaleDateString()}`
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  }
+
+  /** What one removal costs, by which list the copy is in. */
+  function costOf(tier: DuplicateTierId, only: string[]): string {
+    const lost =
+      only.length > 0
+        ? ` It is the only copy here with ${sentenceList(only)}, and that goes with it.`
+        : ''
+    if (tier === 'identical') {
+      return lost || ' Everything this copy holds is in another copy as well.'
+    }
+    if (tier === 'versions') {
+      return ` This version goes and the other stays. A score is recorded against the version it was set on.${lost}`
+    }
+    return ` This is this charter's own chart, and the other one is a different chart.${lost}`
   }
 
   function toggleExpanded(tier: DuplicateTierId): void {
@@ -207,6 +243,36 @@
   }
 
   /**
+   * Move every spare copy to the Trash, one at a time, from the plan that was on screen.
+   *
+   * A copy that will not go is reported against its own row and does not stop the rest: the sets
+   * are independent, and each keeps its keeper whatever happens to another.
+   */
+  async function removeSpares(): Promise<void> {
+    const paths = spares.flatMap((set) => set.remove)
+    confirmingAll = false
+    stopClearing = false
+    clearing = { done: 0, of: paths.length }
+    let gone = 0
+    for (const copy of paths) {
+      if (stopClearing) break
+      try {
+        await encore().chartRemove(copy.path)
+        dropDuplicateCopy(copy.path)
+        gone += 1
+      } catch (err) {
+        removeErrors = { ...removeErrors, [copy.path]: asMessage(err) }
+      }
+      clearing = { done: clearing.done + 1, of: paths.length }
+    }
+    clearing = null
+    const failed = paths.length - gone
+    removed =
+      `Moved ${gone} spare ${gone === 1 ? 'copy' : 'copies'} to the Trash.` +
+      (failed > 0 ? ` ${failed} still in your library.` : '')
+  }
+
+  /**
    * Every group in the report, flattened one row per copy.
    *
    * Exports the whole report rather than what is on screen, unlike the issue export: the caps
@@ -265,20 +331,13 @@
 </script>
 
 <div class="dupes" class:embedded>
-  <div class="d-head">
-    {#if !embedded}
-      <h1 class="d-title">Duplicate charts</h1>
-    {/if}
-    {#if report !== null && loadError === null && anything}
-      <div class="d-acts">
-        <button class="hairline" onclick={() => void exportCsv()}>Export CSV</button>
-      </div>
-    {/if}
-  </div>
+  {#if !embedded}
+    <h1 class="d-title">Duplicate charts</h1>
+  {/if}
   {#if report === null && loadError === null}
-    <p class="d-sum mono">READING THE CATALOGUE…</p>
+    <p class="d-sum">Reading the catalog…</p>
   {:else if loadError !== null}
-    <p class="d-sum mono">ERROR: {loadError}</p>
+    <p class="d-sum" role="alert">Could not be read: {loadError}</p>
   {:else if !embedded}
     <p class="d-sum">{summary}</p>
   {/if}
@@ -293,49 +352,72 @@
     </p>
   {/if}
 
-  {#if csvState}
-    <p class="d-progress mono">
-      {#if csvState.status === 'saved'}
-        SAVED {csvState.path}
-      {:else if csvState.status === 'canceled'}
-        CANCELED
-      {:else}
-        ERROR: {csvState.message}
-      {/if}
-    </p>
-  {/if}
-
   <!-- Outside the block below on purpose. Removing the last spare copy empties the lists, and a
        line reporting that removal that vanished with them would leave the only trace of what just
        happened being a list that is no longer there. -->
   {#if removed}
-    <p class="d-progress mono" role="status">{removed}</p>
+    <p class="d-sum" role="status">{removed}</p>
   {/if}
 
   {#if report !== null && anything}
-    <p class="d-safety">
-      Encore can remove a copy of a chart it found installed twice, and nothing else here. A removal
-      goes to your system Trash, so you can put it back from there. Nothing is chosen for you: each
-      copy lists what it holds, because two copies of the same chart file can still differ in album
-      art, video, background or lyrics.
-    </p>
+    {#if clearing !== null}
+      <div class="sweep" role="status">
+        <p class="sw-say">
+          Removing {Math.min(clearing.done + 1, clearing.of)} of {clearing.of} spare copies…
+        </p>
+        <button class="btn" onclick={() => (stopClearing = true)}>Stop</button>
+      </div>
+    {:else if spareCount > 0}
+      <div class="sweep">
+        <p class="sw-say">
+          {spareCount}
+          {spareCount === 1 ? 'copy adds' : 'copies add'} nothing: another copy has the same notes and
+          every file this one has.
+        </p>
+        <button
+          class="btn act"
+          disabled={removing !== null}
+          aria-expanded={confirmingAll}
+          onclick={() => (confirmingAll = !confirmingAll)}
+        >
+          Remove {spareCount} spare {spareCount === 1 ? 'copy' : 'copies'}
+        </button>
+      </div>
+      {#if confirmingAll}
+        <div class="confirm">
+          <p class="cf-text">
+            {TRASH_PROMISE}
+            {PLAY_HISTORY_PROMISE}
+          </p>
+          <ul class="cf-list">
+            {#each spares as set (set.keep.path)}
+              <li>
+                <span class="cf-name">{copyLabel(set.keep)}</span>
+                <span class="cf-path">Keeps {set.keep.path}</span>
+                {#each set.remove as copy (copy.path)}
+                  <span class="cf-path">Removes {copy.path}</span>
+                {/each}
+              </li>
+            {/each}
+          </ul>
+          <div class="cf-buttons">
+            <button class="btn" onclick={() => void removeSpares()}>
+              Move {spareCount} to Trash
+            </button>
+            <button class="btn ghost" onclick={() => (confirmingAll = false)}>Keep them</button>
+          </div>
+        </div>
+      {/if}
+    {/if}
 
     {#if report.identical.length > 0}
-      {@const meta = tierMeta('identical')}
-      <div class="tier">
-        <div class="t-head">
-          <h3 class="t-title">{meta.title}</h3>
-          <span class="t-count mono">{counted(report.identical.length, 'SET')}</span>
-        </div>
-        <p class="t-blurb">{meta.blurb}</p>
+      <div class="tier" data-tier="identical">
+        {@render tierHead('identical', report.identical.length)}
         {#each shown('identical', report.identical) as group (group.checksum)}
           <div class="group">
-            <div class="g-head">
-              <span class="g-name">{copyLabel(group.copies[0])}</span>
-              <span class="g-meta mono">{group.copies.length} COPIES · SAME CHART FILE</span>
-            </div>
+            <p class="g-head"><span class="g-name">{copyLabel(group.copies[0])}</span></p>
             {#each group.copies as copy (copy.path)}
-              {@render copyRow(copy, group.copies)}
+              {@render copyRow(copy, group.copies, 'identical')}
             {/each}
           </div>
         {/each}
@@ -344,39 +426,20 @@
     {/if}
 
     {#if report.versions.length > 0}
-      {@const meta = tierMeta('versions')}
-      <div class="tier">
-        <div class="t-head">
-          <h3 class="t-title">{meta.title}</h3>
-          <span class="t-count mono">{counted(report.versions.length, 'CHART')}</span>
-        </div>
-        <p class="t-blurb">{meta.blurb}</p>
+      <div class="tier" data-tier="versions">
+        {@render tierHead('versions', report.versions.length)}
         {#each shown('versions', report.versions) as group (`${group.artist}/${group.name}/${group.charter}`)}
           <div class="group">
-            <div class="g-head">
+            <p class="g-head">
               <span class="g-name">{stripRichText(group.artist)} - {stripRichText(group.name)}</span
               >
-              <span class="g-charter">charted by {stripRichText(group.charter)}</span>
-              <span class="g-meta mono">
-                {group.copies.length} COPIES
-                {#if group.versionCount > 1}
-                  · {group.versionCount} VERSIONS
-                {/if}
-                {#if group.unknownCount > 0}
-                  · {group.unknownCount} NOT COMPARED
-                {/if}
-              </span>
-            </div>
-            <!-- The overlap with the list above, said here rather than left to be worked out by
-                 comparing paths between two sections. -->
-            {#if group.identicalCopies > 0}
-              <p class="g-note">
-                {group.identicalCopies} of these are the same chart file as each other, and are listed
-                under the same chart installed twice as well.
-              </p>
-            {/if}
+              <span class="g-by">charted by {stripRichText(group.charter)}</span>
+              {#if group.unknownCount > 0}
+                <span class="g-by">{group.unknownCount} not compared</span>
+              {/if}
+            </p>
             {#each group.copies as copy (copy.path)}
-              {@render copyRow(copy, null)}
+              {@render copyRow(copy, group.copies, 'versions')}
             {/each}
           </div>
         {/each}
@@ -384,348 +447,356 @@
       </div>
     {/if}
 
-    <!-- Tier 3. Marked `calm` rather than sharing the other two tiers' styling, because the
-         thing most likely to go wrong in this whole view is a user reading it as a fault and
-         deleting a chart they deliberately kept. -->
+    <!-- Tier 3, and closed until asked for. Several charters charting one song is a normal thing
+         to have, so it is here to explain the song showing up twice and not to be worked through. -->
     {#if report.alternates.length > 0}
-      {@const meta = tierMeta('alternates')}
-      <div class="tier calm">
-        <div class="t-head">
-          <h3 class="t-title">{meta.title}</h3>
-          <span class="t-count mono">{counted(report.alternates.length, 'SONG')}</span>
-        </div>
-        <p class="t-blurb">{meta.blurb}</p>
+      <details class="tier" data-tier="alternates">
+        <summary>{@render tierHead('alternates', report.alternates.length)}</summary>
         {#each shown('alternates', report.alternates) as group (`${group.artist}/${group.name}`)}
+          {@const copies = group.charters.flatMap((charter) => charter.copies)}
           <div class="group">
-            <div class="g-head">
+            <p class="g-head">
               <span class="g-name">{stripRichText(group.artist)} - {stripRichText(group.name)}</span
               >
-              <span class="g-meta mono">{group.charters.length} CHARTERS</span>
-            </div>
-            {#each group.charters as charter (charter.charter)}
-              <p class="g-charter-head">{stripRichText(charter.charter)}</p>
-              {#each charter.copies as copy (copy.path)}
-                {@render copyRow(copy, null)}
-              {/each}
+            </p>
+            {#each copies as copy (copy.path)}
+              {@render copyRow(copy, copies, 'alternates')}
             {/each}
           </div>
         {/each}
         {@render moreButton('alternates', report.alternates.length)}
-      </div>
+      </details>
     {/if}
+
+    <div class="foot">
+      <button class="btn ghost" onclick={() => void exportCsv()}>Export this list as CSV</button>
+      {#if csvState}
+        <span class="foot-say" role="status">
+          {#if csvState.status === 'saved'}
+            Saved {csvState.path}
+          {:else if csvState.status === 'canceled'}
+            Canceled
+          {:else}
+            Error: {csvState.message}
+          {/if}
+        </span>
+      {/if}
+    </div>
   {/if}
 </div>
 
-<!-- `group` is the copies this one sits with when a removal can be offered on it, and null on
-     the two tiers where it cannot. Passing the whole group rather than a boolean is what lets
-     the row say which of its contents no other copy in the set has, which is the only fact that
-     makes this decision safe to make from a screen. -->
-{#snippet copyRow(copy: DuplicateCopy, group: DuplicateCopy[] | null)}
+{#snippet tierHead(id: DuplicateTierId, n: number)}
+  {@const meta = tierMeta(id)}
+  <span class="t-head">
+    <span class="t-title" role="heading" aria-level="3">{meta.title}</span>
+    <span class="t-count">{n.toLocaleString()}</span>
+    <span class="t-blurb">{meta.blurb}</span>
+  </span>
+{/snippet}
+
+<!-- One copy: what it is called on disk, what tells it from the others, and the two things that
+     can be done with it. `group` is what lets the row say which of its files no other copy has,
+     which is the fact that makes a removal safe to decide from a screen. -->
+{#snippet copyRow(copy: DuplicateCopy, group: DuplicateCopy[], tier: DuplicateTierId)}
   {@const held = assetsHeld(copy)}
-  {@const only = group === null ? [] : assetsOnlyHere(copy, group)}
+  {@const only = assetsOnlyHere(copy, group)}
   <div class="copy">
-    <span class="c-type mono">{copy.chartType === 'sng' ? 'SNG' : 'FOLDER'}</span>
-    <span class="c-path mono">{copy.path}</span>
-    <button
-      class="hairline"
-      aria-label={`Show in folder: ${copy.path}`}
-      onclick={() => void reveal(copy.path)}
-    >
-      Show in folder
-    </button>
-    {#if group !== null}
+    <div class="c-main">
+      <span class="c-name" title={copy.path}>
+        {tier === 'alternates' ? `By ${stripRichText(copy.charter)}` : leafOf(copy.path)}
+      </span>
+      <span class="c-facts">{factsOf(copy)}</span>
+    </div>
+    <p class="c-holds">
+      {held.length > 0 ? `Has ${sentenceList(held)}` : 'No art, video, background or lyrics'}
+      {#if only.length > 0}
+        <span class="c-only">Only copy with {sentenceList(only)}</span>
+      {/if}
+    </p>
+    <div class="c-acts">
       <button
-        class="hairline"
+        class="btn"
         aria-label={`Remove this copy: ${copy.path}`}
-        disabled={removing === copy.path}
+        aria-expanded={confirming === copy.path}
+        disabled={removing !== null || clearing !== null}
         onclick={() => (confirming = confirming === copy.path ? null : copy.path)}
       >
         {removing === copy.path ? 'Removing…' : 'Remove'}
       </button>
+      <button
+        class="btn ghost icon"
+        aria-label={`Show in folder: ${copy.path}`}
+        title="Show in folder"
+        onclick={() => void reveal(copy.path)}
+      >
+        <Icon name="folder" size={14} />
+      </button>
+    </div>
+    {#if confirming === copy.path}
+      <div class="confirm">
+        <p class="cf-text">
+          Remove this copy of {copyLabel(copy)}?{costOf(tier, only)}
+          {TRASH_PROMISE}
+          {PLAY_HISTORY_PROMISE}
+        </p>
+        <span class="cf-path">{copy.path}</span>
+        <div class="cf-buttons">
+          <button class="btn" onclick={() => void remove(copy)}>Move to Trash</button>
+          <button class="btn ghost" onclick={() => (confirming = null)}>Keep it</button>
+        </div>
+      </div>
+    {/if}
+    {#if removeErrors[copy.path]}
+      <!-- The chart and its catalog row are both still there. The sentence says so, because the
+           user is looking at a row that did not disappear and needs to know that is the truth
+           rather than a list that failed to refresh. -->
+      <p class="c-error" role="alert">
+        Could not move this copy to the Trash: {removeErrors[copy.path]}. It is still on disk and
+        still in your library.
+      </p>
+    {/if}
+    {#if revealErrors[copy.path]}
+      <p class="c-error">{revealErrors[copy.path]}</p>
     {/if}
   </div>
-  <!-- Shown for every copy in a removable set, including the ones holding nothing extra: a row
-       that only spoke up when it had something would leave the user to read an absence, and an
-       absence looks the same as a line that failed to render. -->
-  {#if group !== null}
-    <p class="c-holds">
-      <span class="mono"
-        >{copy.sizeBytes === null ? 'SIZE UNREAD' : formatBytes(copy.sizeBytes)}</span
-      >
-      {#if held.length > 0}
-        Holds {sentenceList(held)}.
-      {:else}
-        No album art, video, background or lyrics.
-      {/if}
-      {#if only.length > 0}
-        <span class="c-only">The only copy here with {sentenceList(only)}.</span>
-      {/if}
-    </p>
-  {/if}
-  {#if confirming === copy.path && group !== null}
-    <div class="confirm">
-      <p class="cf-text">
-        Remove this copy of {copyLabel(copy)}?
-        {#if only.length > 0}
-          It is the only copy in this set with {sentenceList(only)}, and that goes with it.
-        {:else}
-          Everything this copy holds is held by another copy in this set as well.
-        {/if}
-        {TRASH_PROMISE}
-        {PLAY_HISTORY_PROMISE}
-      </p>
-      <p class="cf-path mono">{copy.path}</p>
-      <div class="cf-buttons">
-        <button class="hairline" onclick={() => void remove(copy)}>Move to Trash</button>
-        <button class="hairline" onclick={() => (confirming = null)}>Keep it</button>
-      </div>
-    </div>
-  {/if}
-  {#if removeErrors[copy.path]}
-    <!-- The chart and its catalog row are both still there. The sentence says so, because the
-         user is looking at a row that did not disappear and needs to know that is the truth
-         rather than a list that failed to refresh. -->
-    <p class="c-error" role="alert">
-      Could not move this copy to the Trash: {removeErrors[copy.path]}. It is still on disk and
-      still in your library.
-    </p>
-  {/if}
-  {#if revealErrors[copy.path]}
-    <p class="c-error">{revealErrors[copy.path]}</p>
-  {/if}
 {/snippet}
 
 {#snippet moreButton(tier: DuplicateTierId, total: number)}
   {#if total > GROUPS_SHOWN}
-    <button class="hairline t-more" onclick={() => toggleExpanded(tier)}>
+    <button class="btn ghost t-more" onclick={() => toggleExpanded(tier)}>
       {expanded.includes(tier) ? `Show first ${GROUPS_SHOWN}` : `Show all ${total}`}
     </button>
   {/if}
 {/snippet}
 
 <style>
-  /* A page rather than a card, because it is a destination now. There is no Show button: a whole
-     screen whose only content is one line and a button to reveal the rest is a click spent on
-     nothing. The lists are simply here, and the summary above them is what a reader takes if they
-     take one thing. */
   .dupes {
     display: flex;
     flex-direction: column;
-    gap: 7px;
-    padding: 14px 16px 24px;
+    gap: 12px;
+    padding: 22px 24px 28px;
+    max-width: 1320px;
+    margin: 0 auto;
+    /* The rows answer to this column's width and not the window's: the chart panel can take
+       374px out of the view at the same window width. */
+    container-type: inline-size;
   }
-  /* Inside Health's section the section pads, and the export button has no title to sit beside,
-     so it goes to the end of its line. */
+  /* Inside Health the section pads and the column is already capped. */
   .dupes.embedded {
-    padding: 0 10px 10px;
-  }
-  .embedded .d-head {
-    justify-content: flex-end;
-  }
-  /* The title and the export button on one line, the summary under them across the whole width.
-     Measured while this was a card: with the summary sharing the line, the 430px left beside the
-     buttons wrapped three clauses into four lines. Given the full width it is two. */
-  .d-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 10px;
-  }
-  .d-acts {
-    display: flex;
-    gap: 8px;
-    flex-shrink: 0;
+    padding: 0;
+    max-width: none;
+    margin: 0;
   }
   .d-title {
-    flex-shrink: 0;
     margin: 0;
     font-size: var(--fs-heading);
     line-height: var(--lh-display);
     letter-spacing: var(--ls-tight);
-    font-weight: 600;
+    font-weight: 700;
     color: var(--text-1);
   }
-  .d-sum {
+  .d-sum,
+  .d-note {
     margin: 0;
+    max-width: 78ch;
     font-size: var(--fs-secondary);
-    color: var(--text-2);
     line-height: var(--lh-snug);
-    max-width: 78ch;
-    min-width: 0;
-  }
-  .d-note,
-  .d-safety {
-    margin: 0;
-    max-width: 78ch;
-    font-size: var(--fs-secondary);
-    line-height: var(--lh-prose);
-    color: var(--text-3);
-  }
-  .d-progress {
-    margin: 0;
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
     color: var(--text-2);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
-  .mono {
-    font-family: var(--font-mono);
-    letter-spacing: var(--ls-caps);
-  }
-  .hairline {
-    background: var(--ground-4);
-    border: 1px solid var(--hairline);
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    height: 28px;
+    padding: 0 11px;
     border-radius: var(--radius-sm);
-    color: var(--text-2);
-    font-size: var(--fs-secondary);
-    padding: 4px 11px;
-    cursor: pointer;
-    font-family: var(--font-ui);
-    flex-shrink: 0;
-    transition:
-      color var(--t-fast) var(--ease),
-      border-color var(--t-fast) var(--ease),
-      background var(--t-fast) var(--ease);
-  }
-  .hairline:hover:not(:disabled) {
+    border: 1px solid var(--border-2);
+    background: var(--ground-4);
     color: var(--text-1);
-    border-color: var(--border-2);
-    background: var(--ground-5);
+    font-family: var(--font-ui);
+    font-size: var(--fs-secondary);
+    font-weight: 600;
+    line-height: var(--lh-flat);
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background var(--t-fast) var(--ease),
+      border-color var(--t-fast) var(--ease),
+      color var(--t-fast) var(--ease);
   }
-  .hairline:disabled {
-    opacity: 0.4;
+  .btn:hover:not(:disabled) {
+    background: var(--ground-5);
+    border-color: var(--border-hover);
+  }
+  .btn:disabled {
+    opacity: 0.5;
     cursor: default;
+  }
+  .btn.act {
+    color: var(--accent-text);
+  }
+  .btn.ghost {
+    background: transparent;
+    border-color: transparent;
+    color: var(--text-2);
+  }
+  .btn.ghost:hover:not(:disabled) {
+    color: var(--text-1);
+  }
+  .btn.icon {
+    width: 28px;
+    padding: 0;
+  }
+  .sweep {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    padding: 10px 12px;
+    border: 1px solid var(--border-1);
+    border-radius: var(--radius-sm);
+    background: var(--ground-4);
+  }
+  .sw-say {
+    flex: 1 1 260px;
+    margin: 0;
+    font-size: var(--fs-secondary);
+    line-height: var(--lh-snug);
+    color: var(--text-2);
   }
   .tier {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    margin-top: 6px;
+    gap: 8px;
+  }
+  details.tier {
+    display: block;
+  }
+  details.tier > .group,
+  details.tier > .t-more {
+    margin-top: 8px;
+  }
+  details.tier > summary {
+    cursor: pointer;
+    color: var(--text-3);
+  }
+  details.tier .t-head {
+    display: inline-flex;
+    width: calc(100% - 20px);
+    vertical-align: top;
   }
   .t-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
-    gap: 8px;
+    gap: 2px 8px;
   }
   .t-title {
-    margin: 0;
     font-size: var(--fs-body);
     font-weight: 600;
+    line-height: var(--lh-tight);
     color: var(--text-1);
   }
   .t-count {
-    font-size: var(--fs-caption);
+    font-size: var(--fs-secondary);
+    font-variant-numeric: tabular-nums;
     color: var(--text-3);
   }
   .t-blurb {
-    margin: 0;
-    max-width: 78ch;
+    flex: 1 1 260px;
     font-size: var(--fs-secondary);
-    line-height: var(--lh-prose);
-    color: var(--text-3);
-  }
-  /* The alternate-charts tier. Nothing about it is a warning, so its heading is the same weight
-     as the others but quieter, and its rule is the accent rather than the plain hairline: it
-     reads as an aside, which is what it is. Every sentence in it says the same thing in words,
-     because colour is not where a claim this important is allowed to live. */
-  .calm .t-title {
-    color: var(--text-2);
-  }
-  .calm .group {
-    border-left: 2px solid var(--accent-dim);
-  }
-  .group {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 7px 0 7px 10px;
-    border-left: 2px solid var(--hairline);
-    background: var(--ground-2);
-    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-  }
-  .g-head {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    flex-wrap: wrap;
-    padding-right: 10px;
-  }
-  .g-name {
-    font-size: var(--fs-secondary);
-    color: var(--text-1);
-  }
-  .g-charter {
-    font-size: var(--fs-caption);
-    color: var(--text-3);
-  }
-  .g-meta {
-    font-size: var(--fs-caption);
-    color: var(--text-3);
-  }
-  .g-note {
-    margin: 2px 0;
-    padding-right: 10px;
-    font-size: var(--fs-caption);
     line-height: var(--lh-snug);
     color: var(--text-3);
   }
-  .g-charter-head {
-    margin: 6px 0 0;
-    font-size: var(--fs-caption);
-    color: var(--text-2);
+  .group {
+    padding: 9px 12px 4px;
+    border: 1px solid var(--border-1);
+    border-radius: var(--radius-sm);
+    background: var(--ground-2);
   }
-  /* Wraps rather than crushing. At the 509px the view column narrows to with the preview rail
-     up, a path and two buttons do not fit on one line, and a path is the one thing in this row
-     that has to stay readable: it is how a user tells two copies of one chart apart. */
-  .copy {
+  .g-head {
     display: flex;
-    align-items: center;
-    gap: 8px;
     flex-wrap: wrap;
-    padding: 3px 10px 3px 0;
+    align-items: baseline;
+    gap: 2px 8px;
+    margin: 0 0 3px;
   }
-  .c-type {
+  .g-name {
+    font-size: var(--fs-body);
+    font-weight: 600;
+    line-height: var(--lh-tight);
+    color: var(--text-1);
+  }
+  .g-by {
     font-size: var(--fs-caption);
     color: var(--text-3);
-    flex-shrink: 0;
   }
-  .c-path {
-    flex: 1 1 200px;
+  .copy {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 14px;
+    padding: 6px 0;
+    border-top: 1px solid var(--row-rule);
+  }
+  .c-main {
+    flex: 1 1 240px;
     min-width: 0;
-    font-size: var(--fs-caption);
-    color: var(--text-2);
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .c-name {
+    font-size: var(--fs-secondary);
+    line-height: var(--lh-tight);
+    color: var(--text-1);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .c-error {
-    margin: 0 0 4px;
-    padding-right: 10px;
+  .c-facts {
     font-size: var(--fs-caption);
+    line-height: var(--lh-snug);
+    font-variant-numeric: tabular-nums;
+    color: var(--text-3);
+  }
+  .c-holds {
+    flex: 1 1 220px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    margin: 0;
+    font-size: var(--fs-secondary);
     line-height: var(--lh-snug);
     color: var(--text-2);
   }
-  /* Indented to the path above it, so the line reads as belonging to that copy rather than to
-     the group. Nothing about the removal decision is carried by colour alone: the "only copy
-     with" clause is a sentence first and a brighter one second. */
-  .c-holds {
-    margin: 0 0 2px;
-    padding: 0 10px 0 50px;
-    font-size: var(--fs-caption);
-    line-height: var(--lh-snug);
-    color: var(--text-3);
-  }
+  /* A sentence first and a colour second: this is the fact a removal turns on. */
   .c-only {
-    color: var(--text-1);
+    font-size: var(--fs-caption);
+    color: var(--warning);
+  }
+  .c-acts {
+    flex: none;
+    display: flex;
+    gap: 6px;
+    margin-left: auto;
+  }
+  .c-error {
+    flex-basis: 100%;
+    margin: 0;
+    font-size: var(--fs-secondary);
+    line-height: var(--lh-snug);
+    color: var(--danger);
+    overflow-wrap: anywhere;
   }
   .confirm {
+    flex-basis: 100%;
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    margin: 4px 10px 8px 0;
-    padding: 9px 11px;
+    gap: 8px;
+    padding: 11px 13px;
     border: 1px solid var(--border-2);
     border-radius: var(--radius-sm);
     background: var(--ground-4);
@@ -737,9 +808,29 @@
     line-height: var(--lh-prose);
     color: var(--text-2);
   }
-  .cf-path {
+  .cf-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 280px;
     margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+  }
+  .cf-list li {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .cf-name {
+    font-size: var(--fs-secondary);
+    font-weight: 600;
+    color: var(--text-1);
+  }
+  .cf-path {
     font-size: var(--fs-caption);
+    line-height: var(--lh-snug);
     color: var(--text-3);
     overflow-wrap: anywhere;
   }
@@ -749,5 +840,17 @@
   }
   .t-more {
     align-self: flex-start;
+  }
+  .foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+  }
+  .foot-say {
+    min-width: 0;
+    font-size: var(--fs-caption);
+    color: var(--text-3);
+    overflow-wrap: anywhere;
   }
 </style>

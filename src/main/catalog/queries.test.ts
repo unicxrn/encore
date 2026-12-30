@@ -144,6 +144,49 @@ describe('catalog queries', () => {
   })
 })
 
+describe('missing-details filter', () => {
+  let db: CatalogDb
+  const full = { album: 'Moving Pictures', genre: 'Prog', year: 1981, charter: 'Ann' }
+  const add = (path: string, fields: Partial<ChartRecord>): void =>
+    upsertChart(db, { ...record(path, 'YYZ', 'Rush'), ...full, ...fields })
+  const filter = { search: '', offset: 0, limit: 100, missingDetails: true }
+  const found = (extra: Partial<CatalogFilter> = {}): string[] =>
+    queryCharts(db, { ...filter, ...extra }).map((c) => c.path)
+
+  beforeEach(() => {
+    db = openCatalog(join(tmpDir('details'), 'catalog.db'))
+    add('/lib/full', {})
+  })
+
+  it('finds a chart with any one of the six blank, and no chart with all of them', () => {
+    add('/lib/no-year', { year: null })
+    add('/lib/no-album', { album: '  ' })
+    add('/lib/no-charter', { charter: null })
+    expect(found().sort()).toEqual(['/lib/no-album', '/lib/no-charter', '/lib/no-year'])
+    expect(countCharts(db, filter)).toBe(3)
+  })
+
+  it('counts the text the scanner stores for a blank field', () => {
+    add('/lib/a', { album: 'Unknown Album' })
+    add('/lib/g', { genre: 'Unknown Genre' })
+    // A real value that only starts like one.
+    add('/lib/real', { album: 'Unknown Album Cover' })
+    expect(found().sort()).toEqual(['/lib/a', '/lib/g'])
+  })
+
+  it('combines with a search, in the page and in the count', () => {
+    add('/lib/a', { name: 'Limelight', album: null })
+    add('/lib/b', { name: 'Xanadu', album: null })
+    expect(found({ search: 'limelight' })).toEqual(['/lib/a'])
+    expect(countCharts(db, { ...filter, search: 'limelight' })).toBe(1)
+  })
+
+  it('asks for nothing when it is off', () => {
+    add('/lib/a', { album: null })
+    expect(found({ missingDetails: false })).toHaveLength(2)
+  })
+})
+
 describe('missing-asset filter', () => {
   let db: CatalogDb
 

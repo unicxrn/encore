@@ -12,6 +12,7 @@ import type { JobProgress } from '../../shared/schemas'
 import type { CatalogDb } from './db'
 import {
   catalogPaths,
+  dropHealth,
   dueCharts,
   hasFinishedCheck,
   healthBreakdown,
@@ -340,6 +341,13 @@ export class HealthRunner {
    */
   recordChart(chartPath: string, rows: ChartIssueRow[]): void {
     this.store([{ path: chartPath, stamp: null, rows }])
+    this.emit(true)
+  }
+
+  /** Forget a chart that has been removed, and say the report changed. See `dropHealth`. */
+  forgetChart(chartPath: string): void {
+    this.findingsWritten += 1
+    dropHealth(this.deps.db, chartPath)
     this.emit(true)
   }
 

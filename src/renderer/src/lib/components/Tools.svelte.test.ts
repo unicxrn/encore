@@ -14,7 +14,7 @@ import type {
 } from '../../../../shared/health'
 import { fixForRow, VIDEO_CONVERSION_SECONDS } from '../../../../shared/issue-fixes'
 import { explainIssue } from '../../../../shared/issue-labels'
-import type { QueuedDownload } from '../../../../shared/schemas'
+import type { CatalogFilter, ChartRecord, QueuedDownload } from '../../../../shared/schemas'
 import type {
   OutdatedChart,
   UpdateLibraryStatus,
@@ -35,7 +35,7 @@ import Tools from './Tools.svelte'
  * window, that a tile is legible or that a section is where the eye expects it: those rest on
  * `scripts/measure-health.mjs`, which draws the page in a real engine. What is pinned here is
  * what the page asks main for, what it draws from each answer, and above all what it sends: a
- * repair, an undo and a download are the three things this view can do to a library.
+ * repair, an undo, a download and a removal are what this view can do to a library.
  *
  * Main is played by `World`. It holds a report as rows, and counts, groups and pages them the
  * way the catalog does, so a repair that removes a row changes every number the page draws by
@@ -169,6 +169,7 @@ const copyOf = (path: string): DuplicateCopy => ({
   album: null,
   songLength: 300_000,
   modifiedTime: 1,
+  noteTotal: null,
   cloneHeroChecksum: 'a'.repeat(32),
   hasAlbumArt: false,
   hasVideo: false,
@@ -193,6 +194,9 @@ class World {
   outdated: unknown = []
   /** Charts missing any asset, then each kind in ASSET_KINDS order. */
   missing: unknown[] = [0, 0, 0, 0, 0]
+  /** Catalog rows with a blank detail, and what a title search finds. */
+  details: ChartRecord[] = []
+  found: ChartRecord[] = []
   report: ChartIssueRow[] | null = null
 
   /** What each answer is replaced with, for the malformed and failing cases. */
@@ -204,6 +208,7 @@ class World {
   checkAnswer: (() => Promise<unknown>) | null = null
   updatesCheckAnswer: (() => Promise<unknown>) | null = null
   downloadAnswer: (() => Promise<unknown>) | null = null
+  removeAnswer: ((path: string) => Promise<unknown>) | null = null
 
   /** What a restore puts back, by backup id. */
   restores: Record<string, HealthRow[]> = {}
@@ -225,6 +230,8 @@ class World {
     updatesLibraryCancel: vi.fn(),
     downloadAdd: vi.fn<(request: unknown) => void>(),
     chartReveal: vi.fn<(path: string) => void>(),
+    chartRemove: vi.fn<(path: string) => void>(),
+    catalogQuery: vi.fn<(filter: CatalogFilter) => void>(),
     sidecarInstall: vi.fn<(name: string) => void>(),
     saveTextFile: vi.fn<(file: { defaultName: string; content: string }) => void>()
   }
@@ -408,7 +415,22 @@ class World {
         this.calls.downloadAdd(request)
         return this.downloadAnswer?.() ?? answer(undefined)
       },
-      catalogCount: (filter: { missing?: string[] }) => {
+      catalogQuery: (filter: CatalogFilter) => {
+        this.calls.catalogQuery(filter)
+        if (!filter.missingDetails) return answer(this.found)
+        const from = filter.offset ?? 0
+        return answer(this.details.slice(from, from + (filter.limit ?? 100)))
+      },
+      // Main forgets the chart's findings with the chart, and says the report changed.
+      chartRemove: (path: string) => {
+        this.calls.chartRemove(path)
+        if (this.removeAnswer) return this.removeAnswer(path)
+        this.rows = this.rows.filter((row) => row.chartPath !== path)
+        this.changed()
+        return answer({ path, outcome: 'trashed' })
+      },
+      catalogCount: (filter: { missing?: string[]; missingDetails?: boolean }) => {
+        if (filter.missingDetails) return answer(this.details.length)
         if (filter.missing === undefined) return answer(this.charts)
         if (filter.missing.length > 1) return answer(this.missing[0])
         const kinds = ['albumArt', 'video', 'background', 'lyrics']
@@ -431,6 +453,9 @@ class World {
 }
 
 const onNavigate = vi.fn()
+const onFindChart = vi.fn()
+const onEditMetadata = vi.fn()
+const onOpenAssets = vi.fn()
 
 /**
  * `encore()` reads `window.encore`, and under jsdom `globalThis` is `window`, so
@@ -438,7 +463,7 @@ const onNavigate = vi.fn()
  */
 function show(world: World): HTMLElement {
   vi.stubGlobal('encore', world.bridge())
-  return render(Tools, { onNavigate }).container
+  return render(Tools, { onNavigate, onFindChart, onEditMetadata, onOpenAssets }).container
 }
 
 /** Renders and waits for the header to have main's answer, which is when the tiles mean anything. */
@@ -461,6 +486,19 @@ async function openSection(container: HTMLElement, id: string): Promise<void> {
   if (head.getAttribute('aria-expanded') !== 'true') await fireEvent.click(head)
 }
 
+/** Open one repair, by its title, down to the charts it covers. */
+async function openRepair(container: HTMLElement, title: string): Promise<void> {
+  await openSection(container, 'repairs')
+  const line = await waitFor(() => {
+    const found = [...container.querySelectorAll<HTMLElement>('.list-head')].find((head) =>
+      within(head).queryByText(title)
+    )
+    expect(found).toBeTruthy()
+    return found!
+  })
+  if (line.getAttribute('aria-expanded') !== 'true') await fireEvent.click(line)
+}
+
 /** The largest page of rows the view has asked main for. Counting requests ask for none. */
 const largestAsk = (world: World): number =>
   Math.max(0, ...world.calls.healthRows.mock.calls.map(([request]) => request.limit ?? 100))
@@ -472,7 +510,7 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
   vi.useRealTimers()
-  onNavigate.mockClear()
+  for (const spy of [onNavigate, onFindChart, onEditMetadata, onOpenAssets]) spy.mockClear()
   // Module state. Each of these outlives a component on purpose, so each is put back here.
   resetHealth()
   resetLibraryUpdates()
@@ -504,7 +542,7 @@ describe('Health: before there is a report', () => {
 
     expect(screen.getByText('Reading…', { selector: '.sub' })).toBeTruthy()
     expect(container.querySelector('[data-face="reading"]')).not.toBeNull()
-    for (const id of ['broken', 'repairs', 'notes']) {
+    for (const id of ['broken', 'repairs']) {
       expect(tileCount(container, id)).toBe('')
       expect(tile(container, id).dataset.tone).toBe('unknown')
       expect(tile(container, id).disabled).toBe(true)
@@ -548,7 +586,7 @@ describe('Health: before there is a report', () => {
     expect(tile(container, 'broken').dataset.tone).toBe('unknown')
     expect(within(tile(container, 'broken')).getByText('Not checked yet')).toBeTruthy()
     expect(section(container, 'broken')).toBeNull()
-    expect(screen.queryByText('Nothing needs fixing')).toBeNull()
+    expect(screen.queryByText('Nothing is broken')).toBeNull()
     expect(world.calls.healthCheck).not.toHaveBeenCalled()
   })
 
@@ -658,96 +696,170 @@ describe('Health: nothing wrong', () => {
     const container = await shown(world)
 
     expect(container.querySelector('[data-face="clean"]')).not.toBeNull()
-    expect(screen.getByText('Nothing needs fixing')).toBeTruthy()
-    expect(screen.getByText('All 1,204 charts passed every check.')).toBeTruthy()
-    expect(screen.getByText('No charting notes')).toBeTruthy()
+    expect(screen.getByText('Nothing is broken')).toBeTruthy()
+    expect(screen.getByText('All 1,204 charts can be read, and none needs a repair.')).toBeTruthy()
     expect(
       screen.getByRole('img', { name: '100 percent of charts have nothing broken' })
     ).toBeTruthy()
     // Zero is a count here, drawn as one, with nothing behind it to open.
-    for (const id of ['broken', 'repairs', 'notes']) {
+    for (const id of ['broken', 'repairs']) {
       expect(tileCount(container, id)).toBe('0')
       expect(tile(container, id).dataset.tone).toBe('none')
       expect(tile(container, id).disabled).toBe(true)
     }
-    expect(within(tile(container, 'broken')).getByText('Every chart plays')).toBeTruthy()
-    for (const id of ['broken', 'repairs', 'notes', 'portability']) {
+    expect(within(tile(container, 'broken')).getByText('Every chart can be read')).toBeTruthy()
+    for (const id of ['broken', 'repairs', 'duplicates', 'details', 'assets']) {
       expect(section(container, id)).toBeNull()
     }
     expect(world.calls.healthRows).not.toHaveBeenCalled()
   })
 
-  it('still says nothing needs fixing when all that is left is charting notes', async () => {
+  it('says nothing at all about findings nobody can act on', async () => {
+    // A chart that plays, with a note about its charting and a second chart file beside it.
     const world = new World()
     world.add('/library/Rush - YYZ', 'chart', 'badSustainGap', SUSTAIN)
+    world.add('/library/Rush - YYZ', 'folder', 'multipleChart', TWO_CHARTS)
     const container = await shown(world)
 
-    expect(container.querySelector('[data-face="settled"]')).not.toBeNull()
-    expect(screen.getByText('Nothing needs fixing')).toBeTruthy()
-    expect(screen.getByText('1 chart with charting notes, all of which play')).toBeTruthy()
-    expect(tileCount(container, 'notes')).toBe('1')
-    expect(section(container, 'notes')).not.toBeNull()
+    expect(container.querySelector('[data-face="clean"]')).not.toBeNull()
+    expect(tileCount(container, 'broken')).toBe('0')
+    expect(tileCount(container, 'repairs')).toBe('0')
+    expect(screen.queryByText(/sustain|notes\.chart|charting/i)).toBeNull()
+    expect(container.querySelector('[data-tile="notes"], [data-tile="portability"]')).toBeNull()
   })
 })
 
-describe('Health: findings', () => {
-  it('counts each severity on its own tile and opens what is broken', async () => {
+describe('Health: broken charts', () => {
+  it('counts broken and repairable apart, and opens what is broken', async () => {
     const world = mixed()
     const container = await shown(world)
 
-    expect(tileCount(container, 'broken')).toBe('4')
+    expect(tileCount(container, 'broken')).toBe('1')
     expect(tileCount(container, 'repairs')).toBe('3')
-    expect(tileCount(container, 'notes')).toBe('2')
     expect(
-      screen.getByRole('img', { name: '66 percent of charts have nothing broken' })
+      screen.getByRole('img', { name: '91 percent of charts have nothing broken' })
     ).toBeTruthy()
-    expect(screen.queryByText('Nothing needs fixing')).toBeNull()
+    expect(screen.queryByText('Nothing is broken')).toBeNull()
 
-    // Broken is open on arrival and its lists are read; nothing else is.
     expect(section(container, 'broken')!.getAttribute('aria-expanded')).toBe('true')
-    expect(section(container, 'notes')!.getAttribute('aria-expanded')).toBe('false')
-    expect(await screen.findByText('God Save the Queen')).toBeTruthy()
-    expect(screen.getByText(NO_AUDIO)).toBeTruthy()
-    expect(screen.getByText('4 charts · 4 findings')).toBeTruthy()
-    expect(screen.queryByText(SUSTAIN)).toBeNull()
-    for (const [request] of world.calls.healthRows.mock.calls) {
-      expect(request.severity).toBe('blocking')
-    }
+    expect(section(container, 'repairs')!.getAttribute('aria-expanded')).toBe('false')
+    expect(await screen.findByText('YYZ')).toBeTruthy()
+    expect(screen.getByText('No audio')).toBeTruthy()
+    // Its charting note is not a reason to replace it, and is not on the row.
+    expect(screen.queryByText(/sustain/i)).toBeNull()
   })
 
   it('never copies the whole report: it asks for pages, and only of what is open', async () => {
     const world = mixed()
     await shown(world)
-    await screen.findByText('God Save the Queen')
+    await screen.findByText('YYZ')
 
     expect(world.calls.issuesLast).not.toHaveBeenCalled()
-    expect(largestAsk(world)).toBe(50)
-    // One request per open code, and the four broken codes are the only open ones.
-    expect(world.calls.healthRows).toHaveBeenCalledTimes(4)
+    expect(world.calls.healthRows.mock.calls).toEqual([
+      [{ severity: 'blocking', offset: 0, limit: 50 }]
+    ])
   })
 
-  it('opens a section from its tile, and reads a list only when that list is opened', async () => {
+  it('draws a chart once, with everything that is wrong with it on one row', async () => {
     const world = mixed()
-    const container = await shown(world)
-    await screen.findByText('God Save the Queen')
-    const before = world.calls.healthRows.mock.calls.length
-
-    await fireEvent.click(tile(container, 'notes'))
-    expect(section(container, 'notes')!.getAttribute('aria-expanded')).toBe('true')
-    expect(document.activeElement).toBe(section(container, 'notes'))
-    const line = await screen.findByRole('button', {
-      name: /Note too close to the previous sustain/
+    world.add('/library/Rush - YYZ', 'chart', 'noNotes', 'This chart has no notes.', {
+      name: 'YYZ'
     })
-    // The index is drawn from the breakdown. No rows were asked for to draw it.
-    expect(world.calls.healthRows.mock.calls.length).toBe(before)
+    // scan-chart can write one finding twice, byte for byte.
+    world.add('/library/Rush - YYZ', 'folder', 'noAudio', NO_AUDIO, { name: 'YYZ' })
+    const container = await shown(world)
 
-    await fireEvent.click(line)
-    expect(await screen.findByText(SUSTAIN)).toBeTruthy()
-    expect(world.calls.healthRows.mock.calls.at(-1)![0]).toMatchObject({
-      severity: 'quality',
-      codes: ['badSustainGap'],
-      offset: 0,
-      limit: 50
+    await waitFor(() => expect(container.querySelectorAll('li.row')).toHaveLength(1))
+    const row = container.querySelector<HTMLElement>('li.row')!
+    expect([...row.querySelectorAll('.detail')].map((d) => d.textContent)).toEqual([
+      'No audio',
+      'No notes'
+    ])
+    expect(within(row).getAllByRole('button', { name: /^Remove/ })).toHaveLength(1)
+  })
+
+  it('searches Chorus for the chart by title and artist', async () => {
+    const world = mixed()
+    await shown(world)
+    await fireEvent.click(
+      await screen.findByRole('button', { name: 'Find on Chorus: /library/Rush - YYZ' })
+    )
+    expect(onFindChart).toHaveBeenCalledWith('YYZ Rush')
+  })
+
+  it('removes a chart on the second press only, and the row and the count go with it', async () => {
+    const world = mixed()
+    world.add('/library/Other', 'folder', 'noAudio', NO_AUDIO, { name: 'Other' })
+    const container = await shown(world)
+    const button = await screen.findByRole('button', { name: 'Remove: /library/Rush - YYZ' })
+
+    await fireEvent.click(button)
+    expect(screen.getByText(/^Remove YYZ\?/).textContent).toMatch(/Trash/)
+    await fireEvent.click(screen.getByRole('button', { name: 'Keep it' }))
+    expect(world.calls.chartRemove).not.toHaveBeenCalled()
+
+    await fireEvent.click(button)
+    await fireEvent.click(screen.getByRole('button', { name: 'Move to Trash' }))
+    expect(world.calls.chartRemove.mock.calls).toEqual([['/library/Rush - YYZ']])
+    expect(await screen.findByText('Moved YYZ to the Trash.')).toBeTruthy()
+    await waitFor(() => expect(tileCount(container, 'broken')).toBe('1'))
+    await waitFor(() => expect(screen.queryByText('YYZ')).toBeNull())
+    expect(screen.getByText('Other')).toBeTruthy()
+  })
+
+  it('says a chart that would not go is still on disk, and keeps its row', async () => {
+    const world = mixed()
+    world.removeAnswer = () => Promise.reject(new Error('no trash here'))
+    await shown(world)
+    await fireEvent.click(
+      await screen.findByRole('button', { name: 'Remove: /library/Rush - YYZ' })
+    )
+    await fireEvent.click(screen.getByRole('button', { name: 'Move to Trash' }))
+
+    expect(
+      await screen.findByText('YYZ was not removed and is still on disk. no trash here')
+    ).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Remove: /library/Rush - YYZ' })).toBeTruthy()
+  })
+
+  describe('with a cover that cannot be read', () => {
+    const covered = (): World => {
+      const world = new World()
+      world.add('/library/Cover', 'folder', 'badAlbumArt', 'x', { name: 'Cover' })
+      return world
+    }
+    const replace = (): Promise<HTMLElement> =>
+      screen.findByRole('button', { name: 'Replace art: /library/Cover' })
+
+    it('offers a new cover and not a new chart, and opens Asset Studio on that chart', async () => {
+      const world = covered()
+      const wanted = { path: '/library/Cover', name: 'Cover' } as ChartRecord
+      world.found = [{ path: '/library/Cover 2', name: 'Cover' } as ChartRecord, wanted]
+      await shown(world)
+
+      await fireEvent.click(await replace())
+      await waitFor(() => expect(onOpenAssets).toHaveBeenCalledWith([wanted]))
+      expect(screen.queryByRole('button', { name: /^Remove/ })).toBeNull()
+    })
+
+    it('says so when the catalog has no such chart, and opens nothing', async () => {
+      const world = covered()
+      world.found = [{ path: '/library/Cover 2', name: 'Cover' } as ChartRecord]
+      await shown(world)
+
+      await fireEvent.click(await replace())
+      expect(await screen.findByText(/This chart is not in the catalog/)).toBeTruthy()
+      expect(onOpenAssets).not.toHaveBeenCalled()
+    })
+
+    it('is replaced whole when the cover is not the only thing wrong', async () => {
+      const world = covered()
+      world.add('/library/Cover', 'folder', 'noAudio', NO_AUDIO, { name: 'Cover' })
+      await shown(world)
+      expect(
+        await screen.findByRole('button', { name: 'Find on Chorus: /library/Cover' })
+      ).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /^Replace art/ })).toBeNull()
     })
   })
 
@@ -772,36 +884,6 @@ describe('Health: findings', () => {
     expect(largestAsk(world)).toBe(50)
   })
 
-  it('draws a chart once under a code, however many times the finding repeats', async () => {
-    // scan-chart buckets timestamps into 10ms windows before it words a finding, so one chart
-    // can hold the same row twice, byte for byte. Keyed by the row, that blanked the list.
-    const world = new World()
-    for (let i = 0; i < 5; i += 1)
-      world.add('/library/Rush - YYZ', 'chart', 'badSustainGap', SUSTAIN)
-    const container = await shown(world)
-
-    await openSection(container, 'notes')
-    await fireEvent.click(
-      await screen.findByRole('button', { name: /Note too close to the previous sustain/ })
-    )
-    await waitFor(() => expect(container.querySelectorAll('li.row')).toHaveLength(1))
-    expect(screen.getAllByText(SUSTAIN)).toHaveLength(2)
-    expect(screen.getByText('and 3 more like it')).toBeTruthy()
-  })
-
-  it('says why a second chart file is left alone, on the row that has one', async () => {
-    const world = mixed()
-    const container = await shown(world)
-    await screen.findByText('Sunshine!')
-
-    const rows = [...container.querySelectorAll<HTMLElement>('li.row')]
-    const sunshine = rows.find((row) => within(row).queryByText('Sunshine!'))!
-    expect(within(sunshine).getByText('Left alone on purpose')).toBeTruthy()
-    expect(within(sunshine).queryByRole('button', { name: /^Fix/ })).toBeNull()
-    const yyz = rows.find((row) => within(row).queryByText('YYZ'))!
-    expect(within(yyz).queryByText('Left alone on purpose')).toBeNull()
-  })
-
   it('opens the chart folder from its row', async () => {
     const world = mixed()
     await shown(world)
@@ -816,14 +898,11 @@ describe('Health: findings', () => {
     world.rowsAnswer = () => Promise.resolve({ rows: 'none' })
     await shown(world)
 
-    expect(
-      (await screen.findAllByText(/Could not be read: Health rows: invalid answer/)).length
-    ).toBe(4)
+    expect(await screen.findByText(/Could not be read: Health rows: invalid answer/)).toBeTruthy()
     world.rowsAnswer = null
-    await fireEvent.click(screen.getAllByRole('button', { name: 'Try again' })[0])
-    await waitFor(() =>
-      expect(screen.getAllByText(/Could not be read: Health rows: invalid answer/)).toHaveLength(3)
-    )
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('YYZ')).toBeTruthy()
+    expect(screen.queryByText(/Could not be read/)).toBeNull()
   })
 
   it('says so when the breakdown is not one, and leaves the counts standing', async () => {
@@ -834,31 +913,33 @@ describe('Health: findings', () => {
     expect(
       await screen.findByText(/The findings could not be read: Health breakdown: invalid answer/)
     ).toBeTruthy()
-    expect(tileCount(container, 'broken')).toBe('4')
+    expect(tileCount(container, 'broken')).toBe('1')
   })
 })
 
 describe('Health: a video only Linux cannot play', () => {
-  it('is a broken chart on Linux, with no tile for other platforms', async () => {
+  const VIDEO = 'Convert the video to WebM'
+
+  it('is a repair on Linux, on a chart that is not called broken', async () => {
     const world = mixed('linux')
     const container = await shown(world)
+    await openRepair(container, VIDEO)
 
-    expect(container.querySelector('[data-tile="portability"]')).toBeNull()
-    expect(section(container, 'portability')).toBeNull()
     expect(
       await screen.findByRole('button', { name: /^Fix Video won.t play on Linux in/ })
     ).toBeTruthy()
+    expect(screen.queryByText('Not broken here')).toBeNull()
+    expect(tileCount(container, 'broken')).toBe('1')
   })
 
-  it('is never counted as broken elsewhere, and is converted, not fixed', async () => {
+  it('is converted and not fixed elsewhere, and says it is not broken there', async () => {
     const world = mixed('win32')
     const container = await shown(world)
+    await openRepair(container, VIDEO)
 
-    expect(tileCount(container, 'broken')).toBe('3')
-    expect(tileCount(container, 'portability')).toBe('1')
-    await fireEvent.click(tile(container, 'portability'))
-    // Named once: the section heading is the group's own name, so the group is not headed again.
-    expect(await screen.findAllByText('Plays here, not everywhere')).toHaveLength(1)
+    expect(tileCount(container, 'broken')).toBe('1')
+    expect(await screen.findByText('Not broken here')).toBeTruthy()
+    expect(screen.getByRole('button', { name: `Convert all: ${VIDEO}` })).toBeTruthy()
 
     await fireEvent.click(
       await screen.findByRole('button', { name: /^Convert .* in \/library\/Queen$/ })
@@ -866,17 +947,12 @@ describe('Health: a video only Linux cannot play', () => {
     const dialog = screen.getByRole('dialog')
     expect(within(dialog).getByText('Convert 1 chart?')).toBeTruthy()
     expect(within(dialog).getByRole('button', { name: 'Convert 1 chart' })).toBeTruthy()
-
-    await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
-    await openSection(container, 'repairs')
-    expect(await screen.findByText('Not broken here')).toBeTruthy()
-    expect(
-      screen.getByRole('button', { name: 'Convert all: Convert the video to WebM' })
-    ).toBeTruthy()
   })
 })
 
 describe('Health: repairing one finding', () => {
+  const STRAYS = 'Remove the .ini files Clone Hero ignores'
+
   /** The row for a chart, by the name drawn on it. */
   const rowNamed = (container: HTMLElement, name: string): HTMLElement =>
     [...container.querySelectorAll<HTMLElement>('li.row')].find((row) =>
@@ -887,18 +963,18 @@ describe('Health: repairing one finding', () => {
     const world = mixed()
     world.fixableCodes = new Error('not yet')
     const container = await shown(world)
+    await openRepair(container, STRAYS)
     await screen.findByText('Antivist')
 
     expect(world.calls.issuesFixable).toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: /^Fix/ })).toBeNull()
-    await openSection(container, 'repairs')
-    await screen.findByText('Remove the .ini files Clone Hero ignores')
     expect(screen.queryByRole('button', { name: /^Fix all/ })).toBeNull()
   })
 
   it('names the chart and the file, and does nothing until confirmed', async () => {
     const world = mixed()
     const container = await shown(world)
+    await openRepair(container, STRAYS)
     await screen.findByText('Antivist')
 
     await fireEvent.click(
@@ -921,6 +997,7 @@ describe('Health: repairing one finding', () => {
   it('puts focus on the confirming button and closes on Escape without fixing', async () => {
     const world = mixed()
     const container = await shown(world)
+    await openRepair(container, STRAYS)
     await screen.findByText('Antivist')
     const opener = within(rowNamed(container, 'Antivist')).getByRole('button', { name: /^Fix/ })
     opener.focus()
@@ -942,8 +1019,9 @@ describe('Health: repairing one finding', () => {
     const world = mixed()
     world.add('/library/Second', 'folder', 'invalidIni', STRAY_INI, { name: 'Second Stray' })
     const container = await shown(world)
+    await openRepair(container, STRAYS)
     await screen.findByText('Antivist')
-    expect(tileCount(container, 'broken')).toBe('5')
+    expect(tileCount(container, 'repairs')).toBe('4')
     expect(section(container, 'undo')).toBeNull()
 
     await fireEvent.click(
@@ -965,9 +1043,9 @@ describe('Health: repairing one finding', () => {
     await waitFor(() => expect(screen.queryByText('Antivist')).toBeNull())
     expect(screen.getByText('Second Stray')).toBeTruthy()
     expect(await screen.findByText('Fixed 1 chart')).toBeTruthy()
-    await waitFor(() => expect(tileCount(container, 'broken')).toBe('4'))
-    expect(tileCount(container, 'repairs')).toBe('3')
-    expect(screen.getByText('4 charts · 4 findings')).toBeTruthy()
+    await waitFor(() => expect(tileCount(container, 'repairs')).toBe('3'))
+    // The rest of the page is as it was: a repair moves the counts it is about.
+    expect(tileCount(container, 'broken')).toBe('1')
 
     // The undo is on the page as soon as there is one.
     await openSection(container, 'undo')
@@ -977,7 +1055,7 @@ describe('Health: repairing one finding', () => {
     expect(world.calls.backupsRestore).toHaveBeenCalledWith('b1')
     expect(await screen.findByText('Antivist', { selector: '.name' })).toBeTruthy()
     expect(screen.getByText('Second Stray')).toBeTruthy()
-    await waitFor(() => expect(tileCount(container, 'broken')).toBe('5'))
+    await waitFor(() => expect(tileCount(container, 'repairs')).toBe('4'))
     await waitFor(() => expect(section(container, 'undo')).toBeNull())
   })
 
@@ -1010,6 +1088,7 @@ describe('Health: repairing one finding', () => {
     const world = mixed()
     world.fixAnswer = () => Promise.reject(new Error('the chart hash moved'))
     const container = await shown(world)
+    await openRepair(container, STRAYS)
     await screen.findByText('Antivist')
 
     await fireEvent.click(
@@ -1020,7 +1099,7 @@ describe('Health: repairing one finding', () => {
     expect(await screen.findByText('Fixed 0 charts, 1 failed')).toBeTruthy()
     expect(screen.getByText('Failed /library/Antivist: the chart hash moved')).toBeTruthy()
     expect(screen.getByText('Antivist')).toBeTruthy()
-    expect(tileCount(container, 'broken')).toBe('4')
+    expect(tileCount(container, 'repairs')).toBe('3')
   })
 
   it('says why a repair cannot run and offers the install, leaving the others alone', async () => {
@@ -1031,7 +1110,10 @@ describe('Health: repairing one finding', () => {
         : entry
     )
     const container = await shown(world)
+    await openRepair(container, 'Convert the video to WebM')
+    await openRepair(container, STRAYS)
     await screen.findByText('God Save the Queen')
+    await screen.findByText('Antivist')
 
     expect(screen.getByText('ffmpeg is not installed.')).toBeTruthy()
     expect(
@@ -1076,8 +1158,7 @@ describe('Health: repairing everything of one kind', () => {
     await openSection(container, 'repairs')
 
     await waitFor(() => expect(fixAll().textContent!.trim()).toBe('Fix all 3'))
-    // On the section and on the one repair under it.
-    expect(screen.getAllByText('3 charts · 4 findings')).toHaveLength(2)
+    expect(screen.getByText('3 charts · 4 fixes')).toBeTruthy()
     // The count came from a request for no rows at all.
     const counting = world.calls.healthRows.mock.calls
       .map(([request]) => request)
@@ -1216,9 +1297,10 @@ describe('Health: repairing everything of one kind', () => {
     const world = mixed()
     world.fixAnswer = () => new Promise(() => {})
     const container = await shown(world)
-    await screen.findByText('God Save the Queen')
-
-    await fireEvent.click(screen.getByRole('button', { name: /^Fix Video won.t play on Linux in/ }))
+    await openRepair(container, 'Convert the video to WebM')
+    await fireEvent.click(
+      await screen.findByRole('button', { name: /^Fix Video won.t play on Linux in/ })
+    )
     const { min, max } = VIDEO_CONVERSION_SECONDS
     expect(screen.getByText(`Converting takes about ${min} to ${max} seconds.`)).toBeTruthy()
     await fireEvent.click(screen.getByRole('button', { name: 'Fix 1 chart' }))
@@ -1600,7 +1682,7 @@ describe('Health: the rest of the page', () => {
     expect(section(container, 'duplicates')).toBeNull()
   })
 
-  it('claims no count of spare copies before the report has been read', async () => {
+  it('claims no count of duplicates before the report has been read', async () => {
     const container = await shown(new World())
     expect(tileCount(container, 'duplicates')).toBe('')
     expect(within(tile(container, 'duplicates')).getByText('Reading')).toBeTruthy()
@@ -1617,14 +1699,95 @@ describe('Health: the rest of the page', () => {
     const container = await shown(new World())
 
     expect(tileCount(container, 'duplicates')).toBe('1')
-    expect(within(section(container, 'duplicates')!).getByText('1 spare copy')).toBeTruthy()
+    expect(within(section(container, 'duplicates')!).getByText('1 installed twice')).toBeTruthy()
     await fireEvent.click(tile(container, 'duplicates'))
     const body = container.querySelector<HTMLElement>('#health-duplicates')!
-    expect(within(body).getByText('/library/one')).toBeTruthy()
-    expect(within(body).getAllByRole('button', { name: /Remove/ }).length).toBeGreaterThan(0)
+    expect(
+      within(body).getByRole('button', { name: 'Remove this copy: /library/one' })
+    ).toBeTruthy()
+    expect(
+      within(body).getByRole('button', { name: 'Remove this copy: /library/two' })
+    ).toBeTruthy()
     // One heading for the page. The section's own heading already names this.
     expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
     expect(screen.queryByText('Duplicate charts')).toBeNull()
+  })
+
+  it('counts a chart at two versions, opens on it when nothing is broken, and not a song by two charters', async () => {
+    const version = {
+      artist: 'Rush',
+      name: 'YYZ',
+      charter: 'Ann',
+      copies: [copyOf('/library/v1'), copyOf('/library/v2')],
+      versionCount: 2,
+      unknownCount: 0
+    }
+    const alternate = {
+      artist: 'Rush',
+      name: 'YYZ',
+      charters: [
+        { charter: 'Ann', copies: [copyOf('/library/ann')] },
+        { charter: 'Bo', copies: [copyOf('/library/bo')] }
+      ]
+    }
+    duplicates.set(report({ versions: [version], alternates: [alternate] }))
+    let container = await shown(new World())
+    expect(tileCount(container, 'duplicates')).toBe('1')
+    expect(section(container, 'duplicates')!.getAttribute('aria-expanded')).toBe('true')
+    expect(
+      within(section(container, 'duplicates')!).getByText('1 at two versions · 1 by two charters')
+    ).toBeTruthy()
+
+    cleanup()
+    resetHealth()
+    duplicates.set(report({ alternates: [alternate] }))
+    container = await shown(new World())
+    expect(tileCount(container, 'duplicates')).toBe('0')
+    // Nothing to clean up, and still there to look at.
+    expect(tile(container, 'duplicates').disabled).toBe(false)
+    expect(section(container, 'duplicates')!.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  describe('missing details', () => {
+    const blank = (i: number): ChartRecord =>
+      ({
+        path: `/library/${i}`,
+        name: `Song ${i}`,
+        artist: 'Rush',
+        album: 'Unknown Album',
+        genre: 'Prog',
+        year: null,
+        charter: 'Ann',
+        albumArtMd5: null
+      }) as ChartRecord
+
+    it('says what each chart lacks and opens the editor on it', async () => {
+      const world = new World()
+      world.details = [blank(1), blank(2)]
+      const container = await shown(world)
+      await waitFor(() => expect(tileCount(container, 'details')).toBe('2'))
+      // Counted at rest, and read only when somebody looks.
+      expect(world.calls.catalogQuery).not.toHaveBeenCalled()
+
+      await fireEvent.click(tile(container, 'details'))
+      expect(await screen.findAllByText('No album, year')).toHaveLength(2)
+      await fireEvent.click(screen.getByRole('button', { name: 'Edit details: /library/2' }))
+      expect(onEditMetadata).toHaveBeenCalledWith(world.details[1])
+    })
+
+    it('pages a long list', async () => {
+      const world = new World()
+      world.details = Array.from({ length: 70 }, (_, i) => blank(i))
+      const container = await shown(world)
+      await waitFor(() => expect(tileCount(container, 'details')).toBe('70'))
+      await fireEvent.click(tile(container, 'details'))
+      await waitFor(() => expect(container.querySelectorAll('li.row')).toHaveLength(50))
+      await fireEvent.click(screen.getByRole('button', { name: 'Show 20 more' }))
+      await waitFor(() => expect(container.querySelectorAll('li.row')).toHaveLength(70))
+      expect(new Set([...container.querySelectorAll('.name')].map((n) => n.textContent)).size).toBe(
+        70
+      )
+    })
   })
 
   it('reads the whole report only for the export, and writes every finding to it', async () => {
@@ -1636,7 +1799,9 @@ describe('Health: the rest of the page', () => {
     await shown(world)
     expect(world.calls.issuesLast).not.toHaveBeenCalled()
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Export every finding as CSV' }))
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Export the full scan report as CSV' })
+    )
     expect(await screen.findByText('Saved 2 rows to /home/me/encore-issues.csv')).toBeTruthy()
     expect(world.calls.issuesLast).toHaveBeenCalledTimes(1)
     const file = world.calls.saveTextFile.mock.calls[0][0]
@@ -1652,6 +1817,6 @@ describe('Health: the rest of the page', () => {
     const world = new World()
     world.checkedAt = null
     await shown(world)
-    expect(screen.queryByRole('button', { name: 'Export every finding as CSV' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Export the full scan report as CSV' })).toBeNull()
   })
 })

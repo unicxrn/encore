@@ -6,6 +6,7 @@ import {
   type ChartRecord
 } from '../../shared/schemas'
 import { stripRichText } from '../../shared/format'
+import { BLANK_FIELD_NAMES, EDITABLE_INI_KEYS } from '../../shared/metadata-fields'
 import { chartKey, namesAChart } from '../../shared/chart-key'
 import { DAY_MS, resolveAddedAt, type AddedContext } from './added'
 import {
@@ -328,6 +329,22 @@ function missingClause(filter: CatalogFilter, prefix = ''): Clause {
 }
 
 /**
+ * `AND` at least one editable detail is blank (empty when the filter does not ask).
+ *
+ * Built from the editor's own list of fields, whose names are the catalog's column names. The raw
+ * column and not its readable form: a title that is nothing but colour tags has something in it,
+ * and offering to fill it in would be calling the user's own text missing.
+ */
+function missingDetailsClause(filter: CatalogFilter, prefix = ''): Clause {
+  if (!filter.missingDetails) return NO_CLAUSE
+  const blank = EDITABLE_INI_KEYS.map((key) => `TRIM(COALESCE(${prefix}${key}, '')) IN ('', ?)`)
+  return {
+    sql: ` AND (${blank.join(' OR ')})`,
+    params: EDITABLE_INI_KEYS.map((key) => BLANK_FIELD_NAMES[key])
+  }
+}
+
+/**
  * `AND` nothing has a record of this chart being played (empty when the filter does not ask).
  *
  * TWO sources have to be silent, not one. `plays` is what Encore watched happen, which starts
@@ -481,6 +498,7 @@ function addedWithinClause(filter: CatalogFilter, prefix: string, now: number): 
 function constraintClause(filter: CatalogFilter, prefix = '', now: number = Date.now()): Clause {
   return joinClauses([
     missingClause(filter, prefix),
+    missingDetailsClause(filter, prefix),
     neverPlayedClause(filter, prefix),
     favouritesClause(filter, prefix),
     exactTextClause(readableColumn('artist', prefix), filter.artist),

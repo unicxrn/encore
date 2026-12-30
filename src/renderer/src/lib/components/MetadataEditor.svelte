@@ -27,9 +27,9 @@
    *
    * ## What it is the answer to
    *
-   * The Issues view finds `missingValue` and deliberately refuses to repair it. Its own words
-   * are that a Chorus entry matched by exact hash is this same upload carrying the same blank,
-   * and for a difficulty rating it goes further: "Only the person who charted it can say how hard
+   * Health sends the charts with a blank detail here, because it cannot fill them in itself: a
+   * Chorus entry matched by exact hash is this same upload carrying the same blank.
+   * For a difficulty rating the answer goes further: "Only the person who charted it can say how hard
    * it is, so Encore cannot fill it in." That is true of the ratings and it is NOT true of the
    * album, the year or the artist's spelling, which the person who owns the chart knows. This
    * view is that gap and nothing wider, which is why it offers six fields and not thirty. See
@@ -46,9 +46,7 @@
    * chart there is no copy of.
    *
    * They are SHOWN, read-only, with the sentence saying why, because the alternative is a form
-   * that silently lacks them and a user who goes looking for the setting that turns them on. That
-   * is the same decision `unrepairableNote` made for the two Issues rows that look repairable and
-   * are not, and it is worded to agree with them.
+   * that silently lacks them and a user who goes looking for the setting that turns them on.
    *
    * ## One chart at a time
    *

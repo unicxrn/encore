@@ -8,6 +8,7 @@ import { openCatalog, type CatalogDb } from './db'
 import type { HealthRowsPage, HealthRowsRequest } from '../../shared/health'
 import {
   catalogPaths,
+  dropHealth,
   dueCharts,
   HEALTH_GRADING_VERSION,
   healthBreakdown,
@@ -285,7 +286,7 @@ describe('the summary', () => {
     })
   })
 
-  it('grades the two flavours of missingValue apart, as the view does', () => {
+  it('counts a blank property and an unset rating alike, as notes about a chart that plays', () => {
     const db = open()
     addChart(db, '/lib/a')
     replaceHealthReport(
@@ -303,11 +304,9 @@ describe('the summary', () => {
       ],
       LINUX
     )
-    expect(healthSummary(db).bySeverity.blocking.findings).toBe(1)
-    expect(healthSummary(db).bySeverity.quality.findings).toBe(1)
-    // One code, two severities, so two lines.
+    expect(healthSummary(db).brokenCharts).toBe(0)
+    expect(healthSummary(db).bySeverity.quality.findings).toBe(2)
     expect(healthBreakdown(db).byCode.map((c) => `${c.code}:${c.severity}`)).toEqual([
-      'missingValue:blocking',
       'missingValue:quality'
     ])
   })
@@ -374,8 +373,8 @@ describe('marks for a page of charts', () => {
       LINUX
     )
     const [mark] = healthMarks(db, ['/lib/a'])
-    // Both faults, then the first of the three kinds of note.
-    expect(mark.top.map((f) => f.code)).toEqual(['badVideo', 'noAudio', 'albumArtSize'])
+    // The fault, then the first two of the four kinds of note.
+    expect(mark.top.map((f) => f.code)).toEqual(['noAudio', 'albumArtSize', 'babySustain'])
   })
 
   it('answers an empty page with nothing, without a query', () => {
@@ -742,6 +741,36 @@ describe('a chart that leaves the catalog', () => {
   })
 })
 
+describe('forgetting one chart', () => {
+  it('drops what is stored for that chart, counts included, and nothing else', () => {
+    const db = open()
+    threeCharts(db)
+    dropHealth(db, '/lib/broken')
+
+    const summary = healthSummary(db)
+    expect(summary.brokenCharts).toBe(0)
+    expect(summary.chartsChecked).toBe(2)
+    expect(storedIssueReport(db)?.map((row) => row.chartPath)).toEqual(['/lib/cover', '/lib/cover'])
+    expect(healthBreakdown(db).byCode.map((c) => c.code)).not.toContain('noAudio')
+  })
+
+  it('does it for a chart the catalog never had a row for', () => {
+    // A file nothing can read is reported and never indexed, so no trigger fires for it.
+    const db = open()
+    replaceHealthReport(db, [reading('/lib/corrupt.sng', [noAudio('/lib/corrupt.sng')])], LINUX)
+    expect(healthSummary(db).brokenCharts).toBe(1)
+    dropHealth(db, '/lib/corrupt.sng')
+    expect(healthSummary(db).brokenCharts).toBe(0)
+  })
+
+  it('does nothing for a path it holds nothing about', () => {
+    const db = open()
+    threeCharts(db)
+    dropHealth(db, '/lib/brok')
+    expect(healthSummary(db).chartsChecked).toBe(3)
+  })
+})
+
 describe('regrading when the rules change', () => {
   it('does nothing when the report was graded by these rules on this machine', () => {
     const db = open()
@@ -750,8 +779,8 @@ describe('regrading when the rules change', () => {
   })
 
   /**
-   * `badVideo` is the one finding whose grade depends on the machine: a fault on Linux, a note
-   * about other platforms everywhere else. A catalog carried from one to the other is the case
+   * `badVideo` is the one finding whose grade depends on the machine: a repair to make on Linux, a
+   * note about other platforms everywhere else. A catalog carried from one to the other is the case
    * that makes the stored grade wrong without a single chart having changed, and the regrade is
    * what repairs it from the row's own text.
    */
@@ -760,12 +789,12 @@ describe('regrading when the rules change', () => {
     regradeIfRulesChanged(db, 'linux')
     addChart(db, '/lib/a')
     replaceHealthReport(db, [reading('/lib/a', [mp4Video('/lib/a')])], LINUX)
-    expect(healthSummary(db).brokenCharts).toBe(1)
+    expect(healthSummary(db).bySeverity.quality).toEqual({ charts: 1, findings: 1 })
 
     expect(regradeIfRulesChanged(db, 'win32')).toBe(true)
 
     const summary = healthSummary(db)
-    expect(summary.brokenCharts).toBe(0)
+    expect(summary.bySeverity.quality).toEqual({ charts: 0, findings: 0 })
     expect(summary.bySeverity.portability).toEqual({ charts: 1, findings: 1 })
     expect(healthMarks(db, ['/lib/a'])[0]).toMatchObject({
       blocking: 0,
@@ -855,7 +884,7 @@ describe('the grading rules a stored report depends on', () => {
     ['chart', 'aCodeNobodyHasSeenYet', '']
   ]
 
-  it('are the rules version 1 was written against', () => {
+  it('are the rules version 2 was written against', () => {
     const lines: string[] = []
     for (const platform of ['linux', 'win32', 'darwin']) {
       for (const [kind, code, description] of CODES) {
@@ -867,8 +896,8 @@ describe('the grading rules a stored report depends on', () => {
     const digest = createHash('sha256').update(lines.join('\n')).digest('hex')
 
     expect({ version: HEALTH_GRADING_VERSION, digest }).toEqual({
-      version: 1,
-      digest: '9a13412cdc0b215687bfe4bc204392d95a2dce2325f96ea16b6c10577349c680'
+      version: 2,
+      digest: 'e62782c25dd076f8e35662b4b41f5ac0792629640d0e90ed54eb10d156517f3c'
     })
   })
 })

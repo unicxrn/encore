@@ -67,8 +67,8 @@
    *   counts setlists and not the charts in them, because the row names the destination rather
    *   than its contents.
    *
-   * The spare-copy count that sat beside Duplicates went with that row. Health's tile for
-   * spare copies draws it, which is where a user now meets the word.
+   * The spare-copy count that sat beside Duplicates went with that row. Health's
+   * Duplicates tile draws the count now.
    */
   type CountId = 'library' | 'issues' | 'setlists'
 

@@ -31,7 +31,7 @@ describe('issueSummary', () => {
   it('calls a chart with no issue arrays clean', () => {
     // 60 of the 100 charts sampled from api.enchor.us on 2026-09-15 are in this state, so it
     // is the common case and not the edge one.
-    expect(issueSummary(chart(), LINUX).worst).toBeNull()
+    expect(issueSummary(chart(), LINUX)).toEqual({ blocking: 0, labels: [] })
     expect(issueTitle(issueSummary(chart(), LINUX), 'Chorus')).toBeNull()
   })
 
@@ -42,11 +42,11 @@ describe('issueSummary', () => {
       }),
       LINUX
     )
-    expect(summary).toMatchObject({ blocking: 1, quality: 0, worst: 'blocking' })
+    expect(summary.blocking).toBe(1)
     expect(summary.labels).toContain('No audio')
   })
 
-  it('counts wrongly sized album art as a charting note, not breakage', () => {
+  it('says nothing about wrongly sized album art, on a chart that plays', () => {
     // The single most common finding in the sample: 40 charts in 100 carry albumArtSize and
     // nothing else. A row that called those broken would call 40% of Chorus broken.
     const summary = issueSummary(
@@ -55,10 +55,11 @@ describe('issueSummary', () => {
       }),
       LINUX
     )
-    expect(summary).toMatchObject({ blocking: 0, quality: 1, worst: 'quality' })
+    expect(summary).toEqual({ blocking: 0, labels: [] })
+    expect(issueTitle(summary, 'Chorus')).toBeNull()
   })
 
-  it('reads the three arrays together and lets breakage outrank craft', () => {
+  it('reads the three arrays together and counts only the breakage in them', () => {
     const summary = issueSummary(
       chart({
         folderIssues: [{ folderIssue: 'albumArtSize', description: 'Album art is 1000x1000.' }],
@@ -70,6 +71,7 @@ describe('issueSummary', () => {
         ],
         notesData: {
           chartIssues: [
+            { noteIssue: 'noNotes', description: 'x' },
             {
               instrument: 'guitar',
               difficulty: 'expert',
@@ -81,39 +83,15 @@ describe('issueSummary', () => {
       }),
       LINUX
     )
-    expect(summary).toMatchObject({ blocking: 1, quality: 2, worst: 'blocking' })
+    expect(summary).toEqual({ blocking: 1, labels: ['No notes'] })
   })
 
-  it('separates the two things scan-chart reports under one missingValue code', () => {
-    // An absent artist is breakage; an unset difficulty rating is cosmetic. Only the
-    // description tells them apart, and issueSummary has to pass it through for that to work.
-    const rating = issueSummary(
-      chart({
-        metadataIssues: [
-          {
-            metadataIssue: 'missingValue',
-            description: 'Metadata is missing a "diff_guitar" value.'
-          }
-        ]
-      }),
-      LINUX
-    )
-    expect(rating.worst).toBe('quality')
-  })
-
-  it('folds a portability finding in with the craft notes rather than calling it broken', () => {
-    // badVideo on Windows is scan-chart saying "this will not play on Linux". The chart the
-    // user is looking at plays where they are, so the row must not mark it broken.
-    const windows = issueSummary(
-      chart({ folderIssues: [{ folderIssue: 'badVideo', description: 'video.mp4' }] }),
-      'win32'
-    )
-    expect(windows).toMatchObject({ blocking: 0, quality: 1, worst: 'quality' })
-    // On Linux the same finding is a real fault, and the platform is what decides.
-    expect(
-      issueSummary(chart({ folderIssues: [{ folderIssue: 'badVideo', description: 'v' }] }), LINUX)
-        .worst
-    ).toBe('blocking')
+  it('does not mark a chart for its video format, on any platform', () => {
+    // The chart plays without it, and after the download Health offers the conversion.
+    for (const platform of ['win32', LINUX]) {
+      const found = chart({ folderIssues: [{ folderIssue: 'badVideo', description: 'video.mp4' }] })
+      expect(issueSummary(found, platform).blocking).toBe(0)
+    }
   })
 
   it('names distinct problems once each rather than once per row', () => {
@@ -121,97 +99,57 @@ describe('issueSummary', () => {
       chart({
         notesData: {
           chartIssues: Array.from({ length: 50 }, () => ({
-            noteIssue: 'babySustain',
-            description: 'The sustain on this note is too short.'
+            noteIssue: 'noNotes',
+            description: 'This chart has no notes.'
           }))
         }
       }),
       LINUX
     )
-    expect(summary.quality).toBe(50)
+    expect(summary.blocking).toBe(50)
     expect(summary.labels).toHaveLength(1)
   })
 })
 
 describe('summaryOfMark', () => {
-  type Mark = Parameters<typeof summaryOfMark>[0]
-  const mark = (fields: Partial<Mark> = {}): Mark => ({
-    blocking: 0,
-    quality: 0,
-    portability: 0,
-    top: [],
-    ...fields
-  })
+  const top = (
+    ...codes: [string, 'blocking' | 'quality'][]
+  ): Parameters<typeof summaryOfMark>[0]['top'] =>
+    codes.map(([code, severity]) => ({ code, severity }))
 
-  it('takes the counts main already made, and looks up only the labels', () => {
+  it('takes the count main already made, and looks up only the labels', () => {
     const summary = summaryOfMark(
-      mark({
-        blocking: 1,
-        quality: 49,
-        top: [
-          { code: 'badSustainGap', severity: 'quality' },
-          { code: 'noChart', severity: 'blocking' }
-        ]
-      }),
+      { blocking: 1, top: top(['badSustainGap', 'quality'], ['noChart', 'blocking']) },
       LINUX
     )
-    expect(summary.blocking).toBe(1)
-    expect(summary.quality).toBe(49)
-    expect(summary.worst).toBe('blocking')
-    // Breakage is named first, whatever order main listed the codes in.
-    expect(summary.labels[0]).toBe(
-      summarizeIssues([{ code: 'noChart', description: '' }], LINUX).labels[0]
-    )
-    expect(summary.labels).toHaveLength(2)
+    expect(summary).toEqual(summarizeIssues([{ code: 'noChart', description: '' }], LINUX))
   })
 
-  it('is no mark at all for a chart that was checked and is clean', () => {
-    const summary = summaryOfMark(mark(), LINUX)
-    expect(summary.worst).toBeNull()
-    expect(issueTitle(summary, "Encore's last check")).toBeNull()
-  })
-
-  it('counts a portability finding with the notes, never as breakage', () => {
-    const summary = summaryOfMark(
-      mark({ portability: 1, top: [{ code: 'badVideo', severity: 'portability' }] }),
-      'win32'
-    )
-    expect(summary.worst).toBe('quality')
-    expect(summary.blocking).toBe(0)
-    expect(issueTitle(summary, "Encore's last check")).toContain('The chart plays.')
+  it('is no mark at all for a chart with nothing broken in it, notes or none', () => {
+    for (const mark of [
+      { blocking: 0, top: [] },
+      { blocking: 0, top: top(['badSustainGap', 'quality']) }
+    ]) {
+      const summary = summaryOfMark(mark, LINUX)
+      expect(summary).toEqual({ blocking: 0, labels: [] })
+      expect(issueTitle(summary, "Encore's last check")).toBeNull()
+    }
   })
 
   it('names at most three kinds, each once', () => {
-    const summary = summaryOfMark(
-      mark({
-        quality: 9,
-        top: ['a', 'a', 'b', 'c', 'd'].map((code) => ({ code, severity: 'quality' as const }))
-      }),
-      LINUX
-    )
-    expect(summary.labels).toHaveLength(3)
-    expect(new Set(summary.labels).size).toBe(3)
+    const codes = ['a', 'a', 'b', 'c', 'd'].map((code): [string, 'blocking'] => [code, 'blocking'])
+    const { labels } = summaryOfMark({ blocking: 9, top: top(...codes) }, LINUX)
+    expect(labels).toHaveLength(3)
+    expect(new Set(labels).size).toBe(3)
   })
 })
 
 describe('issueTitle', () => {
-  it('says the chart plays when nothing found is breakage', () => {
-    const title = issueTitle(
-      issueSummary(
-        chart({ folderIssues: [{ folderIssue: 'albumArtSize', description: 'x' }] }),
-        LINUX
-      ),
-      'Chorus'
-    )
-    expect(title).toContain('The chart plays.')
-  })
-
-  it('does not say that when something is broken', () => {
+  it('says how many problems there are, who found them and what they are', () => {
     const title = issueTitle(
       issueSummary(chart({ folderIssues: [{ folderIssue: 'noChart', description: 'x' }] }), LINUX),
       'Chorus'
     )
-    expect(title).not.toContain('The chart plays.')
-    expect(title).toContain('1 problem')
+    expect(title).toBe('Chorus found 1 problem in this chart. No chart file.')
   })
 })

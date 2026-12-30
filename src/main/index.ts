@@ -29,6 +29,7 @@ import { findDuplicates } from './catalog/duplicates'
 import { libraryComposition } from './catalog/composition'
 import { libraryStorage } from './catalog/storage'
 import { withCopySizes } from './catalog/chart-size'
+import { removableCopies } from './catalog/removable-copies'
 import { removeChart } from './catalog/remove-chart'
 import { listFavourites, setFavourite } from './catalog/favourites'
 import { rekeyChartLists } from './catalog/rekey'
@@ -711,9 +712,14 @@ function wireIpc(): {
       const list = listSetlists(db).find((l) => l.id === req.id)
       return list === undefined ? [] : chartsByMeta(db, list.entries)
     },
-    // Sizes are added on top of the query rather than inside it, and only for the tier that
-    // offers a removal: the report itself never touches the filesystem. See chart-size.ts.
-    duplicateCharts: () => withCopySizes(findDuplicates(db)),
+    // Rows that are no real copy are taken out and sizes added on top of the query rather than inside it: the report
+    // itself never touches the filesystem. See removable-copies.ts and chart-size.ts.
+    duplicateCharts: () => {
+      const { libraryFolders } = loadSettings(settingsPath)
+      return withCopySizes(
+        removableCopies(findDuplicates(db), (path) => isUnderLibrary(path, libraryFolders))
+      )
+    },
     libraryComposition: (req) => libraryComposition(db, req.top),
     libraryStorage: () => libraryStorage(db),
     // The library containment check is the same one the writers make, for a call that writes
@@ -734,10 +740,19 @@ function wireIpc(): {
     // renderer as a rejection: it throws on a filesystem with no trash, on a file it cannot
     // move, and on Linux when the desktop portal it needs is not there. All three leave the
     // chart on disk, which is why the row is not touched until this resolves.
-    removeChart: (path) =>
-      removeChart(db, path, loadSettings(settingsPath).libraryFolders, {
+    removeChart: async (path) => {
+      const removal = await removeChart(db, path, loadSettings(settingsPath).libraryFolders, {
         trash: (target) => shell.trashItem(target)
-      }),
+      })
+      // The chart is in the Trash by now. A failure here leaves a stale row on one page until
+      // the next check, and must not be reported as a removal that did not happen.
+      try {
+        health.forgetChart(path)
+      } catch (err) {
+        console.error(`Dropping the health report of ${path} failed:`, err)
+      }
+      return removal
+    },
     startScan: () => runScan(),
     cancelScan: () => scanner.cancel(),
     // Targeted re-index after an asset write. The alternative, waiting for the watcher's

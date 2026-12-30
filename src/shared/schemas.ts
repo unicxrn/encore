@@ -206,6 +206,12 @@ export const CatalogFilterSchema = z.object({
   missing: z.array(z.enum(['video', 'background', 'albumArt', 'lyrics'])).optional(),
   missingMode: z.enum(['all', 'any']).optional(),
   /**
+   * When true, keep only charts with at least one of the six details the metadata editor fills in
+   * (`EDITABLE_INI_KEYS`) left blank. How Health counts and lists the charts it offers to open
+   * there, so the offer and the editor cannot disagree about which fields those are.
+   */
+  missingDetails: z.boolean().optional(),
+  /**
    * When true, keep only charts nothing has a record of the user playing.
    *
    * Two sources have to be silent. Encore's own play log, which starts when Encore was installed,

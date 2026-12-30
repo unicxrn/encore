@@ -349,7 +349,7 @@ describe('a chart the library scan cannot parse', () => {
 })
 
 describe('a chart under a folder that is no longer a library folder', () => {
-  it('drops out of the report at the next check, though its catalog row stays', async () => {
+  it('drops out of the report at the next check, before any scan has dropped its row', async () => {
     const root = tmpDir('health-lib')
     const other = tmpDir('health-other')
     const db = openCatalog(join(tmpDir('health-db'), 'catalog.db'))
@@ -367,7 +367,7 @@ describe('a chart under a folder that is no longer a library folder', () => {
     expect(runner.summary().chartsChecked).toBe(2)
 
     roots = [root]
-    await runner.afterScan(await scanLibrary(db, roots, () => {}, art))
+    await runner.incremental([])
 
     expect(getChartByPath(db, there)).not.toBeNull()
     expect(runner.summary().chartsChecked).toBe(1)
@@ -882,6 +882,22 @@ describe('a chart that leaves the catalog while the check is reading it', () => 
   })
 })
 
+describe('forgetting a chart that was removed', () => {
+  it('drops its findings and says the report changed, without a check', async () => {
+    const r = rig()
+    const dir = makeChart(r.root, 'Gone')
+    makeChart(r.root, 'Stays')
+    await r.scan()
+    expect(healthSummary(r.db).brokenCharts).toBe(2)
+    r.events.length = 0
+
+    r.runner.forgetChart(dir)
+
+    expect(healthSummary(r.db).brokenCharts).toBe(1)
+    expect(r.events).toEqual([{ check: null, changed: true }])
+  })
+})
+
 describe('grading for the machine', () => {
   it('regrades a stored report when the runner is built on another platform', async () => {
     const r = rig('linux')
@@ -889,7 +905,7 @@ describe('grading for the machine', () => {
     writeFileSync(join(dir, 'video.mp4'), 'named like a video')
     await r.scan()
     expect(healthRows(r.db, { codes: ['badVideo'], offset: 0, limit: 1 }).rows[0].severity).toBe(
-      'blocking'
+      'quality'
     )
 
     const elsewhere = new HealthRunner({

@@ -1057,22 +1057,18 @@
    * count and a noun is the least that says it, and the full sentence is still the tooltip and
    * the accessible name.
    *
-   * Breakage wins the mark when a chart has both kinds: "2 problems" is the thing to know before
-   * downloading, and the charting notes are in the sentence behind it.
+   * Null for a chart with nothing broken, which is most of them and draws no mark.
    */
-  function healthOf(chart: ChartData): {
-    summary: ReturnType<typeof issueSummary>
-    title: string
-    short: string
-  } {
+  function healthOf(chart: ChartData): { title: string; short: string } | null {
     const summary = issueSummary(chart, platform)
-    const short =
-      summary.blocking > 0
-        ? `${summary.blocking} ${summary.blocking === 1 ? 'problem' : 'problems'}`
-        : `${summary.quality} ${summary.quality === 1 ? 'note' : 'notes'}`
     // Chorus Encore is who looked: these issues arrived with the search result, and nothing
     // local has read the chart.
-    return { summary, title: issueTitle(summary, 'Chorus') ?? '', short }
+    const title = issueTitle(summary, 'Chorus')
+    if (title === null) return null
+    return {
+      title,
+      short: `${summary.blocking} ${summary.blocking === 1 ? 'problem' : 'problems'}`
+    }
   }
 
   /** Artist, album and year on one line, with the separators of the empty fields dropped. */
@@ -1680,27 +1676,16 @@
          everything it ingests and sends the findings with the search result, so this costs no
          request.
 
-         How many rows that leaves marked depends on what is on screen. 60 charts in 100 were
-         clean in a sample read on 2026-09-15; of the 25 the default order led with on
-         2026-12-30, five were, and seventeen of the twenty that were not carried the same one
-         charting note, that the album art is the wrong size. So on some pages most rows carry a
-         quiet mark. It stays for those, because which charts have a note is still the question
-         the mark answers, and breakage is the one drawn in colour.
+         Breakage only. Of the 25 charts the default order led with on 2026-12-30, twenty carried
+         some finding and seventeen of those the same one, that the album art is the wrong size:
+         a mark for that is on most rows, about charts that play, with nothing to do about it.
 
-         A glyph and a count, where it used to be a bare 8px ring. The two kinds differ in shape
-         as well as colour, a triangle for breakage and a circle for a charting note, which is
-         what keeps them apart for a red-green colour blind reader. role="img" with the whole
-         sentence as its name, so the count is not read out on its own. -->
+         A glyph and a count. role="img" with the whole sentence as its name, so the count is not
+         read out on its own. -->
     {#snippet health(c: ChartData)}
       {@const found = healthOf(c)}
-      {#if found.summary.worst !== null}
-        <span
-          class="health mono"
-          class:broken={found.summary.worst === 'blocking'}
-          role="img"
-          aria-label={found.title}
-          title={found.title}
-        >
+      {#if found !== null}
+        <span class="health mono" role="img" aria-label={found.title} title={found.title}>
           <svg
             viewBox="0 0 24 24"
             width="12"
@@ -1712,13 +1697,9 @@
             stroke-linejoin="round"
             aria-hidden="true"
           >
-            {#if found.summary.worst === 'blocking'}
-              <path
-                d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4M12 17h.01"
-              />
-            {:else}
-              <path d="M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20M12 16v-4M12 8h.01" />
-            {/if}
+            <path
+              d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4M12 17h.01"
+            />
           </svg>
           {found.short}
         </span>
@@ -2794,8 +2775,7 @@
     font-family: var(--font-mono);
     font-size: var(--fs-caption);
   }
-  /* What Chorus found wrong, as a glyph and a count. Quiet for a charting note, which is most
-     of them and means the chart plays; the danger colour only for breakage. */
+  /* What Chorus found broken, as a glyph and a count. */
   .health {
     display: inline-flex;
     align-items: center;
@@ -2804,11 +2784,8 @@
     font-weight: 400;
     line-height: var(--lh-tight);
     white-space: nowrap;
-    color: var(--text-3);
-    cursor: help;
-  }
-  .health.broken {
     color: var(--danger);
+    cursor: help;
   }
   /* auto-fill rather than a declared track count: the window is resizable, so a
      fixed number of columns would either strand a gutter or overflow. */
