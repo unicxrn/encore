@@ -3,7 +3,7 @@ import { get } from 'svelte/store'
 import { describe, expect, it, vi } from 'vitest'
 import { defaultSettings } from '../../../../shared/settings-defaults'
 import ShortcutSheet from './ShortcutSheet.svelte'
-import { SHORTCUTS, renderKeys } from '../shortcuts'
+import { SHORTCUTS, SHORTCUT_GROUPS, renderKeys } from '../shortcuts'
 import { settings } from '../stores/settings'
 import { finishTour, tourOpen } from '../stores/tour'
 
@@ -11,6 +11,32 @@ describe('ShortcutSheet contents', () => {
   it('prints every binding, so the sheet cannot go stale against them', () => {
     render(ShortcutSheet, { onclose: vi.fn() })
     for (const spec of SHORTCUTS) expect(screen.getByText(spec.what)).toBeTruthy()
+  })
+
+  it('calls the chord that opens the palette what the palette calls itself', () => {
+    render(ShortcutSheet, { onclose: vi.fn() })
+    // It read "Search charts" from when the chord put the caret in a search box. What it opens
+    // now searches the library and Chorus and runs commands, and names itself for both.
+    const row = screen.getByText('Search or run a command').closest('.row') as HTMLElement
+    const caps = [...row.querySelectorAll('kbd')].map((el) => el.textContent)
+    expect(caps).toEqual(renderKeys('Mod K', navigator.platform))
+    expect(screen.queryByText('Search charts')).toBeNull()
+  })
+
+  it('heads each group in sentence case, as the table names it', () => {
+    render(ShortcutSheet, { onclose: vi.fn() })
+    const heads = screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent?.trim())
+    expect(heads).toEqual([...SHORTCUT_GROUPS])
+  })
+
+  it('lists the keys the preview keeps for itself, each beside what it does', () => {
+    render(ShortcutSheet, { onclose: vi.fn() })
+    const pairs = [...document.querySelectorAll('.pair')].map((el) =>
+      (el.textContent ?? '').replace(/\s+/g, ' ').trim()
+    )
+    // The five the player binds on its own element (chart-preview's handleKeydown), which is
+    // why they are not rows: App never sees them.
+    expect(pairs).toEqual(['Space,', '← → seek,', '↑ ↓ volume,', 'M mute,', 'F fullscreen.'])
   })
 
   it('prints each chord as key caps', () => {

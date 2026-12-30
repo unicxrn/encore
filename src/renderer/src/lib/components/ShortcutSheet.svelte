@@ -77,9 +77,7 @@
     </div>
     {#each groups as section (section.group)}
       <section class="group" aria-labelledby="shortcuts-group-{section.group}">
-        <h3 class="group-head mono" id="shortcuts-group-{section.group}">
-          {section.group.toUpperCase()}
-        </h3>
+        <h3 class="group-head" id="shortcuts-group-{section.group}">{section.group}</h3>
         <dl class="rows">
           {#each section.items as spec (spec.id)}
             <div class="row">
@@ -95,12 +93,18 @@
       </section>
     {/each}
     <!-- Said once, here, because it is the rule that makes the bare keys above
-         safe and it is not visible anywhere else. -->
+         safe and it is not visible anywhere else. The second line is the preview's own keys,
+         which are the player's and not rows of the table: they work only while it has focus. -->
     <p class="note">
-      Shortcuts without <kbd>{renderKeys('Mod', platform)[0]}</kbd> stay out of the way while you
-      are typing. The chart preview keeps its own keys while it has focus: <kbd>Space</kbd>,
-      <kbd>←</kbd> <kbd>→</kbd> to seek,
-      <kbd>↑</kbd> <kbd>↓</kbd> for volume, <kbd>M</kbd> to mute and <kbd>F</kbd> for fullscreen.
+      Keys without <kbd>{renderKeys('Mod', platform)[0]}</kbd> do nothing while you are typing.
+    </p>
+    <p class="note plain">
+      A focused chart preview has its own:
+      <span class="pair"><kbd>Space</kbd>,</span>
+      <span class="pair"><kbd class="arrow">←</kbd> <kbd class="arrow">→</kbd> seek,</span>
+      <span class="pair"><kbd class="arrow">↑</kbd> <kbd class="arrow">↓</kbd> volume,</span>
+      <span class="pair"><kbd>M</kbd> mute,</span>
+      <span class="pair"><kbd>F</kbd> fullscreen.</span>
     </p>
     <!-- Not a row above: the tour has no key, and a row would say it did. The sheet closes first
          so the tour is not opened under it. -->
@@ -141,10 +145,10 @@
     width: min(520px, 100%);
     max-height: 100%;
     overflow-y: auto;
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
+    background: var(--ground-3);
+    border: 1px solid var(--border-1);
     border-radius: var(--radius);
-    padding: 16px 18px 14px;
+    padding: 14px 20px 16px;
     /* A dialog, on the elevation scale's top step with the app's four other dialogs. */
     box-shadow: var(--elev-4);
   }
@@ -157,31 +161,33 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    margin-bottom: 14px;
+    margin-bottom: 10px;
   }
+  /* A dialog's title at the scale of a page's, which is what the tour, the release notes and
+     the update prompt already use. */
   .title {
-    font-size: var(--fs-emphasis);
-    font-weight: 600;
+    font-size: var(--fs-heading);
+    font-weight: 700;
+    letter-spacing: var(--ls-tight);
+    line-height: var(--lh-display);
     color: var(--text-1);
   }
   /* Box, colour and hit area come from the global `.icon-btn` (tokens.css); only its place in
      the row is decided here. */
   .x {
     margin-left: auto;
-  }
-  .mono {
-    font-family: var(--font-mono);
+    margin-right: -6px;
   }
   .group + .group {
-    margin-top: 14px;
+    margin-top: 12px;
   }
-  /* Same mono micro-caps as Settings' section heads and Home's row heads. */
+  /* A card heading as Insights and Settings write one: sentence case, in the interface font. */
   .group-head {
-    font-size: var(--fs-caption);
-    font-weight: 500;
-    letter-spacing: var(--ls-caps);
-    color: var(--text-3);
-    margin-bottom: 6px;
+    font-size: var(--fs-secondary);
+    font-weight: 600;
+    line-height: var(--lh-tight);
+    color: var(--text-2);
+    margin-bottom: 4px;
   }
   .row {
     display: flex;
@@ -196,31 +202,47 @@
     flex: 1;
     min-width: 0;
     font-size: var(--fs-secondary);
-    color: var(--text-2);
+    color: var(--text-1);
   }
   .chord {
     display: flex;
     gap: 4px;
     flex-shrink: 0;
   }
-  /* Same key cap as the CTRL K hint in the titlebar. */
+  /* Same key cap as the Ctrl K hint in the title bar. */
   kbd {
     font-family: var(--font-mono);
     font-size: var(--fs-caption);
-    letter-spacing: var(--ls-caps);
     color: var(--text-2);
-    border: 1px solid var(--hairline);
+    border: 1px solid var(--border-2);
     border-radius: 4px;
     padding: 2px 5px;
-    background: var(--surface-2);
+    background: var(--ground-4);
+  }
+  /* The mono face draws its left and right arrows at half the size of the up and down ones it
+     borrows from a fallback, so the four are taken from the interface face, which borrows all
+     four from the same place. */
+  kbd.arrow {
+    font-family: var(--font-ui);
+  }
+  /* A key and the word for what it does break together or not at all. */
+  .pair {
+    white-space: nowrap;
   }
   .note {
-    margin-top: 14px;
-    padding-top: 12px;
-    border-top: 1px solid var(--hairline);
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-1);
     font-size: var(--fs-secondary);
     line-height: var(--lh-prose);
     color: var(--text-3);
+  }
+  /* The second of two lines about the same thing, so it sits under the first and not under a
+     rule of its own. */
+  .note.plain {
+    margin-top: 2px;
+    padding-top: 0;
+    border-top: 0;
   }
   /* The accent text link, as Settings draws its own. */
   .link {
@@ -229,7 +251,7 @@
     padding: 0;
     font-family: var(--font-ui);
     font-size: var(--fs-secondary);
-    color: var(--accent);
+    color: var(--accent-text);
     cursor: pointer;
     transition: color var(--t-fast) var(--ease);
   }
