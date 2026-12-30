@@ -342,7 +342,9 @@ const SHAPE = `(() => {
 
   // The preview pane, when that tab is up: one column or two, and how big the highway got.
   const pane = detail.querySelector('.pane')
-  const viewport = detail.querySelector('.pane .viewport')
+  // The frame, not the element the player is appended into: that one is laid out more than
+  // twice the frame's height and clipped by it, so its box says nothing about what is seen.
+  const viewport = detail.querySelector('.pane .screen')
   const options = detail.querySelector('.pane .options')
   const preview = pane
     ? {

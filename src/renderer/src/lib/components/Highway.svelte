@@ -5,14 +5,16 @@
   /**
    * What the lane is doing. `rest` is a still frame; `opening` is the seconds between pressing
    * Play and the first note, while a chart is being fetched, unpacked and parsed.
+   *
+   * `type` is which of the package's three lanes to draw: five frets, four drums or the three
+   * lanes of a six-fret guitar (`instrumentType` in `preview/lane-skin` turns an instrument
+   * into one). The surfaces that know which track Play would open pass it, so the lane that is
+   * waiting is the lane that arrives. Five frets when nobody says; see `HIGHWAY_FRETS`.
    */
-  let { state = 'rest' }: { state?: 'rest' | 'opening' } = $props()
+  let { state = 'rest', type = FIVE_FRET }: { state?: 'rest' | 'opening'; type?: number } = $props()
 
-  // Constant, so it is computed once for the life of the module rather than per instance: the
-  // lane has no inputs, and both places that draw it draw the same lane at a different size.
-  // The package's five-fret lane whatever the selects say; see `HIGHWAY_FRETS`.
-  const shape = highwayShape(laneLayout(FIVE_FRET))
-  const glowScale = shape.glow.ry / shape.glow.rx
+  const shape = $derived(highwayShape(laneLayout(type)))
+  const glowScale = $derived(shape.glow.ry / shape.glow.rx)
 
   // The gradient is referenced by id, and the rail and the chart page's pane can both be on
   // screen at once. Two elements sharing one id is one gradient between them, so each instance
@@ -73,8 +75,12 @@
     <polygon class="beat" {points} />
   {/each}
 
+  <!-- `lane-rail` and not `rail`. The chart panel's column is `.rail`, and App, the helper
+       that asks whether the panel is on screen and a dozen harnesses all find it by that class.
+       This drawing is in the player bar's lane and on the chart page as well as in the panel, so
+       a polygon answering to the panel's name is a panel found where there is none. -->
   {#each shape.rails as points, i (i)}
-    <polygon class="rail" class:edge={i === 0 || i === shape.rails.length - 1} {points} />
+    <polygon class="lane-rail" class:edge={i === 0 || i === shape.rails.length - 1} {points} />
   {/each}
 
   <rect
@@ -149,12 +155,12 @@
   .beat {
     fill: rgba(255, 255, 255, 0.05);
   }
-  .rail {
+  .lane-rail {
     fill: rgba(255, 255, 255, 0.05);
   }
   /* The two outer rails carry the lane's edge and take the accent, which is the only place in
      this drawing the app's own colour appears. */
-  .rail.edge {
+  .lane-rail.edge {
     fill: var(--accent);
     fill-opacity: 0.3;
   }
