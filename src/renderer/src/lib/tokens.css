@@ -28,12 +28,12 @@
 
    ── the second selector ─────────────────────────────────────────────────────
    `.fixed-dark` is a surface that is dark in every theme, and it takes Violet's values because
-   that is what such a surface was designed in. There are two: the note highway, which is a
-   screen showing a game and is drawn by a renderer that clears to black whatever Encore thinks,
-   and Home's hero, which is the accent gradient under a black wash with white type on it.
-   Declaring the palette on the class as well as on the root means everything inside one of
-   them reads the same names as the rest of the app and gets the dark answer, so neither needed
-   a second set of rules for Light. One block and two selectors, not two blocks: a copy of the
+   that is what such a surface was designed in. There is one kind: the note highway, wherever
+   it is drawn, which is a screen showing a game and is drawn by a renderer that clears to
+   black whatever Encore thinks. Home's hero was the other until 0.5 took the hero away.
+   Declaring the palette on the class as well as on the root means everything inside one
+   reads the same names as the rest of the app and gets the dark answer, so it needs no
+   second set of rules for Light. One block and two selectors, not two blocks: a copy of the
    palette is a second palette the first time somebody edits one of them. */
 :root,
 .fixed-dark {
@@ -111,12 +111,11 @@
      on every surface it lands on, which is the one thing a selection marker must not be: the
      same selected row read as one colour in a list on --bg and another in a card. */
   --accent-dim: #1d1440;
-  /* The primary-button fill, and the Home hero's ground. White text rides on it, so the
+  /* The primary-button fill. White text rides on it, so the
      LIGHT end is the number that matters: measured across a rendered Download button the
      white label fell to 4.21:1 at the right edge (4.5 is AA for text this size), and a pure
      #a855f7 end stop is 3.96:1. #9333ea is the same hue one step down. White measures 5.38:1
-     on it and 5.70:1 on the #7c3aed start, so the label clears AA along the whole run. The
-     hero paints a 62%→18% black overlay on top of this, so the change is invisible there. */
+     on it and 5.70:1 on the #7c3aed start, so the label clears AA along the whole run. */
   --accent-grad: linear-gradient(135deg, #7c3aed, #9333ea);
   /* The accent as a colour for small text. Its own step now, rather than a fourth value: the
      scale's second step is exactly what this was, so it is that step under the name the
@@ -129,8 +128,8 @@
      surrounds is the one you look past. --accent-tint measures 11.7:1 on --bg, 10.7:1 on
      --surface-1 and 10.0:1 on --surface-2. The 2px offset below is what keeps those the
      numbers that matter: the ring is always drawn on the surface BEHIND the control, never on
-     the control's own fill, which is why a focused accent button or the near-white primary
-     button in the Home hero still gets a ring you can see. */
+     the control's own fill, which is why a focused accent button still gets a ring you can
+     see. */
   --focus-ring: var(--accent-tint);
 
   /* ── instruments ───────────────────────────────────────────────────────────
@@ -199,7 +198,7 @@
 
      The last two are not themed and no theme block may declare them. --on-accent is the ink on
      an accent fill, and an accent fill is violet in every theme, so the ink is white in every
-     theme; the hero and the lyric line on the highway read it for the same reason. --shade is
+     theme; the lyric line on the highway reads it for the same reason. --shade is
      what dims such a surface. A component wanting either at a strength mixes
      it with `transparent`, which is the same colour `rgba()` was spelling and has one source. */
   --border-hover: rgba(255, 255, 255, 0.2);
@@ -233,7 +232,7 @@
   --elev-4: 0 36px 84px rgba(0, 0, 0, 0.75), 0 8px 24px rgba(0, 0, 0, 0.5);
 }
 /* The ink a fixed-dark surface starts from. `color` is inherited as a colour and not as a name,
-   so without this a hero on a Light window would start from Light's near-black. */
+   so without this a highway on a Light window would start from Light's near-black. */
 .fixed-dark {
   color: var(--text-1);
 }
@@ -301,7 +300,7 @@
    Advanced count pill over AA: on Violet that pill is white on #8b5cf6 at 4.23:1.
 
    --accent-grad is not here. White rides on it in every theme and it was already chosen for
-   that, so the primary button and the hero are the same violet on all three.
+   that, so the primary button is the same violet on all three.
 
    ── instruments ──
    Yellow on white is the one everybody expects to fail, and at Violet's values all six fail:
@@ -334,9 +333,8 @@
    slider knob sitting on a white bar.
 
    ── what is not light ──
-   The note highway and Home's hero. Both are `.fixed-dark` and are described at the head of
-   this file. The highway in particular is a black rectangle on a light card, on purpose: it is
-   a screen, and a screen that is off is black. */
+   The note highway. It is `.fixed-dark` and is described at the head of this file: a black
+   rectangle on a light card, on purpose. It is a screen, and a screen that is off is black. */
 :root[data-theme='light'] {
   --ground-0: #ffffff;
   --ground-1: #faf9fe;
@@ -527,7 +525,7 @@
   --fs-emphasis: 16px; /* pulled out of the body: stat values, panel titles, a lead paragraph. */
   --fs-heading: 20px; /* section and page headings (h1 in Settings, Welcome). */
   --fs-display: 26px; /* the one title a screen is about: chart Detail's song name. */
-  --fs-hero: 40px; /* Home's hero figure: the size of the library, and nothing else. */
+  --fs-hero: 40px; /* the top of the scale. Home's hero figure used it until 0.5; nothing does now. */
 
   /* ── leading ───────────────────────────────────────────────────────────────
      Before this, every element in the app computed `line-height: normal`. The
@@ -554,11 +552,11 @@
      than `text-transform`, so this is applied per rule and not inferable. */
   --ls-caps: 0.08em; /* uppercase and mono micro-labels at --fs-caption. */
   --ls-tight: -0.01em; /* --fs-heading and --fs-display. */
-  --ls-tighter: -0.02em; /* --fs-hero, where default tracking reads as gappy. */
+  --ls-tighter: -0.02em; /* large figures, where default tracking reads as gappy. */
 
   /* Weights available: Archivo 400/500/600/700 and JetBrains Mono 400/500. See
      the @fontsource imports in main.ts. Anything else is synthesised or clamped:
-     `font-weight: 800` was in use on Home's hero and measured pixel-identical to
+     `font-weight: 800` was once in use on Home and measured pixel-identical to
      700, i.e. it was never doing anything. Hierarchy in this app comes from size
      AND weight AND colour (--text-1/2/3) together; a row title that is only
      bigger than its artist line, at the same weight and colour, reads flat. */
