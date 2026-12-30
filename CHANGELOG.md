@@ -101,6 +101,8 @@ release.
 
 ### Fixed
 
+- Charts from a library folder you removed in Settings stayed in the library for good. The next
+  scan drops them now, and leaves the files alone.
 - One chart reached through two linked library folders was listed as two copies of itself.
 - The chart page could show another chart's progress under its lane.
 - Insights never asked for the library's size again after one failed read.

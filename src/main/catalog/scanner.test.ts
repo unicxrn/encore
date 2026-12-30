@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import {
   chmodSync,
   cpSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   rmSync,
@@ -138,6 +139,24 @@ describe('scanLibrary', () => {
     rmSync(join(root, 'Song'), { recursive: true })
     await scanLibrary(db, [root], () => {}, art())
     expect(countCharts(db, { search: '', offset: 0, limit: 100 })).toBe(0)
+  })
+  it('removes the charts of a folder that is no longer a library folder, and touches no file', async () => {
+    const kept = tmpDir('scan-kept')
+    const dropped = tmpDir('scan-dropped')
+    cpSync(join(FIXTURE, 'Test Artist - Test Song'), join(kept, 'Song'), { recursive: true })
+    cpSync(join(FIXTURE, 'Test Artist - Test Song'), join(dropped, 'Song'), { recursive: true })
+    const db = openCatalog(join(tmpDir('scan-folders'), 'catalog.db'))
+    await scanLibrary(db, [kept, dropped], () => {}, art())
+    expect(countCharts(db, { search: '', offset: 0, limit: 100 })).toBe(2)
+
+    await scanLibrary(db, [kept], () => {}, art())
+    expect(getChartByPath(db, join(dropped, 'Song'))).toBeNull()
+    expect(getChartByPath(db, join(kept, 'Song'))).not.toBeNull()
+    expect(existsSync(join(dropped, 'Song', 'notes.chart'))).toBe(true)
+
+    // With no folders there is nothing to compare against, so the rows stay.
+    await scanLibrary(db, [], () => {}, art())
+    expect(countCharts(db, { search: '', offset: 0, limit: 100 })).toBe(1)
   })
   it('isolates per-chart errors and still completes', async () => {
     const root = tmpDir('scan5')

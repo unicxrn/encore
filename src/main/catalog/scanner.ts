@@ -1,7 +1,7 @@
 import Bottleneck from 'bottleneck'
 import { createHash } from 'node:crypto'
 import { Dirent, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { join, sep } from 'node:path'
+import { join } from 'node:path'
 import { drumTypes, scanChartFolder, type DrumType } from 'scan-chart'
 import { ENCORE_TMP_DIR } from '../../shared/constants'
 import { ChartRecordSchema, type JobProgress } from '../../shared/schemas'
@@ -382,10 +382,6 @@ function folderSizes(dir: string): ChartSizes | null {
   }
 }
 
-function isUnder(path: string, root: string): boolean {
-  return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep)
-}
-
 /**
  * Index one chart, unless its content stamp and scan version say the stored row already
  * reflects what is on disk.
@@ -547,7 +543,9 @@ export async function scanLibrary(
     const found = roots.flatMap((root) => findChartPaths(root))
     const foundPaths = new Set(found.map((f) => f.path))
 
-    // Remove vanished charts (only those under the scanned roots).
+    // Remove every chart this walk did not meet: one that vanished, and one under a folder that
+    // was taken out of Settings, which this used to leave listed for good. With no roots at all
+    // there was no walk, and nothing it can say about any row.
     //
     // Not guarded by the abort signal, because no abort can have arrived yet: everything from the
     // top of this function to the `await` below runs in the turn scanLibrary was called in, and
@@ -557,8 +555,7 @@ export async function scanLibrary(
     const known = db.prepare(`SELECT path FROM charts`).all() as { path: string }[]
     db.transaction(() => {
       for (const { path } of known) {
-        if (roots.some((r) => isUnder(path, r)) && !foundPaths.has(path))
-          deleteChartByPath(db, path)
+        if (roots.length > 0 && !foundPaths.has(path)) deleteChartByPath(db, path)
       }
     })()
 
