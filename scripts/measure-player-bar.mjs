@@ -442,8 +442,12 @@ app.whenReady().then(async () => {
     // above it: the bar draws a title whether or not anything is previewing now, so waiting on
     // that would pass at once and report the resting bar as the playing one.
     await clickNav(win, 'Library')
-    await waitFor(win, `document.querySelector('button.row')`, { what: 'a row in Library' })
-    await evalIn(win, `document.querySelector('button.row').click(), 1`)
+    await waitFor(win, `document.querySelector('.table .row')`, { what: 'a row in Library' })
+    // A double-click is the row's way straight to the chart page, at any width.
+    await evalIn(
+      win,
+      `document.querySelector('.table .row').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })), 1`
+    )
     // Kept and kept non-fatal: it is the only route to a preview at 960 and 1120, where the
     // rail is `display: none` and has no Play to press. See the note at the top for what
     // stands between the press and a drawn preview.
@@ -473,15 +477,17 @@ app.whenReady().then(async () => {
     // has to be the same one; this is what checks that rather than assuming it. Above the
     // shell's breakpoint only: below it the column is `display: none` and has no Play button.
     //
-    // The question is put to a row's Preview button and not to the rail. The rail is drawn on
-    // demand, so before a chart is selected there may be no rail to ask; the button is hidden
-    // by the same media query that hides the rail, and it is always in the list.
+    // The rail is drawn on demand, so there is none to ask about until a chart is selected. A
+    // press on a row is what selects one, and where it lands is the answer: the rail where the
+    // shell's media query lets it be drawn, and the chart page where it does not. So the row is
+    // pressed and the rail's own display is read afterwards, which keeps the breakpoint written
+    // down once, in App.svelte.
     await clickNav(win, 'Library')
-    await waitFor(win, `document.querySelector('button.row')`, { what: 'a row in Library' })
-    const fill = `[...document.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') || '').startsWith('Preview '))`
-    await waitFor(win, fill, { what: "a row's Preview button" })
-    if (await evalIn(win, `getComputedStyle(${fill}).display !== 'none'`)) {
-      await evalIn(win, `${fill}.click(), 1`)
+    await waitFor(win, `document.querySelector('.table .row')`, { what: 'a row in Library' })
+    await evalIn(win, `document.querySelector('.table .row').click(), 1`)
+    await sleep(600)
+    const rail = `document.querySelector('.rail')`
+    if (await evalIn(win, `!!${rail} && getComputedStyle(${rail}).display !== 'none'`)) {
       await waitFor(win, `document.querySelector('.rail .preview button.play')`, {
         what: "the rail's Play"
       })

@@ -42,7 +42,6 @@
  * difficulty comes back up beside the song at 800px of column, and the index at 900px.
  *
  *     VIEW=grid       the same list as cards
- *     VIEW=installed  the Installed list, which draws the same difficulty component
  *
  * After the rows, one more question, and it is the reason the widths above are the widths: where
  * does a click on a row actually land. Explore's destination is the preview rail, and the rail is
@@ -51,9 +50,9 @@
  * and reports the rail's action row with it: the way through to the chart page lives in that row
  * and has to fit beside the action already in it.
  *
- * Installed is here because it shares `DiffPips` with Explore, and a component whose width is
- * fixed has to be checked against every track it is dropped into, not just the one it was
- * written for. It reads a stubbed catalogue, never the user's.
+ * Library used to be measured here as a third view, when its row was this row. It is a table
+ * now, with questions of its own, and `scripts/measure-library.mjs` asks them. The catalogue
+ * this stubs is still there because the shell reads one on its way up, never the user's.
  *
  * What it touches: the live Chorus Encore API, one request against a budget of 50 a minute, and
  * a throwaway user-data directory. Not the catalogue, not the library, not settings: the
@@ -64,7 +63,7 @@ import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { clickNav, evalIn, exitOnFailure, openExplore, sleep, waitFor } from './harness-lib.mjs'
+import { evalIn, exitOnFailure, openExplore, sleep, waitFor } from './harness-lib.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 
@@ -83,10 +82,10 @@ fs.writeFileSync(
   tourSeen: true,
   lastSeenVersion: '9.9.9'
 }
-// Enough of a ChartRecord for Installed to draw a row, in the three states DiffPips tells
-// apart: rated, charted but unrated, and not charted at all. Everything absent from these
-// objects is filled in by the schema's defaults on the main side, which is not running here,
-// so the fields Library actually reads are the ones spelled out.
+// Enough of a ChartRecord for the shell to count a library and for Home to draw a row, in the
+// three states DiffPips tells apart: rated, charted but unrated, and not charted at all.
+// Everything absent from these objects is filled in by the schema's defaults on the main side,
+// which is not running here, so the fields a row actually reads are the ones spelled out.
 const records = Array.from({ length: 30 }, (_, i) => ({
   path: '/library/Chart ' + i,
   chartType: 'folder',
@@ -109,10 +108,8 @@ const records = Array.from({ length: 30 }, (_, i) => ({
   hasAlbumArt: false,
   hasLyrics: false
 }))
-// What Installed's health mark reads: the rows Encore's own issue scan left in main's memory,
-// keyed by chart path. Two charts in three are clean, which is roughly the proportion measured
-// against api.enchor.us, so the column is measured as it is actually drawn rather than as a
-// column of thirty dots.
+// The rows Encore's own issue scan left in main's memory, keyed by chart path. Two charts in
+// three are clean, which is roughly the proportion measured against api.enchor.us.
 const issues = records.flatMap((row, i) =>
   i % 3 === 1
     ? [{ chartPath: row.path, kind: 'folder', code: 'noChart', description: 'no chart file' }]
@@ -125,8 +122,8 @@ const answers = {
   catalogQuery: () => records,
   catalogCount: () => records.length,
   issuesLast: () => issues,
-  // Installed asks for these on its way to a first paint and reads into the answer without
-  // checking, so an undefined here is the whole view crashing rather than a missing filter.
+  // Asked for on the way to a first paint and read into without checking, so an undefined here
+  // is a view crashing rather than a missing filter.
   catalogFacets: () => ({ artists: [], genres: [], charters: [], years: [] }),
   playSummaries: () => [],
   playLifetime: () => ({ available: false, reason: 'noFile', entries: [] }),
@@ -259,11 +256,8 @@ const SHAPE = `(() => {
   // The cover, which is the one fixed box in the row and the one the row's height used to be
   // set by. Every row has to agree about it: a cover sized from its column is a cover that
   // changes the row's height when the column does.
-  // .thumb is Installed's class for the same box Explore calls .cover. Both are here because
-  // the two lists are asked the same question and answered it with different names; without the
-  // second selector this line reported nothing at all for Installed, at every width.
   const covers = [...new Set(rows.map((row) => {
-    const art = row.querySelector('.cover, .art, .thumb')
+    const art = row.querySelector('.cover, .art')
     if (!art) return null
     const box = art.getBoundingClientRect()
     return Math.round(box.width) + 'x' + Math.round(box.height)
@@ -319,22 +313,9 @@ const SHAPE = `(() => {
       }
     : null
 
-  // Installed's row is a button and its two actions cannot sit inside it, so they are siblings
-  // under .row-wrap and every pixel they take comes off the row's own grid. That is invisible in
-  // the track list and is the first thing to look at when the title is tighter than the tracks
-  // say it should be. No backticks in this comment: it is inside a template literal.
-  const wrap = document.querySelector('.row-wrap')
-  const actions = wrap
-    ? [...wrap.children].filter((el) => el !== wrap.querySelector('.row')).map((el) => ({
-        cls: el.className.toString().split(' ')[0],
-        width: Math.round(el.getBoundingClientRect().width)
-      }))
-    : []
-
   return {
     viewWidth: Math.round(main.getBoundingClientRect().width),
     rowWidth: rows.length ? Math.round(rows[0].getBoundingClientRect().width) : null,
-    actions,
     rows: rows.length,
     rowHeights: heightCounts,
     // How much list the window actually shows. A taller row buys presence and is paid for in
@@ -423,14 +404,10 @@ app.whenReady().then(async () => {
   await win.loadFile(path.join(here, '..', 'out', 'renderer', 'index.html'))
 
   const view = process.env.VIEW || 'list'
-  if (view === 'installed') {
-    await clickNav(win, 'Library')
-  } else {
-    // The store's default layout is grid, so both of these are chosen rather than assumed.
-    await openExplore(win, { mode: view === 'grid' ? 'Grid' : 'List' })
-  }
+  // The store's default layout is grid, so both of these are chosen rather than assumed.
+  await openExplore(win, { mode: view === 'grid' ? 'Grid' : 'List' })
   await waitFor(win, `document.querySelectorAll('.row, .card').length > 0`, {
-    what: view === 'installed' ? 'a row in Installed' : 'a row or a card in Explore'
+    what: 'a row or a card in Explore'
   })
   // Long enough for the covers to decode and for the pages that fill the first screen to land.
   await sleep(4000)
@@ -440,9 +417,6 @@ app.whenReady().then(async () => {
   console.log(
     `  rows          ${shape.rows}${shape.rowWidth === null ? '' : `, each ${shape.rowWidth}px wide`}`
   )
-  if (shape.actions.length) {
-    console.log(`  beside a row  ${shape.actions.map((a) => `.${a.cls} ${a.width}px`).join(', ')}`)
-  }
   console.log(`  row heights   ${JSON.stringify(shape.rowHeights)}`)
   console.log(`  rows visible  ${shape.rowsVisible} whole rows in a ${shape.listHeight}px list`)
   console.log(`  cover         ${shape.covers.join(', ')}`)
@@ -483,21 +457,18 @@ app.whenReady().then(async () => {
     )
   }
 
-  // Installed's row click opens the chart page and its rail button is a separate control, both
-  // measured elsewhere; this leg is about Explore's row being the rail's way in.
-  if (view !== 'installed') {
-    await evalIn(win, `document.querySelector('.table .row, .table .card').click(), 1`)
-    await sleep(1200)
-    const landed = await evalIn(win, LANDING)
+  // Where a press on a row lands, which is the row being the rail's way in.
+  await evalIn(win, `document.querySelector('.table .row, .table .card').click(), 1`)
+  await sleep(1200)
+  const landed = await evalIn(win, LANDING)
+  console.log(
+    `  row click     rail ${landed.railDisplay}${landed.railWidth === null ? '' : ` ${landed.railWidth}px`}, filled ${landed.railFilled}, list up ${landed.listStillUp}, chart page ${landed.pageOpen}`
+  )
+  // A hidden column measures zero, which is a fact about the query and not about the row.
+  if (landed.railDisplay !== 'none' && landed.actions.length) {
     console.log(
-      `  row click     rail ${landed.railDisplay}${landed.railWidth === null ? '' : ` ${landed.railWidth}px`}, filled ${landed.railFilled}, list up ${landed.listStillUp}, chart page ${landed.pageOpen}`
+      `  rail actions  ${landed.actions.map((a) => `${a.label} ${a.width}x${a.height}${a.clipped ? ' CLIPPED' : ''}`).join(', ')} in a ${landed.actionsHeight}px row, column scrolls ${landed.railScrollsDown}`
     )
-    // A hidden column measures zero, which is a fact about the query and not about the row.
-    if (landed.railDisplay !== 'none' && landed.actions.length) {
-      console.log(
-        `  rail actions  ${landed.actions.map((a) => `${a.label} ${a.width}x${a.height}${a.clipped ? ' CLIPPED' : ''}`).join(', ')} in a ${landed.actionsHeight}px row, column scrolls ${landed.railScrollsDown}`
-      )
-    }
   }
 
   app.exit(0)

@@ -22,8 +22,8 @@
  *    container query, which answers about the pane rather than the window.
  * 5. Is Home free of the panel that used to sit under its hero, and does it still not scroll
  *    sideways without it?
- * 6. Does a row that gained a play badge stay exactly as tall as one that did not? The badge is
- *    inside the title line, and a badge that grows the line grows every row in the list.
+ * 6. Does a row that gained a play count stay exactly as tall as one that did not? The count is
+ *    in a column of its own, and a cell that grew would grow every row in the table.
  * 7. Does every section heading's source tag stay on the heading's own line, inside the section's
  *    box, and whole? The tag is how the page says which record a block came from, and a tag that
  *    is clipped or broken across two lines by a narrow pane says it badly or not at all. The date
@@ -31,17 +31,16 @@
  * 8. Do the lifetime tiles and the observed tiles read as two blocks rather than one run of eight?
  *    They are separate sections in the DOM, which jsdom can see, but whether the reader sees two
  *    groups is a question about painted boxes.
- * 9. Does a row badged from Clone Hero's table stay exactly as tall as one badged from Encore's
- *    log and one with no badge at all? A lifetime count has more digits, and the badge lives
- *    inside the title line.
+ * 9. Does a row counted from Clone Hero's table stay exactly as tall as one counted from
+ *    Encore's log and one with no count at all, and does the wider figure fit the Plays column?
+ *    A lifetime count has more digits.
  * 10. Does the rail's content still fit the column once the art, the stats and the action are in
  *    it, and how much room is left for the blocks that only appear sometimes? Documented at
  *    `RAIL`, which reads every one of them per element rather than taking the column's word for
  *    it, and at `RAIL_ABSENT` for the state a cold start opens in.
- * 11. Does Installed's second row action leave the title enough width to be a title? The row is a
- *    fixed grid whose only flexible track is the name, so anything added beside it comes out of
- *    that. `LIST` reports the button; `scripts/measure-explore-row.mjs` with VIEW=installed is
- *    what measures the title itself.
+ * 11. Does a count in Library's Plays column leave its row the height of one without? `LIST`
+ *    compares the two. The column's width and what the chart column is left with are
+ *    `scripts/measure-library.mjs`'s to measure.
  *
  * The five questions above those, about the app shell's frame rather than about any one page,
  * are documented at `FRAME` below. They run first, on Home, because a frame that has collapsed
@@ -677,7 +676,7 @@ const HOME = `(() => {
   }
 })()`
 
-/** The Installed list, comparing a badged row against an unbadged one. */
+/** The Library table, comparing a row with a play count against one without. */
 const LIST = `(() => {
   const round = (n) => Math.round(n)
   const rows = [...document.querySelectorAll('.row')]
@@ -686,9 +685,9 @@ const LIST = `(() => {
   const bare = rows.filter((r) => !r.querySelector('.badge.plays'))
   const titleOf = (r) => r.querySelector('.title')
   const badgeOf = (r) => r.querySelector('.badge.plays')
-  // The badge a row carries, whichever record answered for it, with the width it took. A
-  // lifetime count has more digits than an observed one, and the badge sits inside the title
-  // line, so this is where a wider count would start eating the song title.
+  // The count a row carries, whichever record answered for it, with the width it took. It has
+  // a column of its own, so a wider count costs the title nothing; what is watched here is
+  // that it is one count and that it fits the column.
   const badges = badged.map((r) => ({
     text: badgeOf(r).textContent.replace(/\\s+/g, ' ').trim(),
     width: round(badgeOf(r).getBoundingClientRect().width),
@@ -700,26 +699,10 @@ const LIST = `(() => {
     // Clone Hero's own count says so in the hover; Encore's log says so in its own words.
     fromCloneHero: (badgeOf(r).getAttribute('title') ?? '').includes("Clone Hero's own count")
   }))
-  // Step five put a second action on every row. The row is a fixed six-column grid and the two
-  // buttons are its siblings, so the thing to watch is whether the pair takes width off the
-  // grid and whether the row got taller for it.
-  const preview = [...document.querySelectorAll('.to-rail')]
-  const wrap = document.querySelector('.row-wrap')
   return {
     rows: rows.length,
     badgedRows: badged.length,
     badges,
-    previewButtons: preview.length,
-    previewWidth: preview.length ? round(preview[0].getBoundingClientRect().width) : null,
-    // Hidden with the column it feeds, by App.svelte's own media query and no second copy of
-    // the number. Zero here under a narrow window is the pass, not a missing control.
-    previewVisible: preview.length
-      ? getComputedStyle(preview[0]).display !== 'none'
-      : null,
-    // The two actions plus the grid have to add up to the wrapper, or one of them is overflowing
-    // it and the row is scrolling sideways inside the list.
-    wrapWidth: wrap ? round(wrap.getBoundingClientRect().width) : null,
-    rowGridWidth: rows.length ? round(rows[0].getBoundingClientRect().width) : null,
     distinctRowHeights: [...new Set(heights)],
     badgedHeight: badged.length ? round(badged[0].getBoundingClientRect().height) : null,
     bareHeight: bare.length ? round(bare[0].getBoundingClientRect().height) : null,
@@ -768,11 +751,11 @@ app.whenReady().then(async () => {
   await clickNav(win, 'Library')
   await waitFor(win, `document.querySelector('.badge.plays')`, { what: "Library's play badge" })
   await sleep(500)
-  console.log('installed  ', JSON.stringify(await evalIn(win, LIST), null, 1))
+  console.log('library    ', JSON.stringify(await evalIn(win, LIST), null, 1))
 
-  // Installed's per-row Preview button, which fills the rail without leaving the list. Measured
-  // here rather than after the click below, because the click is what takes the list away.
-  await evalIn(win, `document.querySelector('.to-rail').click(), 1`)
+  // A press on a Library row, which fills the rail without leaving the list. Measured here
+  // rather than after the double-click below, because that is what takes the list away.
+  await evalIn(win, `document.querySelector('.table .row').click(), 1`)
   await waitFor(win, `document.querySelector('.rail .art')`, { what: "the rail's art box" })
   await sleep(400)
   console.log('rail/listed', JSON.stringify(await evalIn(win, RAIL), null, 1))
@@ -780,7 +763,11 @@ app.whenReady().then(async () => {
   // Opening a chart is what fills the rail, and a rail with something in it is the case where
   // it can push the frame around: the art box is square and sized off the column, the title
   // wraps, and the health list grows. Measured after the empty case for that reason.
-  await evalIn(win, `document.querySelector('.table .row').click(), 1`)
+  // A double-click is the row's way straight to the chart page, at any width.
+  await evalIn(
+    win,
+    `document.querySelector('.table .row').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })), 1`
+  )
   await waitFor(win, `document.querySelector('.detail')`, { what: 'the chart page' })
   await sleep(400)
   console.log('rail       ', JSON.stringify(await evalIn(win, RAIL), null, 1))

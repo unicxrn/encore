@@ -130,8 +130,8 @@ const base = {
   hasAlbumArt: true,
   hasLyrics: true
 }
-// One row per state, so a single stubbed catalog serves every leg and the Preview button that
-// fills the rail is found by the row's own title.
+// One row per state, so a single stubbed catalog serves every leg and the row that fills the
+// rail is found by its own title.
 const records = [
   { ...base, path: '/library/clean', name: 'clean' },
   {
@@ -470,9 +470,10 @@ app.whenReady().then(async () => {
     await evalIn(win, `document.querySelector('.table .row, .table .card').click(), 1`)
   } else {
     await clickNav(win, 'Library')
-    const preview = `[...document.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') || '').startsWith('Preview ') && (b.getAttribute('aria-label') || '').includes('${state === 'long' ? 'Untouched' : state}'))`
-    await waitFor(win, preview, { what: `the Preview button on the ${state} chart's row` })
-    await evalIn(win, `${preview}.click(), 1`)
+    // A press on a Library row is what fills the rail; the row is found by the title in it.
+    const row = `[...document.querySelectorAll('.table .row')].find(r => (r.querySelector('.title')?.textContent || '').includes('${state === 'long' ? 'Untouched' : state}'))`
+    await waitFor(win, row, { what: `the ${state} chart's row in Library` })
+    await evalIn(win, `${row}.click(), 1`)
   }
   await waitFor(win, `document.querySelector('.rail .head')`, { what: "the rail's head" })
   await sleep(1500)
