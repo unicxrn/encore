@@ -59,9 +59,9 @@ preserve and is repaired without one.
 
 **What has actually been checked against the game.** Clone Hero v1.1.0.6142-final recorded
 `E54E9A0521444E81BD1FED4F3F3A3201` for "The Smile - Skrting On The Surface (Mech)", and that is the
-checksum Encore computes for it. Running each of the four repairs over copies of that chart — a
+checksum Encore computes for it. Running each of the four repairs over copies of that chart (a
 real VP8/Vorbis conversion, a real 512x512 re-encode, a `diff_*` removal, a `desktop.ini`
-deletion — leaves the value unmoved, in both the folder and `.sng` shapes.
+deletion) leaves the value unmoved, in both the folder and `.sng` shapes.
 
 That is one chart, because `scorestats.json` holds one play. It establishes that Encore computes
 the number Clone Hero records. It does not establish that Clone Hero's matchmaking consults only
