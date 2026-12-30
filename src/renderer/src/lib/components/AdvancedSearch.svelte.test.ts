@@ -181,10 +181,11 @@ describe('the intensity pair, which the filter header also edits', () => {
     expect(screen.queryByText('pick an instrument')).toBeNull()
   })
 
-  it('is named plainly while it is live, so it cannot be confused with the header band', async () => {
-    // The header's own two selects are called "Lowest intensity for Drums" whenever an
-    // instrument is chosen. Two controls sharing one accessible name is one control a screen
-    // reader cannot point at, so this pair takes the plain name and the header keeps the long one.
+  it('is named plainly while it is live, so it cannot be confused with the filter row editor', async () => {
+    // The two lists in the filter row's Intensity editor are called "Lowest intensity for Drums"
+    // and that editor can be open while this panel is. Two controls sharing one accessible name
+    // is one control a screen reader cannot point at, so this pair takes the plain name and the
+    // editor keeps the long one.
     search.setFilters('drums', null)
     mount()
 
@@ -192,7 +193,7 @@ describe('the intensity pair, which the filter header also edits', () => {
     expect(screen.queryByLabelText('Lowest intensity for Drums')).toBeNull()
   })
 
-  it('shows what the header set, rather than holding a second copy of it', async () => {
+  it('shows what the filter row set, rather than holding a second copy of it', async () => {
     search.setFilters('guitar', null)
     search.setIntensity('3', '5')
     mount()
@@ -202,10 +203,10 @@ describe('the intensity pair, which the filter header also edits', () => {
     expect((screen.getByLabelText('Highest intensity') as HTMLInputElement).value).toBe('5')
   })
 
-  it('takes a tier the header does not offer, at either end', async () => {
-    // The header runs 1 to 6 with an open 7+ floor and no ceiling above 6, which is the right
-    // list for a chip. 0 is a real tier and ratings run to 20, and these two boxes are where
-    // either of those is askable. A `max` attribute here would silently exclude real charts.
+  it('takes a tier the filter row does not offer, at either end', async () => {
+    // The row's editor runs 1 to 6 with an open 7+ floor and no ceiling above 6, which is the
+    // right list for two selects. 0 is a real tier and ratings run to 20, and these two boxes are
+    // where either of those is askable. A `max` attribute here would silently exclude real charts.
     search.setFilters('guitar', null)
     mount()
 
@@ -230,9 +231,10 @@ describe('the intensity pair, which the filter header also edits', () => {
 })
 
 describe('what the panel does and does not repeat', () => {
-  it('leaves the applied count to the Advanced button, which is on screen either way', async () => {
-    // The badge on that button says the same number whether the panel is open or shut. A second
-    // copy of one number, six pixels below it, is a second place for it to be wrong.
+  it('leaves what is applied to the filter row, which is on screen either way', async () => {
+    // The row above this panel draws a chip for each filter in force whether the panel is open
+    // or shut. A second account of one query, a few pixels below it, is a second place for it
+    // to be wrong.
     mount()
     await fireEvent.click(screen.getByRole('button', { name: 'Modchart' }))
     await fireEvent.click(screen.getByRole('button', { name: 'Search' }))
@@ -241,7 +243,7 @@ describe('what the panel does and does not repeat', () => {
     expect(screen.queryByText(/filters? applied/)).toBeNull()
   })
 
-  it('says the boxes are ahead of the rows, which is the one thing the header cannot', async () => {
+  it('says the boxes are ahead of the rows, which is the one thing the filter row cannot', async () => {
     // Thirty controls that do not search as they are edited need somewhere to admit it. Nothing
     // else on screen distinguishes a form that has been filled in from one that has been asked.
     mount()
@@ -279,9 +281,9 @@ describe('what the panel holds on to', () => {
   })
 
   it('empties every box when the filters are cleared from outside it', async () => {
-    // The Clear chip beside the Advanced button is on screen while this panel is open and goes
-    // straight to the store, which cannot reach the copy the boxes are bound to. The boxes went
-    // on showing filters nothing was filtering by, and the next keystroke wrote them all back.
+    // Clear all in the filter row is on screen while this panel is open and goes straight to the
+    // store, which cannot reach the copy the boxes are bound to. The boxes went on showing
+    // filters nothing was filtering by, and the next keystroke wrote them all back.
     mount()
     await fireEvent.input(screen.getByLabelText('Artist'), { target: { value: 'Metallica' } })
     await fireEvent.click(screen.getByRole('button', { name: 'Search' }))
@@ -293,6 +295,39 @@ describe('what the panel holds on to', () => {
     )
     await fireEvent.input(screen.getByLabelText('Genre'), { target: { value: 'Thrash' } })
     expect(get(search.advancedDraft).text.artist.value).toBe('')
+  })
+
+  it('empties one box when its filter is taken off from outside, and leaves the others', async () => {
+    // The x on a chip in the filter row. It writes the applied query and the draft through
+    // `setAdvancedField`, the same as that row's editors, and the store's cue to seed again is
+    // what brings the box here into line. The unsearched typing beside it is not its to touch.
+    mount()
+    await fireEvent.input(screen.getByLabelText('Artist'), { target: { value: 'Metallica' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await waitFor(() => expect(searchCharts).toHaveBeenCalledTimes(1))
+    await fireEvent.input(screen.getByLabelText('Genre'), { target: { value: 'Thrash' } })
+
+    search.setAdvancedField((query) => {
+      query.text.artist = { value: '', exact: false, exclude: false }
+    })
+
+    await waitFor(() =>
+      expect((screen.getByLabelText('Artist') as HTMLInputElement).value).toBe('')
+    )
+    expect((screen.getByLabelText('Genre') as HTMLInputElement).value).toBe('Thrash')
+    expect(get(search.advanced).text.genre.value).toBe('')
+  })
+
+  it('shuts from its own Close, changing no results and keeping what is typed', async () => {
+    search.setAdvancedOpen(true)
+    mount()
+    await fireEvent.input(screen.getByLabelText('Charter'), { target: { value: 'half typed' } })
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+
+    expect(get(search.advancedOpen)).toBe(false)
+    expect(searchCharts).not.toHaveBeenCalled()
+    expect(get(search.advancedDraft).text.charter.value).toBe('half typed')
   })
 
   it('empties itself from its own Clear, with nothing left applied', async () => {

@@ -37,11 +37,11 @@
   const draftReset = search.advancedDraftReset
 
   // Seeded again whenever the store replaced the draft itself rather than being handed one. The
-  // Clear chip beside the Advanced button is on screen while this panel is open and goes straight
-  // to the store, which cannot reach this copy: the boxes went on showing an artist and an album
-  // that nothing was filtering by, and the next keystroke in any of them wrote all of it back and
-  // re-armed the dropped-filters banner's offer to put it back too. The header's intensity band
-  // writes the draft the same way, through `setIntensity`.
+  // filter row above this panel is on screen while it is open, and its Clear all, the x on each
+  // of its chips and its own editors all go straight to the store, which cannot reach this copy.
+  // Without this the boxes went on showing an artist and an album that nothing was filtering by,
+  // and the next keystroke in any of them wrote all of it back and re-armed the dropped-filters
+  // note's offer to put it back too.
   $effect(() => {
     // Read for the dependency. The number itself means nothing; see `advancedDraftReset`.
     void $draftReset
@@ -69,11 +69,11 @@
   /**
    * Whether the boxes are asking something the rows on screen did not come back for.
    *
-   * The count of applied filters is NOT repeated here. It is on the Advanced button directly
-   * above this panel, in a badge that is on screen whether the panel is open or shut, and a
-   * second copy of one number is a second place for it to be wrong. What the header cannot say
-   * is this: the form does not search as it is edited, so thirty filled-in controls above a list
-   * that ignores them is the panel's own failure mode, and nothing else on screen admits to it.
+   * What is applied is NOT repeated here. It is in the filter row directly above this panel, a
+   * chip for each filter, on screen whether the panel is open or shut, and a second account of
+   * one query is a second place for it to be wrong. What that row cannot say is this: the form
+   * does not search as it is edited, so thirty filled-in controls above a list that ignores
+   * them is the panel's own failure mode, and nothing else on screen admits to it.
    *
    * Compared as request bodies rather than as forms, so the parts of the draft that would not
    * be sent (a blank box, a half-typed `1e`, an unticked Exact beside an empty value) do not
@@ -86,19 +86,19 @@
   )
 
   /**
-   * The intensity pair, which is the one range this panel shares with the filter header.
+   * The intensity pair, which the filter row above can also set, from its own editor.
    *
-   * It stays here rather than being handed over outright, for two reasons. It is the same two
-   * fields the header's band edits and not a copy of them (`setIntensity` writes both the applied
-   * query and this draft), so an open panel has to show what the header set. And these two boxes
-   * take any integer, which the header's two lists deliberately do not: they run 1 to 6 with an
-   * open 7+ floor, and a ceiling of 0 or of 8 is only askable here.
+   * It stays here as well, for two reasons. It is the same two fields that editor writes and
+   * not a copy of them (`setIntensity` writes both the applied query and this draft), so an
+   * open panel has to show what the row set. And these two boxes take any integer, which the
+   * editor's two lists deliberately do not: they run 1 to 6 with an open 7+ floor, and a
+   * ceiling of 0 or of 8 is only askable here.
    *
    * What does NOT stay is the trap. Intensity is rated per instrument, and with none named the
    * endpoint reads the band against all of them at once; an uncharted instrument carries -1, so
    * every chart clears any maximum and `maxIntensity: 1` answers with 95,093 of the 95,299 charts
    * there are (measured; see ADVANCED_RANGES). So the pair is off until an instrument is chosen,
-   * exactly as the header's band is, and off it says why.
+   * exactly as the row's Intensity entry is, and off it says why.
    */
   function isIntensity(range: RangeSpec): boolean {
     return range.min === 'minIntensity'
@@ -114,8 +114,8 @@
    * What to call one end of a range out loud.
    *
    * The live intensity boxes are named plainly, with no instrument in the name, because the
-   * header's own band is named for the instrument and two controls sharing one accessible name
-   * is one control a screen reader cannot point at. Off, they take the reason instead, because a
+   * filter row's own editor is named for the instrument and two controls sharing one accessible
+   * name is one control a screen reader cannot point at. Off, they take the reason instead, because a
    * disabled control that does not say why is a dead end.
    */
   function rangeName(end: 'Lowest' | 'Highest', range: RangeSpec): string {
@@ -146,7 +146,7 @@
   }}
 >
   <!-- The controls scroll and the actions do not. The form is taller than the window has to give
-       at every size the shell supports: 458px of controls at a 1308px view, 901px at the 509px
+       at most sizes the shell supports: 539px of controls at a 1068px view, 901px at the 535px
        one where the columns stack, against a window that can be 600px tall. Unbounded it took
        that height from the list rather than from itself, and `.table` came back 1px with the
        results gone, in this panel's 0.3.1 shape as well as in this one. Search and Clear stay
@@ -169,8 +169,8 @@
               autocomplete="off"
               bind:value={draft.text[field.key].value}
             />
-            <!-- Pressed pills rather than checkboxes, which is what the rest of this panel and
-                 the filter header above it already use for a thing that is on or off: the chart
+            <!-- Pressed buttons rather than checkboxes, which is what the rest of this panel and
+                 the filter row above it already use for a thing that is on or off: the chart
                  features below, Explore's List/Grid pair. Twelve checkboxes among them were the
                  app asking one kind of question two ways.
 
@@ -286,7 +286,7 @@
     <!-- Full width and side by side rather than a third column, which is what these two used to
          be. Measured at a 668px view: the third fieldset did not fit beside the other two and
          wrapped to a grid row of its own 216px tall, so two short fields cost as much height as a
-         column of six. A third column only fits from 832px of view up, and the view is 509px at
+         column of six. A third column only fits from 832px of view up, and the view is 535px at
          its narrowest. -->
     <fieldset class="exact">
       <legend>One exact chart</legend>
@@ -320,37 +320,44 @@
            button beside it is already the way to act on it. -->
       <span class="pending" role="status">Not searched yet</span>
     {/if}
+    <!-- The way out of the panel, in the panel. It is opened from the last entry of the Filter
+         menu, by a chip for a field only this form can edit, and by a tag on a chart page, and
+         a form with three ways in and none out of its own is one the user has to go looking
+         for the door of. Shutting it changes no results and keeps what is typed. -->
+    <button class="clear close" type="button" onclick={() => search.setAdvancedOpen(false)}
+      >Close</button
+    >
   </div>
 </form>
 
 <style>
   /* The header's second storey rather than a card that landed on top of it. The filter row above
-     ends without a rule and this picks up its 16px gutter, so opening Advanced reads as the
-     header getting taller; the one rule is at the bottom, where the header now ends. A bordered
-     box here made the same controls look like a dialog about the list rather than part of it. */
+     ends without a rule and this picks up its 24px gutter, so opening the advanced search reads
+     as the header getting taller; the one rule is at the bottom, where the header now ends. A
+     bordered box here made the same controls look like a dialog about the list rather than part
+     of it. */
   .panel {
     display: flex;
     flex-direction: column;
-    padding: 2px 16px 12px;
+    padding: 2px 24px 12px;
     margin-bottom: 10px;
     border-bottom: 1px solid var(--hairline);
     /* Everything the window has spare, and no more, so the list keeps a floor rather than the
        panel keeping a share.
 
-       430px is what is above and around this, measured rather than picked: the search box and
-       filter row above it are 118px, and 150px at the 509px view where that row wraps to three
-       lines; the window chrome outside the results column is 130px; and the rest is a floor for
-       the list, so that narrowing by a filter still visibly answers. The floor holds at every
-       width the shell supports: 182px of list, and 150px in that one narrow case. A plain 50vh
-       left 20px of list at the 600px minimum window, and no bound at all left 1px.
+       430px is what is above and around this plus a floor for the list, so that narrowing by a
+       filter still visibly answers. Measured by scripts/measure-advanced-panel.mjs with nothing
+       else in the filter row: the row above is 66px on one line and 102px to 108px on two, the
+       results bar under this is 36px, and the title bar and the player bar outside the view are
+       120px between them. What that leaves the list is 206px at a 1280x800 window, 164px at the
+       960x600 minimum, and 170px at the narrowest view there is, 535px, which is a 1121px
+       window with the chart panel open. Each filter that is on is a chip in the row above, and
+       a row that wraps once more for them takes 38px of that floor. A plain 50vh left 20px of
+       list at the 600px minimum window, and no bound at all left 1px.
 
-       How many rows or cards that floor is has NOT been measured. The offscreen run this was
-       measured in reaches no network, so the list it reports is an empty box of the right
-       height; see scripts/measure-advanced-panel.mjs.
-
-       The form is 458px of controls at 1308px of view and 901px at 509px, where the columns
-       stack, so how much of it this bound hides depends on both dimensions; the panel scrolls the
-       rest rather than taking it off the list. Above a 1000px window the wide case fits whole. */
+       The form is 539px of controls at 1068px of view, where it is two columns, and 901px at
+       535px, where they stack, so how much of it this bound hides depends on both dimensions;
+       the panel scrolls the rest rather than taking it off the list. */
     max-height: calc(100vh - 430px);
   }
   .body {
@@ -360,8 +367,8 @@
     min-height: 0;
   }
   /* auto-fit over a floor rather than two declared columns: the window is resizable and this
-     panel is wide, so a fixed two would crush the text boxes at the 509px the view narrows to
-     when the preview rail opens. */
+     panel is wide, so a fixed two would crush the text boxes at the 535px the view narrows to
+     when the chart panel opens. */
   .cols {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(264px, 1fr));
@@ -404,22 +411,21 @@
     gap: 6px;
     margin-bottom: 7px;
   }
-  /* Explore's `.band-label`, which is the label beside its intensity pair: one size, one colour
-     for every name that sits to the left of a control. */
+  /* One size and one colour for every name that sits to the left of a control. */
   .field-label {
     flex: 0 0 62px;
     font-size: var(--fs-secondary);
     color: var(--text-2);
   }
-  /* Every control in this panel is the header's chip: --surface-1 on the window, one hairline,
-     fully rounded. The panel used to raise its boxes to --surface-2 while sitting on a card of
-     its own, which put the same input one step lighter here than in the row above it. */
+  /* Every box in this panel is the one the filter row's editors use: a recessed well, one
+     border, the small radius. The same field is typed into in both places, and it should not be
+     a different box in each. */
   .text-input,
   .num {
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
-    border-radius: 999px;
-    padding: 4px 11px;
+    background: var(--ground-0);
+    border: 1px solid var(--border-1);
+    border-radius: var(--radius-sm);
+    padding: 4px 9px;
     color: var(--text-1);
     font-size: var(--fs-secondary);
     font-family: var(--font-ui);
@@ -435,10 +441,10 @@
   }
   .text-input:focus,
   .num:focus {
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--accent);
   }
-  /* Matches the disabled chip in the filter header, which is the same state for the same reason:
-     intensity is not a question until an instrument is chosen. */
+  /* Off for the reason the filter row's Intensity entry is off: intensity is not a question
+     until an instrument is chosen. */
   .num:disabled {
     cursor: default;
     opacity: 0.5;
@@ -448,7 +454,7 @@
     color: var(--text-3);
     white-space: nowrap;
   }
-  /* The reason the pair is off, and what it is a band of once it is on. Explore's `.band-why`. */
+  /* The reason the pair is off, and what it is a band of once it is on. */
   .why {
     font-size: var(--fs-caption);
     color: var(--text-3);
@@ -481,13 +487,13 @@
     flex: 1 1 264px;
     min-width: 0;
   }
-  /* Explore's layout pair and Installed's filter toggles, to the pixel: the same question asked
-     of a different catalog should not look like a different control. */
+  /* A thing that is on or off. Lit, it is drawn as the chip it becomes in the filter row above
+     once it is searched: the same fill, the same border. */
   .toggle {
     appearance: none;
-    background: var(--surface-1);
-    border: 1px solid var(--hairline);
-    border-radius: 999px;
+    background: var(--ground-4);
+    border: 1px solid var(--border-2);
+    border-radius: 8px;
     font-size: var(--fs-secondary);
     font-family: var(--font-ui);
     color: var(--text-2);
@@ -507,12 +513,11 @@
   }
   .toggle:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
   }
   .toggle[aria-pressed='true'] {
     background: var(--accent-dim);
     border-color: var(--accent);
-    color: var(--text-1);
+    color: var(--accent-tint);
   }
   .actions {
     display: flex;
@@ -542,7 +547,7 @@
   }
   .clear {
     background: none;
-    border: 1px solid var(--hairline);
+    border: 1px solid var(--border-2);
     border-radius: var(--radius-sm);
     color: var(--text-2);
     font-family: var(--font-ui);
@@ -555,7 +560,11 @@
   }
   .clear:hover {
     color: var(--text-1);
-    border-color: rgba(255, 255, 255, 0.2);
+    border-color: var(--accent);
+  }
+  /* Against the far edge, away from the two that act on the form: this one only puts it away. */
+  .close {
+    margin-left: auto;
   }
   .pending {
     margin-left: auto;
@@ -564,5 +573,18 @@
     letter-spacing: var(--ls-caps);
     color: var(--text-3);
     white-space: nowrap;
+  }
+  /* The one auto margin in the row goes to whichever of the two is first, so the note and Close
+     sit together at the far end rather than splitting the free space between them. */
+  .pending + .close {
+    margin-left: 0;
+  }
+  /* The gutter the filter row above takes at the narrowest view; see Browse.svelte. The panel is
+     inside that view's container, so the same query reaches it. */
+  @container results (max-width: 639px) {
+    .panel {
+      padding-left: 16px;
+      padding-right: 16px;
+    }
   }
 </style>

@@ -593,8 +593,6 @@ describe('App title bar search against advanced filters', () => {
 
   it('clears the applied filters, and runs the term that was typed', async () => {
     render(App)
-    // Held before typing: typing routes to Explore, which puts a second box of the same name on
-    // screen, and this test is about the one in the title bar.
     const box = screen.getByRole('textbox', { name: 'Search charts' })
     applyCharterFilter()
     expect(get(browseSearch.advancedCount)).toBe(1)
@@ -1858,7 +1856,57 @@ describe('the title bar buttons', () => {
 })
 
 /**
- * Surprise me, which left the sidebar for the title bar and has to do exactly what it did.
+ * The one search field, which is the title bar's.
+ *
+ * Explore used to draw a second box of the same name directly under it, bound to the same store.
+ * These pin that there is one, on Explore as on every other view, and that it is still the way a
+ * term reaches the list: typing, and clearing.
+ */
+describe('the one search field', () => {
+  const boxes = (): HTMLElement[] => screen.getAllByRole('textbox', { name: 'Search charts' })
+
+  it('is the only one on screen, on Explore as everywhere else', async () => {
+    stubEncore({ existsByMeta: vi.fn().mockResolvedValue([]) })
+    searchCharts.mockResolvedValue({ found: 0, out_of: 0, page: 1, data: [] })
+    settingsLoaded.set(true)
+    render(App)
+    expect(boxes()).toHaveLength(1)
+
+    await fireEvent.click(navItem('Explore'))
+    await screen.findByRole('group', { name: 'Filter by instrument' })
+
+    expect(boxes()).toHaveLength(1)
+    expect(boxes()[0].closest('header.topbar')).not.toBeNull()
+    // And no other text box in the view either: nothing on Explore takes a term but this.
+    expect(
+      document.querySelectorAll('main input[type="text"], main input:not([type])')
+    ).toHaveLength(0)
+  })
+
+  it('searches Explore for what is typed in it, and for everything again once it is cleared', async () => {
+    stubEncore({ existsByMeta: vi.fn().mockResolvedValue([]) })
+    searchCharts.mockResolvedValue({ found: 0, out_of: 0, page: 1, data: [] })
+    settingsLoaded.set(true)
+    render(App)
+    const lastTerm = (): string | undefined =>
+      (searchCharts.mock.calls.at(-1)?.[0] as { search: string } | undefined)?.search
+
+    await fireEvent.input(boxes()[0], { target: { value: 'one search field' } })
+
+    // Typing is what takes the user to the list the answer is in.
+    expect(navItem('Explore').getAttribute('aria-current')).toBe('page')
+    await waitFor(() => expect(lastTerm()).toBe('one search field'), { timeout: 2000 })
+
+    await fireEvent.input(boxes()[0], { target: { value: '' } })
+
+    // An empty field is the whole catalog, which the API calls "*".
+    await waitFor(() => expect(lastTerm()).toBe('*'), { timeout: 2000 })
+  })
+})
+
+/**
+ * Surprise me, which left the sidebar for the title bar and has now left the title bar for the
+ * view it fills, and has to do exactly what it did.
  *
  * Last in the file on purpose. `browseSearch` is module state shared by the whole run, and a
  * handed-over result set is the one thing in it that a later test would inherit: it records the
@@ -1866,21 +1914,23 @@ describe('the title bar buttons', () => {
  * therefore stop somebody else's `setQuery('')` from running.
  */
 describe('Surprise me', () => {
-  it('goes to Explore and draws a random page out of Chorus Encore', async () => {
+  it('is in Explore, not in the title bar, and draws a random page out of Chorus Encore', async () => {
     stubEncore({ existsByMeta: vi.fn().mockResolvedValue([]) })
     searchCharts.mockResolvedValue({ found: 95_299, out_of: 95_299, page: 1, data: [] })
     settingsLoaded.set(true)
     render(App)
-    // From Home, which is where a launch starts: the press has to take the user to the list the
-    // five charts will be in, not merely fetch them.
+    // Not on Home, which is where a launch starts: the title bar no longer carries it, so it is
+    // not one press away from every view any more. That is the price of putting it where the
+    // five charts land.
     expect(navItem('Home').getAttribute('aria-current')).toBe('page')
+    expect(screen.queryByRole('button', { name: 'Surprise me' })).toBeNull()
 
-    const surprise = screen.getByRole('button', { name: 'Surprise me' })
-    // In the title bar, beside the search field, and not a tile above the navigation.
-    expect(surprise.closest('header.topbar')).not.toBeNull()
+    await fireEvent.click(navItem('Explore'))
+    const surprise = await screen.findByRole('button', { name: 'Surprise me' })
+    // In Explore's own filter row, and in neither piece of chrome it has lived in before.
+    expect(surprise.closest('main')).not.toBeNull()
+    expect(surprise.closest('header.topbar')).toBeNull()
     expect(surprise.closest('nav')).toBeNull()
-    // It changes the view, so it says where it goes before it is pressed.
-    expect(surprise.getAttribute('title')).toContain('Opens Explore')
 
     await fireEvent.click(surprise)
 

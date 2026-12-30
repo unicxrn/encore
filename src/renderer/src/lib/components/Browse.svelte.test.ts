@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
@@ -5,8 +7,15 @@ import { browseSearch } from '../stores/search'
 import { globalQuery } from '../stores/global-search'
 import { settings } from '../stores/settings'
 import { defaultSettings } from '../../../../shared/settings-defaults'
-import { DIFFICULTIES, type ChartData, type SearchResult } from '../api/enchor'
-import { emptyAdvanced, type AdvancedQuery } from '../api/advanced'
+import { DIFFICULTIES, INSTRUMENTS, type ChartData, type SearchResult } from '../api/enchor'
+import {
+  ADVANCED_FLAGS,
+  ADVANCED_RANGES,
+  ADVANCED_SINGLES,
+  ADVANCED_TEXT_FIELDS,
+  emptyAdvanced,
+  type AdvancedQuery
+} from '../api/advanced'
 import {
   EIGHT_TAG_CHARTER,
   EIGHT_TAG_CHARTER_TEXT
@@ -26,13 +35,55 @@ vi.mock('../api/enchor', async (importOriginal) => ({
 import Browse, { hideOwned } from './Browse.svelte'
 
 /**
- * The difficulty control, which is a group of dots rather than a list.
+ * The two segmented controls at the start of the filter row.
  *
- * Reached by the group's accessible name, so every query for a dot is scoped to it: "Expert" and
- * "Hard" are ordinary enough words that an unscoped query would eventually pick up a badge.
+ * Reached by the group's accessible name, so every query for a segment is scoped to it: "Expert"
+ * and "Hard" are ordinary enough words that an unscoped query would eventually pick up a badge,
+ * and both groups have a segment that draws the word Any.
  */
-const difficultyDots = (): HTMLElement =>
+const difficultySegments = (): HTMLElement =>
   screen.getByRole('group', { name: 'Filter by difficulty' })
+const instrumentSegments = (): HTMLElement =>
+  screen.getByRole('group', { name: 'Filter by instrument' })
+
+/** Which segment of a group is lit, by its accessible name. One at a time, so one name or none. */
+const lit = (group: HTMLElement): (string | null)[] =>
+  within(group)
+    .getAllByRole('button')
+    .filter((segment) => segment.getAttribute('aria-pressed') === 'true')
+    .map((segment) => segment.getAttribute('aria-label') ?? segment.textContent)
+
+/**
+ * The line under a row's title, which is what says the list is the layout on screen.
+ *
+ * A row draws the artist and the year on one line; a card draws the artist alone. That makes
+ * this string the list's and only the list's, and it is content rather than styling, which is
+ * the only kind of difference jsdom can see. It used to be the row's number, `01`, which the
+ * row no longer draws.
+ */
+const LIST_LINE = 'Foo Fighters · 1997'
+const listLines = (): HTMLElement[] => screen.queryAllByText(LIST_LINE)
+const listDrawn = async (): Promise<void> => {
+  await waitFor(() => expect(listLines().length).toBeGreaterThan(0), { timeout: 2000 })
+}
+
+/** Filter, then one entry of the menu it opens. Entries carry a note after the name. */
+const menuEntry = (name: string): HTMLElement =>
+  within(screen.getByRole('group', { name: 'Add a filter' })).getByRole('button', {
+    name: new RegExp(`^${name}`)
+  })
+const openFilterMenu = async (): Promise<void> => {
+  await fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+}
+const addFilter = async (name: string): Promise<void> => {
+  await openFilterMenu()
+  await fireEvent.click(menuEntry(name))
+}
+/** A filter that is on, as its chip reads out loud: "Genre: Rock". */
+const filterChip = (reads: string | RegExp): HTMLElement =>
+  screen.getByRole('button', { name: reads })
+const removeFilter = (name: string): HTMLElement =>
+  screen.getByRole('button', { name: `Remove the ${name} filter` })
 
 function chart(
   chartId: number,
@@ -306,13 +357,42 @@ describe('Browse rows', () => {
     screen.getByRole('button', { name: 'Everlong by Foo Fighters, charted by CharterB' })
   })
 
-  it('numbers rows in list view', async () => {
-    // The grid tests below read the absence of this number as "not the list",
-    // so pin that it is the list's and only the list's.
+  it('draws the artist and the year on one line under the title, in the list alone', async () => {
+    // The grid tests below read the absence of this line as "not the list", so pin that it is
+    // the list's and only the list's. The row used to carry a number, 01, that did this job;
+    // the row the approved design draws has no number.
     searchCharts.mockResolvedValue({ found: 2, out_of: 2, page: 1, data: TWO_VERSIONS })
     renderBrowse()
 
-    expect(await screen.findByText('01')).toBeTruthy()
+    await listDrawn()
+    expect(screen.queryByText('01')).toBeNull()
+    await fireEvent.click(screen.getByRole('button', { name: 'Grid' }))
+    expect(listLines()).toHaveLength(0)
+  })
+
+  it('marks the row whose chart the panel is showing, and no other', async () => {
+    // The panel is the caller's, so which chart is in it is the caller's to say. A row that
+    // went on claiming to be open after the panel was shut is what holding a copy here would do.
+    searchCharts.mockResolvedValue({ found: 2, out_of: 2, page: 1, data: TWO_VERSIONS })
+    const view = renderBrowse()
+    await showAlternates()
+    const current = (): (string | null)[] =>
+      [...document.querySelectorAll('.row.current .name')].map((el) =>
+        el.getAttribute('aria-label')
+      )
+    expect(current()).toEqual([])
+
+    await view.rerender({ onSelectChart: () => {}, openChartId: 2 })
+    expect(current()).toEqual(['Everlong by Foo Fighters, charted by CharterB'])
+    expect(screen.getByRole('button', { name: TITLE_ALTERNATE }).getAttribute('aria-current')).toBe(
+      'true'
+    )
+    expect(
+      screen.getByRole('button', { name: TITLE_PRIMARY }).getAttribute('aria-current')
+    ).toBeNull()
+
+    await view.rerender({ onSelectChart: () => {}, openChartId: null })
+    expect(current()).toEqual([])
   })
 
   it('keeps the version toggle outside the control that picks the chart', async () => {
@@ -336,35 +416,36 @@ describe('Browse grid view', () => {
     browseSearch.setMode('grid')
     searchCharts.mockResolvedValue({ found: 2, out_of: 2, page: 1, data: TWO_VERSIONS })
     renderBrowse()
-    // Cards are not numbered; the row number is the list's alone.
+    // A card draws the artist alone; the artist and year on one line is the list's.
     expect((await screen.findByRole('button', { name: 'Grid' })).getAttribute('aria-pressed')).toBe(
       'true'
     )
-    expect(screen.queryByText('01')).toBeNull()
+    await screen.findByRole('button', { name: TITLE_PRIMARY })
+    expect(listLines()).toHaveLength(0)
   })
 
   async function showGrid(): Promise<void> {
     await fireEvent.click(screen.getByRole('button', { name: 'Grid' }))
     // A card and a row show much of the same text, so most of what these tests
     // assert would also hold if the click did nothing and the list stayed up.
-    // The row numbering is the list's alone: gone means the mode really changed.
-    expect(screen.queryByText('01')).toBeNull()
+    // The line under a row's title is the list's alone: gone means the mode really changed.
+    expect(listLines()).toHaveLength(0)
   }
 
   it('switches between the list and the grid, and says which is on', async () => {
     searchCharts.mockResolvedValue({ found: 2, out_of: 2, page: 1, data: TWO_VERSIONS })
     renderBrowse()
-    // The row number is the list's; cards are not numbered. It is the cheapest
-    // observable difference between the two modes that is content, not styling.
-    expect(await screen.findByText('01')).toBeTruthy()
+    // The artist and year on one line is the list's; a card draws the artist alone. It is the
+    // cheapest observable difference between the two modes that is content, not styling.
+    await listDrawn()
 
     await showGrid()
-    expect(screen.queryByText('01')).toBeNull()
+    expect(listLines()).toHaveLength(0)
     expect(screen.getByRole('button', { name: 'Grid' }).getAttribute('aria-pressed')).toBe('true')
     expect(screen.getByRole('button', { name: 'List' }).getAttribute('aria-pressed')).toBe('false')
 
     await fireEvent.click(screen.getByRole('button', { name: 'List' }))
-    expect(screen.getByText('01')).toBeTruthy()
+    expect(listLines().length).toBeGreaterThan(0)
   })
 
   it('keeps the chosen mode across the unmount leaving the view causes', async () => {
@@ -372,7 +453,7 @@ describe('Browse grid view', () => {
     // A per-instance mode would drop the user back into the list.
     searchCharts.mockResolvedValue({ found: 2, out_of: 2, page: 1, data: TWO_VERSIONS })
     const first = renderBrowse()
-    await screen.findByText('01')
+    await listDrawn()
     await showGrid()
 
     first.unmount()
@@ -381,13 +462,13 @@ describe('Browse grid view', () => {
     expect((await screen.findByRole('button', { name: 'Grid' })).getAttribute('aria-pressed')).toBe(
       'true'
     )
-    expect(screen.queryByText('01')).toBeNull()
+    expect(listLines()).toHaveLength(0)
   })
 
   it('names the chart, its artist and its charter on a card', async () => {
     searchCharts.mockResolvedValue({ found: 2, out_of: 2, page: 1, data: TWO_VERSIONS })
     renderBrowse()
-    await screen.findByText('01')
+    await listDrawn()
     await showGrid()
 
     // Same accessible name as the list's row button: the charter is what tells
@@ -402,10 +483,30 @@ describe('Browse grid view', () => {
   it('marks a chart already in the library, as the list does', async () => {
     searchCharts.mockResolvedValue({ found: 2, out_of: 2, page: 1, data: TWO_VERSIONS })
     renderBrowse(() => {}, { inLibrary: true })
-    await screen.findByText('01')
+    await listDrawn()
     await showGrid()
 
-    expect((await screen.findAllByText('IN LIBRARY')).length).toBeGreaterThan(0)
+    expect((await screen.findAllByText('In library')).length).toBeGreaterThan(0)
+  })
+
+  it('draws the tick box only when it is wanted, in both layouts', async () => {
+    // It was a white box on the corner of every cover in the grid and a column of its own in the
+    // list, for an action most visits never take. jsdom applies no CSS, so this cannot see the
+    // box appear; what it pins is that the stylesheet hides it at rest and names the three
+    // things that bring it back. scripts/measure-explore-row.mjs reads the opacity a real
+    // engine computes, at rest and ticked.
+    const source = readFileSync(join(__dirname, 'Browse.svelte'), 'utf8')
+    const rule = /\n {2}\.pick \{([^}]*)\}/.exec(source)
+    expect(rule?.[1]).toMatch(/opacity:\s*0;/)
+    const shown = /\n {2}([^{}]*)\{\s*opacity:\s*1;\s*\}/.exec(source)
+    expect(shown?.[1].split(',').map((sel) => sel.trim())).toEqual([
+      '.row:hover .pick',
+      '.card:hover .pick',
+      '.pick:focus-visible',
+      '.pick:checked'
+    ])
+    // Hidden by opacity and not taken out of the document, so the keyboard still reaches it.
+    expect(rule?.[1]).not.toMatch(/display:\s*none|visibility/)
   })
 
   it('says a song has other versions, and shows them without leaving the grid', async () => {
@@ -415,7 +516,7 @@ describe('Browse grid view', () => {
     searchCharts.mockResolvedValue({ found: 2, out_of: 2, page: 1, data: TWO_VERSIONS })
     const onSelectChart = vi.fn()
     renderBrowse(onSelectChart)
-    await screen.findByText('01')
+    await listDrawn()
     await showGrid()
 
     const chip = screen.getByLabelText('2 versions')
@@ -434,7 +535,7 @@ describe('Browse grid view', () => {
     searchCharts.mockResolvedValue({ found: 2, out_of: 2, page: 1, data: TWO_VERSIONS })
     const onSelectChart = vi.fn()
     renderBrowse(onSelectChart)
-    await screen.findByText('01')
+    await listDrawn()
     await showGrid()
     await fireEvent.click(screen.getByLabelText('2 versions'))
 
@@ -447,7 +548,7 @@ describe('Browse grid view', () => {
   it('selects a chart from a card, as a row does', async () => {
     searchCharts.mockResolvedValue({ found: 2, out_of: 2, page: 1, data: TWO_VERSIONS })
     renderBrowse()
-    await screen.findByText('01')
+    await listDrawn()
     await showGrid()
 
     await fireEvent.click(screen.getByRole('checkbox', { name: SELECTS_PRIMARY }))
@@ -458,7 +559,7 @@ describe('Browse grid view', () => {
   it('drops album art that fails to load and does not ask for it again', async () => {
     searchCharts.mockResolvedValue({ found: 2, out_of: 2, page: 1, data: TWO_VERSIONS })
     const { container } = renderBrowse()
-    await screen.findByText('01')
+    await listDrawn()
     await showGrid()
 
     // Art is decorative (alt=""), so it has no accessible name to query by; its
@@ -830,12 +931,16 @@ describe('Browse loading as the list is scrolled', () => {
 describe('Browse advanced search', () => {
   let mounted: ReturnType<typeof render> | null = null
 
-  /** Opens the panel from the button that carries the filter count. */
+  /** Opens the panel the way a user does: Filter, then the last entry of its menu. */
   async function openPanel(): Promise<void> {
     searchCharts.mockResolvedValue({ found: 2, out_of: 2, page: 1, data: TWO_VERSIONS })
     mounted = renderBrowse()
-    await fireEvent.click(await screen.findByRole('button', { name: 'Advanced search' }))
+    await screen.findByRole('button', { name: 'Filter' })
+    await addFilter('Advanced search')
   }
+
+  /** The panel is the only thing on this view with a box labelled Name, so that is its tell. */
+  const panelOpen = (): boolean => screen.queryByLabelText('Name') !== null
 
   /** What leaving this view does to it: destroys it, then builds it again on the way back. */
   function remount(): void {
@@ -844,21 +949,37 @@ describe('Browse advanced search', () => {
   }
 
   it('keeps the panel shut until it is asked for', async () => {
-    // Thirty controls is not what most people came for. The plain box is.
+    // Thirty controls is not what most people came for. The filter row is.
     searchCharts.mockResolvedValue({ found: 2, out_of: 2, page: 1, data: TWO_VERSIONS })
     renderBrowse()
 
-    const toggle = await screen.findByRole('button', { name: 'Advanced search' })
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(screen.queryByLabelText('Name')).toBeNull()
+    await screen.findByRole('button', { name: 'Filter' })
+    expect(panelOpen()).toBe(false)
+    await openFilterMenu()
+    expect(menuEntry('Advanced search').getAttribute('aria-expanded')).toBe('false')
   })
 
-  it('opens on the toggle and offers a field per thing the endpoint takes', async () => {
+  it('draws no search box of its own, because the one in the title bar is the search', async () => {
+    // It used to draw one, named the same as the title bar's and bound to the same store, a
+    // centimetre under it. The path a term takes is now one: the title bar writes `globalQuery`
+    // and this view hands it to the store, which is what the tests below drive.
+    searchCharts.mockResolvedValue({ found: 2, out_of: 2, page: 1, data: TWO_VERSIONS })
+    renderBrowse()
+    await screen.findByRole('button', { name: 'Filter' })
+
+    expect(screen.queryByRole('textbox', { name: 'Search charts' })).toBeNull()
+    expect(screen.queryAllByRole('textbox')).toHaveLength(0)
+  })
+
+  it('opens from the Filter menu and offers a field per thing the endpoint takes', async () => {
     await openPanel()
 
-    expect(
-      screen.getByRole('button', { name: 'Advanced search' }).getAttribute('aria-expanded')
-    ).toBe('true')
+    expect(panelOpen()).toBe(true)
+    // The menu shut behind the press, and its entry now offers the way back.
+    expect(screen.queryByRole('group', { name: 'Add a filter' })).toBeNull()
+    await openFilterMenu()
+    expect(menuEntry('Hide advanced search').getAttribute('aria-expanded')).toBe('true')
+    await openFilterMenu()
     for (const label of ['Name', 'Artist', 'Album', 'Genre', 'Year', 'Charter']) {
       expect(screen.getByLabelText(label)).toBeTruthy()
     }
@@ -866,6 +987,44 @@ describe('Browse advanced search', () => {
     expect(screen.getByLabelText('Exclude charts matching Name')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Modchart' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Search' })).toBeTruthy()
+  })
+
+  it('still holds every field the endpoint takes, now that the row above asks for six', async () => {
+    // The Filter menu names six fields. Everything else the advanced search can ask is only
+    // here: exact and exclude on all six text fields, both notes per second ranges, the eleven
+    // chart features, the two hashes and the date. Counted off the lists the request is built
+    // from, so a field added to the API module without a control here fails this.
+    await openPanel()
+    for (const field of ADVANCED_TEXT_FIELDS) {
+      expect(screen.getByLabelText(`Match ${field.label} exactly`)).toBeTruthy()
+      expect(screen.getByLabelText(`Exclude charts matching ${field.label}`)).toBeTruthy()
+    }
+    for (const range of ADVANCED_RANGES) {
+      // Intensity is off until an instrument is chosen, and its name says so.
+      const name = `${range.label.toLowerCase()}${range.unit ? `, in ${range.unit}` : ''}`
+      expect(screen.getByLabelText(new RegExp(`^Lowest ${name}`))).toBeTruthy()
+      expect(screen.getByLabelText(new RegExp(`^Highest ${name}`))).toBeTruthy()
+    }
+    for (const flag of ADVANCED_FLAGS) {
+      expect(screen.getByRole('button', { name: flag.label })).toBeTruthy()
+    }
+    for (const single of ADVANCED_SINGLES) {
+      expect(screen.getByLabelText(single.label)).toBeTruthy()
+    }
+  })
+
+  it('has a way out of its own, which changes no results and keeps what was typed', async () => {
+    // Three things open it: the Filter menu, a chip for a field only this form can edit, and a
+    // tag on a chart page. A form with three ways in needs a way out that is not one of them.
+    await openPanel()
+    await fireEvent.input(screen.getByLabelText('Charter'), { target: { value: 'half typed' } })
+    const spent = searchCharts.mock.calls.length
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+
+    expect(panelOpen()).toBe(false)
+    expect(searchCharts).toHaveBeenCalledTimes(spent)
+    expect(get(browseSearch.advancedDraft).text.charter.value).toBe('half typed')
   })
 
   it('names the unit on the length range, which is the minutes the API counts', async () => {
@@ -884,7 +1043,9 @@ describe('Browse advanced search', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Modchart' }))
 
     expect(searchCharts).toHaveBeenCalledTimes(spent)
-    expect(screen.getByRole('button', { name: 'Advanced search' })).toBeTruthy()
+    // And nothing is drawn as a filter in force: the row above shows what was asked, and this
+    // has only been typed.
+    expect(screen.queryByRole('button', { name: /^Remove the / })).toBeNull()
 
     await fireEvent.click(screen.getByRole('button', { name: 'Search' }))
 
@@ -894,32 +1055,54 @@ describe('Browse advanced search', () => {
     expect(params.advanced.text.name.value).toBe('bloom')
   })
 
-  it('says on the closed panel how many filters are on, and offers the way out beside it', async () => {
+  it('says with the panel shut which filters are on, and puts the way out on each', async () => {
     // The panel is shut most of the time, and a list narrowed by filters nobody can see is a list
-    // that looks wrong.
+    // that looks wrong. It used to be a count on the Advanced button, which said one filter was
+    // on without saying one of what.
     await openPanel()
     await fireEvent.click(screen.getByRole('button', { name: 'Modchart' }))
     await fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await screen.findByRole('button', { name: 'Has modchart' })
 
-    const toggle = await screen.findByRole('button', { name: 'Advanced search, 1 filter applied' })
-    await fireEvent.click(toggle)
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    // Still named after the count with the panel shut, and Clear is in reach of it.
-    expect(screen.getByRole('button', { name: 'Advanced search, 1 filter applied' })).toBeTruthy()
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(panelOpen()).toBe(false)
+    // Still there with the panel shut, and its own x is in reach of it.
+    expect(filterChip('Has modchart')).toBeTruthy()
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    await fireEvent.click(removeFilter('Modchart'))
 
-    await screen.findByRole('button', { name: 'Advanced search' })
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Has modchart' })).toBeNull())
+    expect(get(browseSearch.advancedCount)).toBe(0)
+    const params = searchCharts.mock.calls.at(-1)?.[0] as { advanced: AdvancedQuery }
+    expect(params.advanced.flags.modchart).toBe(false)
+  })
+
+  it('opens the panel from a chip for a field only the panel can edit', async () => {
+    // A feature flag has nothing to edit and the hashes and the date are the panel's, so their
+    // chips have no editor to hang off them. Pressing one goes to the form that holds the field.
+    await openPanel()
+    await fireEvent.click(screen.getByRole('button', { name: 'Modchart' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await screen.findByRole('button', { name: 'Has modchart' })
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(panelOpen()).toBe(false)
+
+    await fireEvent.click(filterChip('Has modchart'))
+
+    expect(panelOpen()).toBe(true)
   })
 
   /**
    * A term and the advanced filters cannot both narrow one query, because `/search/advanced`
-   * ignores the term outright. The box used to be turned off and a paragraph put beside it to say
-   * so. It is not any more: typing drops the filters, so both this box and the title bar's do
-   * what they look like they do, and what that owes the user is the note these tests are about.
+   * ignores the term outright. Typing drops the filters, so the search field does what it looks
+   * like it does, and what that owes the user is the note these tests are about.
    *
-   * jsdom applies no CSS, so nothing here says where the note sits or how it reads beside the
-   * box. It pins what it says, what it offers, and that the form behind it survives.
+   * The field is the title bar's, which this component does not draw, so a term arrives here
+   * the way it arrives in the app: through `globalQuery`. `App.svelte.test.ts` types into the
+   * field itself and checks it against the same store.
+   *
+   * jsdom applies no CSS, so nothing here says where the note sits. It pins what it says, what
+   * it offers, and that the form behind it survives.
    */
   describe('a plain term against applied filters', () => {
     // Typing leaves `globalQuery` set, and it is module-scoped the way the store is: a term left
@@ -934,23 +1117,31 @@ describe('Browse advanced search', () => {
       await new Promise((r) => setTimeout(r, 400))
     })
 
-    /** Applies one filter from the open panel and waits for the count to say so. */
+    /** Applies one filter from the open panel and waits for the row above to say so. */
     async function applyModchart(): Promise<void> {
       await fireEvent.click(screen.getByRole('button', { name: 'Modchart' }))
       await fireEvent.click(screen.getByRole('button', { name: 'Search' }))
-      await screen.findByRole('button', { name: 'Advanced search, 1 filter applied' })
+      await screen.findByRole('button', { name: 'Has modchart' })
+    }
+
+    /** What typing in the title bar's field does, as far as this view can tell. */
+    const typeTerm = (term: string): void => globalQuery.set(term)
+    const noChips = async (): Promise<void> => {
+      await waitFor(
+        () => expect(screen.queryByRole('button', { name: /^Remove the / })).toBeNull(),
+        {
+          timeout: 2000
+        }
+      )
     }
 
     const lastParams = (): { search: string; advanced: AdvancedQuery } =>
       searchCharts.mock.calls.at(-1)?.[0] as { search: string; advanced: AdvancedQuery }
 
-    it('leaves the box usable, and says nothing, while filters are applied', async () => {
+    it('says nothing while filters are applied and no term has been typed', async () => {
       await openPanel()
       await applyModchart()
 
-      // The one thing the old behaviour got wrong in the other direction: an enabled box the
-      // endpoint ignored. Now it is enabled because typing in it does something.
-      expect((screen.getByLabelText('Search charts') as HTMLInputElement).disabled).toBe(false)
       // Nothing has been dropped yet, so there is nothing to explain.
       expect(screen.queryByText(/Searching cleared/)).toBeNull()
     })
@@ -959,23 +1150,20 @@ describe('Browse advanced search', () => {
       await openPanel()
       await applyModchart()
 
-      await fireEvent.input(screen.getByLabelText('Search charts'), {
-        target: { value: 'everlong' }
-      })
+      typeTerm('everlong')
 
-      await waitFor(() => expect(lastParams().search).toBe('everlong'))
+      await waitFor(() => expect(lastParams().search).toBe('everlong'), { timeout: 2000 })
       expect(lastParams().advanced.flags.modchart).toBe(false)
       expect(get(browseSearch.advancedCount)).toBe(0)
-      await screen.findByRole('button', { name: 'Advanced search' })
+      // The chip goes with the filter it stood for.
+      await noChips()
     })
 
     it('says how many it dropped, rather than letting the count fall silently to zero', async () => {
       await openPanel()
       await applyModchart()
 
-      await fireEvent.input(screen.getByLabelText('Search charts'), {
-        target: { value: 'ramble on' }
-      })
+      typeTerm('ramble on')
 
       expect(await screen.findByText(/Searching cleared 1 advanced filter\./)).toBeTruthy()
     })
@@ -986,10 +1174,10 @@ describe('Browse advanced search', () => {
       await openPanel()
       await fireEvent.input(screen.getByLabelText('Charter'), { target: { value: 'Harmonix' } })
       await fireEvent.click(screen.getByRole('button', { name: 'Search' }))
-      await screen.findByRole('button', { name: 'Advanced search, 1 filter applied' })
+      await screen.findByRole('button', { name: 'Charter: Harmonix' })
 
-      await fireEvent.input(screen.getByLabelText('Search charts'), { target: { value: 'yyz' } })
-      await screen.findByRole('button', { name: 'Advanced search' })
+      typeTerm('yyz')
+      await noChips()
 
       remount()
 
@@ -999,25 +1187,23 @@ describe('Browse advanced search', () => {
 
       await fireEvent.click(screen.getByRole('button', { name: 'Search' }))
 
-      await screen.findByRole('button', { name: 'Advanced search, 1 filter applied' })
+      await screen.findByRole('button', { name: 'Charter: Harmonix' })
       expect(lastParams().advanced.text.charter.value).toBe('Harmonix')
-      // The other half of the rule: the endpoint about to answer ignores the term, so the box is
-      // emptied rather than left showing a word that had no part in the results.
-      expect((screen.getByLabelText('Search charts') as HTMLInputElement).value).toBe('')
+      // The other half of the rule: the endpoint about to answer ignores the term, so the title
+      // bar's field is emptied rather than left showing a word that had no part in the results.
+      expect(get(globalQuery)).toBe('')
     })
 
     it('offers the filters back from the note itself', async () => {
       await openPanel()
       await applyModchart()
 
-      await fireEvent.input(screen.getByLabelText('Search charts'), {
-        target: { value: 'black dog' }
-      })
+      typeTerm('black dog')
       await screen.findByText(/Searching cleared 1 advanced filter\./)
 
       await fireEvent.click(screen.getByRole('button', { name: 'Restore filters' }))
 
-      await screen.findByRole('button', { name: 'Advanced search, 1 filter applied' })
+      await screen.findByRole('button', { name: 'Has modchart' })
       expect(lastParams().advanced.flags.modchart).toBe(true)
       // Put back, so there is no longer anything to report.
       expect(screen.queryByText(/Searching cleared/)).toBeNull()
@@ -1027,24 +1213,22 @@ describe('Browse advanced search', () => {
       await openPanel()
       await applyModchart()
 
-      await fireEvent.input(screen.getByLabelText('Search charts'), {
-        target: { value: 'kashmir' }
-      })
+      typeTerm('kashmir')
       await screen.findByText(/Searching cleared 1 advanced filter\./)
 
       await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
 
       await waitFor(() => expect(screen.queryByText(/Searching cleared/)).toBeNull())
       expect(get(browseSearch.advancedCount)).toBe(0)
-      expect(screen.getByRole('button', { name: 'Advanced search' })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /^Remove the / })).toBeNull()
     })
   })
 
   it('empties the open panel when the filters are cleared from outside it', async () => {
-    // The Clear chip sits beside the Advanced button, which is on screen while the panel is open,
-    // and it goes straight to the store. The panel binds its boxes to a copy of the draft that
-    // the store cannot reach, so the boxes went on showing an artist and an album that nothing
-    // was filtering by, and the next keystroke in any box wrote all of them back and re-armed the
+    // Clear all sits in the filter row, which is on screen while the panel is open, and it goes
+    // straight to the store. The panel binds its boxes to a copy of the draft that the store
+    // cannot reach, so the boxes went on showing an artist and an album that nothing was
+    // filtering by, and the next keystroke in any box wrote all of them back and re-armed the
     // offer to restore them.
     await openPanel()
     await fireEvent.input(screen.getByLabelText('Artist'), { target: { value: 'Metallica' } })
@@ -1052,15 +1236,12 @@ describe('Browse advanced search', () => {
       target: { value: 'Ride the Lightning' }
     })
     await fireEvent.click(screen.getByRole('button', { name: 'Search' }))
-    await screen.findByRole('button', { name: 'Advanced search, 2 filters applied' })
+    await screen.findByRole('button', { name: 'Artist: Metallica' })
+    expect(filterChip('Album: Ride the Lightning')).toBeTruthy()
 
-    // The chip outside the panel, not the button inside it: both are called Clear filters, and
+    // The one in the filter row, not the button inside the panel, which is called Clear filters:
     // the one this is about is the one the panel cannot see coming.
-    const outside = screen
-      .getAllByRole('button', { name: 'Clear filters' })
-      .find((el) => el.classList.contains('adv-clear'))
-    expect(outside).toBeTruthy()
-    await fireEvent.click(outside as HTMLElement)
+    await fireEvent.click(screen.getByRole('button', { name: 'Clear all' }))
 
     await waitFor(() =>
       expect((screen.getByLabelText('Artist') as HTMLInputElement).value).toBe('')
@@ -1084,26 +1265,22 @@ describe('Browse advanced search', () => {
     remount()
 
     // The panel is still open, because that is state too, and the boxes still hold what was typed.
-    expect(
-      (await screen.findByRole('button', { name: 'Advanced search' })).getAttribute('aria-expanded')
-    ).toBe('true')
-    expect((screen.getByLabelText('Charter') as HTMLInputElement).value).toBe('half typed')
+    expect(((await screen.findByLabelText('Charter')) as HTMLInputElement).value).toBe('half typed')
+    expect(panelOpen()).toBe(true)
   })
 
   it('keeps the applied filters across the same unmount', async () => {
     await openPanel()
     await fireEvent.click(screen.getByRole('button', { name: 'Modchart' }))
     await fireEvent.click(screen.getByRole('button', { name: 'Search' }))
-    await screen.findByRole('button', { name: 'Advanced search, 1 filter applied' })
+    await screen.findByRole('button', { name: 'Has modchart' })
     const spent = searchCharts.mock.calls.length
 
     remount()
 
-    // The rows on screen were fetched with these, so the count has to still say so, and the
+    // The rows on screen were fetched with these, so the row has to still say so, and the
     // remount must not spend a request re-asking a question the store has already answered.
-    expect(
-      await screen.findByRole('button', { name: 'Advanced search, 1 filter applied' })
-    ).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'Has modchart' })).toBeTruthy()
     await new Promise((r) => setTimeout(r, 50))
     expect(searchCharts).toHaveBeenCalledTimes(spent)
   })
@@ -1289,29 +1466,69 @@ describe('Explore result rows', () => {
     }
   })
 
-  it('draws one difficulty group per part, in each of the three states', async () => {
+  it('draws a chip for each part the chart has, and nothing for one it lacks', async () => {
     await renderRows(RICH, 'rich-row')
     // diff_guitar 4 with guitar in the note data.
-    expect(screen.getByLabelText('Guitar: difficulty 4 of 6')).toBeTruthy()
+    expect(screen.getByLabelText('Guitar: difficulty 4 of 6').textContent?.trim()).toBe('G 4')
     // diff_bass 0 with bass in the note data: charted, and rated at the bottom of the scale.
     // The row must not turn this into "no bass", which is the whole reason for the component.
-    expect(screen.getByLabelText('Bass: difficulty 0 of 6')).toBeTruthy()
-    // diff_drums -1 and no drums in the note data.
-    expect(screen.getByLabelText('Drums: not charted')).toBeTruthy()
+    expect(screen.getByLabelText('Bass: difficulty 0 of 6').textContent?.trim()).toBe('B 0')
+    // diff_drums -1 and no drums in the note data. It used to draw a letter and a dash here,
+    // and so did keys and vocals: three placeholders beside two readings.
+    expect(screen.queryByLabelText(/^Drums:/)).toBeNull()
+    expect(document.querySelectorAll('.row .parts .part')).toHaveLength(2)
   })
 
   it('marks a chart Chorus found a real problem in, before anything is downloaded', async () => {
     await renderRows(RICH, 'rich-row')
-    const dot = document.querySelector('.row .dot')
-    expect(dot?.classList.contains('broken')).toBe(true)
-    expect(dot?.getAttribute('title')).toContain('No audio')
+    const mark = document.querySelector('.row .health')
+    expect(mark?.classList.contains('broken')).toBe(true)
+    expect(mark?.getAttribute('title')).toContain('No audio')
+    // The mark says what it is in words. It was a bare 8px disc, which said that something was
+    // being claimed about the row and left the reader to hover to find out what.
+    expect(mark?.textContent?.trim()).toBe('1 problem')
+    expect(mark?.getAttribute('role')).toBe('img')
+    expect(mark?.getAttribute('aria-label')).toBe(mark?.getAttribute('title'))
+  })
+
+  it('counts charting notes in words too, and keeps them apart from breakage', async () => {
+    const NOTED: ChartData[] = [
+      {
+        ...chart(33, null, 'CharterNoted'),
+        name: 'Noted Row',
+        notesData: {
+          instruments: ['guitar'],
+          chartIssues: [
+            {
+              noteIssue: 'babySustain',
+              description: 'a',
+              instrument: 'guitar',
+              difficulty: 'expert'
+            },
+            {
+              noteIssue: 'babySustain',
+              description: 'b',
+              instrument: 'guitar',
+              difficulty: 'expert'
+            }
+          ]
+        }
+      }
+    ]
+    await renderRows(NOTED, 'noted-row')
+    const mark = document.querySelector('.row .health')
+    expect(mark?.textContent?.trim()).toBe('2 notes')
+    // Not the danger state: the chart plays, and the sentence behind the mark says so.
+    expect(mark?.classList.contains('broken')).toBe(false)
+    expect(mark?.getAttribute('title')).toContain('The chart plays')
   })
 
   it('draws no health mark at all on a chart with nothing wrong', async () => {
-    // 60 charts in 100 are in this state. A mark on all of them would be a mark that means
-    // nothing, and the rows that do carry one would stop standing out.
+    // A mark on a clean chart would be a mark that means nothing, and the rows that do carry one
+    // would stop standing out. How many charts are clean depends on the page; Browse.svelte has
+    // the two readings.
     await renderRows(PLAIN, 'plain-row')
-    expect(document.querySelector('.row .dot')).toBeNull()
+    expect(document.querySelector('.row .health')).toBeNull()
   })
 
   it('queues one chart from its own row, through the same call the selection uses', async () => {
@@ -1320,13 +1537,24 @@ describe('Explore result rows', () => {
     expect(downloadAdd.mock.calls.map((c) => (c[0] as { md5: string }).md5)).toEqual([PLAIN[0].md5])
     // The button is spent: the queue is where this chart lives now, and a second press would
     // be answered by the manager's md5 dedupe with nothing to show for it.
-    expect(await screen.findByText('QUEUED')).toBeTruthy()
+    expect(await screen.findByText('Queued')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /^Download / })).toBeNull()
   })
 
   it('offers no download for a chart already in the library, and says so instead', async () => {
     await renderRows(PLAIN, 'plain-row', true)
-    expect(await screen.findByText('IN LIBRARY')).toBeTruthy()
+    expect(await screen.findByText('In library')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /^Download / })).toBeNull()
+  })
+
+  it('draws exactly one action on a row, and it is the true one', async () => {
+    // Download for a chart that is not installed, a statement for one that is, and never both.
+    // An Update state for a newer version is not drawn: nothing in the answer says there is one.
+    await renderRows(PLAIN, 'plain-row')
+    const act = (): HTMLElement => document.querySelector('.row .act') as HTMLElement
+    expect(act().children).toHaveLength(1)
+    expect(act().textContent?.trim()).toBe('Download')
+    expect(screen.queryByText('Update')).toBeNull()
   })
 
   it('answers the missing library folder once, rather than queueing a doomed download', async () => {
@@ -1355,11 +1583,24 @@ describe('Explore filter header', () => {
   const show = async (): Promise<void> => {
     searchCharts.mockResolvedValue({ found: 2, out_of: 2, page: 1, data: TWO_VERSIONS })
     renderBrowse()
-    await screen.findByLabelText('Filter by instrument')
+    await screen.findByRole('group', { name: 'Filter by instrument' })
   }
 
   const pick = async (label: string, value: string): Promise<void> => {
     await fireEvent.change(screen.getByLabelText(label), { target: { value } })
+  }
+
+  /** One segment of the instrument control, by the word it draws. */
+  const instrument = async (name: string): Promise<void> => {
+    await fireEvent.click(within(instrumentSegments()).getByRole('button', { name }))
+  }
+
+  /** Filter, Intensity, both ends, Apply: the band as one act, which is one request. */
+  const band = async (low: string, high: string, of = 'Guitar'): Promise<void> => {
+    await addFilter('Intensity')
+    await pick(`Lowest intensity for ${of}`, low)
+    await pick(`Highest intensity for ${of}`, high)
+    await fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
   }
 
   const lastParams = (): {
@@ -1376,16 +1617,20 @@ describe('Explore filter header', () => {
     }
 
   it('offers the ten instruments the endpoint takes, and not vocals', async () => {
-    // Vocals is the one the prototype drew and the endpoint refuses: sending it answers 400 and
-    // names the ten back (measured 2026-09-15). A vocal difficulty still shows on a row; it is
-    // not something a chart can be filtered to.
+    // Vocals is the one the approved drawing has and the endpoint refuses: sending it answers 400
+    // and names the ten back (measured 2026-09-15). A chart's vocals still show on its row; it
+    // is not something a chart can be filtered to.
     await show()
-    const options = [...screen.getByLabelText('Filter by instrument').querySelectorAll('option')]
-    expect(options.map((o) => o.value).filter(Boolean)).toEqual([
-      'guitar',
-      'bass',
-      'drums',
-      'keys',
+    const group = instrumentSegments()
+    const segments = within(group)
+      .getAllByRole('button')
+      .map((el) => el.textContent?.trim())
+    // Four as segments, and Any ahead of them.
+    expect(segments).toEqual(['Any', 'Guitar', 'Bass', 'Drums', 'Keys'])
+    // The other six in a list that is the last segment of the same group.
+    const more = within(group).getByLabelText('More instruments')
+    const listed = [...more.querySelectorAll('option')].filter((o) => !o.hidden).map((o) => o.value)
+    expect(listed).toEqual([
       'rhythm',
       'guitarcoop',
       'guitarghl',
@@ -1393,33 +1638,120 @@ describe('Explore filter header', () => {
       'rhythmghl',
       'guitarcoopghl'
     ])
-    expect(options.map((o) => o.value)).not.toContain('vocals')
+    // Ten in all, which is every instrument the API module lists, and vocals is not one of them.
+    expect(segments.length - 1 + listed.length).toBe(
+      INSTRUMENTS.filter((opt) => opt.value !== null).length
+    )
+    expect(within(group).queryByText('Vocals')).toBeNull()
+    expect(listed).not.toContain('vocals')
+  })
+
+  it('asks for the instrument a segment names, and lights that segment alone', async () => {
+    await show()
+    expect(lit(instrumentSegments())).toEqual(['Any instrument'])
+
+    await instrument('Bass')
+    await waitFor(() => expect(lastParams().instrument).toBe('bass'))
+    expect(lit(instrumentSegments())).toEqual(['Bass'])
+
+    await instrument('Any instrument')
+    await waitFor(() => expect(lastParams().instrument).toBeNull())
+    expect(lit(instrumentSegments())).toEqual(['Any instrument'])
+  })
+
+  it('lights the chosen segment in the colour of its instrument', async () => {
+    // jsdom applies no stylesheet, so the colour itself is not visible here. What is: the handle
+    // the stylesheet reads, pointing at the token `instrumentColorVar` names for that part.
+    await show()
+    const guitar = within(instrumentSegments()).getByRole('button', { name: 'Guitar' })
+    expect(guitar.getAttribute('style')).toBe('--pip: var(--inst-guitar);')
+    expect(
+      within(instrumentSegments()).getByRole('button', { name: 'Drums' }).getAttribute('style')
+    ).toBe('--pip: var(--inst-drums);')
+    const source = readFileSync(join(__dirname, 'Browse.svelte'), 'utf8')
+    expect(source).toMatch(
+      /\.seg-btn\.inst\[aria-pressed='true'\],\s*\.seg-btn\.inst\.lit \{\s*color: var\(--pip, var\(--text-1\)\);/
+    )
+  })
+
+  it('asks for one of the six under More, and lights that control instead', async () => {
+    await show()
+    const more = (): HTMLSelectElement =>
+      within(instrumentSegments()).getByLabelText('More instruments') as HTMLSelectElement
+    expect(more().value).toBe('')
+    expect(more().classList.contains('lit')).toBe(false)
+
+    await pick('More instruments', 'bassghl')
+
+    await waitFor(() => expect(lastParams().instrument).toBe('bassghl'))
+    expect(more().value).toBe('bassghl')
+    expect(more().classList.contains('lit')).toBe(true)
+    // A six-fret bass is a bass, in the colour as on a row.
+    expect(more().getAttribute('style')).toBe('--pip: var(--inst-bass);')
+    expect(lit(instrumentSegments())).toEqual([])
+
+    // A segment takes the choice back, and More goes back to reading More.
+    await instrument('Keys')
+    await waitFor(() => expect(lastParams().instrument).toBe('keys'))
+    expect(more().value).toBe('')
+    expect(more().classList.contains('lit')).toBe(false)
+  })
+
+  it('spends no request on a press of the segment that is already lit', async () => {
+    // A select only fires when its value changes, which is what this control was. A button fires
+    // on every press, and each one that reached the store was a request for the rows on screen.
+    await show()
+    await instrument('Guitar')
+    await waitFor(() => expect(lastParams().instrument).toBe('guitar'))
+    await fireEvent.click(within(difficultySegments()).getByRole('button', { name: 'Hard' }))
+    await waitFor(() => expect(lastParams().difficulty).toBe('hard'))
+    const spent = searchCharts.mock.calls.length
+
+    await instrument('Guitar')
+    await fireEvent.click(within(difficultySegments()).getByRole('button', { name: 'Hard' }))
+    await new Promise((r) => setTimeout(r, 0))
+
+    expect(searchCharts.mock.calls.length).toBe(spent)
   })
 
   it('asks difficulty and intensity as two different questions', async () => {
     // Which charted difficulties exist, and how hard the chart is. Collapsing them into one
     // control loses "expert, but not brutal", which is what someone learning wants.
     await show()
-    const dots = within(difficultyDots()).getAllByRole('button')
-    expect(dots.map((dot) => dot.getAttribute('aria-label'))).toEqual([
+    const segments = within(difficultySegments()).getAllByRole('button')
+    expect(segments.map((segment) => segment.getAttribute('aria-label'))).toEqual([
+      'Any difficulty',
       'Easy',
       'Medium',
       'Hard',
       'Expert'
     ])
-    expect(screen.getByRole('group', { name: 'Filter by intensity' })).toBeTruthy()
+    // Intensity is not a segment and not a second control in the row: it is a filter, under the
+    // one button that adds one.
+    await openFilterMenu()
+    expect(menuEntry('Intensity')).toBeTruthy()
   })
 
-  it('draws one dot per difficulty the endpoint has, and no more', async () => {
+  it('draws one segment per difficulty the endpoint has, and Any', async () => {
     // The endpoint names its whole enum back in the 400 it answers a bad value with:
     // `'expert' | 'hard' | 'medium' | 'easy'` (measured against the live service on 2026-09-16).
-    // The approved design draws six dots here, which is the intensity scale its own rows draw
-    // six pips of; two of six toggles over four difficulties would filter nothing. DIFFICULTIES
-    // is where the four live, and this pins the dots to that list rather than to a number.
+    // DIFFICULTIES is where the four live, and this pins the segments to that list rather than
+    // to a number.
     await show()
-    const dots = within(difficultyDots()).getAllByRole('button')
-    expect(dots).toHaveLength(DIFFICULTIES.filter((opt) => opt.value !== null).length)
-    expect(dots).toHaveLength(4)
+    const segments = within(difficultySegments()).getAllByRole('button')
+    expect(segments).toHaveLength(DIFFICULTIES.length)
+    expect(segments).toHaveLength(5)
+  })
+
+  it('keeps the word on a segment that is drawn as a letter when the view is narrow', async () => {
+    // At the narrowest view a difficulty is drawn as E, M, H or X. Which of the two is on screen
+    // is the stylesheet's to decide and jsdom applies none; what is pinned is that the name is
+    // on the control either way and the letter is hidden from a screen reader.
+    await show()
+    const hard = within(difficultySegments()).getByRole('button', { name: 'Hard' })
+    expect(hard.querySelector('.long')?.textContent).toBe('Hard')
+    expect(hard.querySelector('.short')?.textContent).toBe('H')
+    expect(hard.querySelector('.short')?.getAttribute('aria-hidden')).toBe('true')
   })
 
   it('asks for one difficulty at a time, because that is what the endpoint takes', async () => {
@@ -1427,59 +1759,58 @@ describe('Explore filter header', () => {
     // `received: array` from the same check that names the enum (measured 2026-09-16). A second
     // press therefore moves the choice rather than adding to it.
     await show()
-    const dots = difficultyDots()
-    await fireEvent.click(within(dots).getByRole('button', { name: 'Hard' }))
+    const segments = difficultySegments()
+    await fireEvent.click(within(segments).getByRole('button', { name: 'Hard' }))
     await waitFor(() => expect(lastParams().difficulty).toBe('hard'))
 
-    await fireEvent.click(within(dots).getByRole('button', { name: 'Expert' }))
+    await fireEvent.click(within(segments).getByRole('button', { name: 'Expert' }))
     await waitFor(() => expect(lastParams().difficulty).toBe('expert'))
-    expect(
-      within(dots)
-        .getAllByRole('button')
-        .filter((dot) => dot.getAttribute('aria-pressed') === 'true')
-        .map((dot) => dot.getAttribute('aria-label'))
-    ).toEqual(['Expert'])
+    expect(lit(segments)).toEqual(['Expert'])
   })
 
-  it('goes back to any difficulty when the lit dot is pressed again', async () => {
-    // Nothing in the row says "Any difficulty" any more, so pressing the lit dot is the way out.
-    // The chosen one is named beside the dots while there is one; with none lit the label is
-    // the whole of what the control says, which is what the filter row has width for.
+  it('goes back to any difficulty from the segment that says so', async () => {
+    // Any is a segment of its own now. It used to be a second press on the lit dot, because
+    // nothing in the row said "any difficulty".
     await show()
-    const dots = difficultyDots()
-    await fireEvent.click(within(dots).getByRole('button', { name: 'Medium' }))
+    const segments = difficultySegments()
+    expect(lit(segments)).toEqual(['Any difficulty'])
+    await fireEvent.click(within(segments).getByRole('button', { name: 'Medium' }))
     await waitFor(() => expect(lastParams().difficulty).toBe('medium'))
-    expect(within(dots).getByText('medium')).toBeTruthy()
+    expect(lit(segments)).toEqual(['Medium'])
 
-    await fireEvent.click(within(dots).getByRole('button', { name: 'Medium' }))
+    await fireEvent.click(within(segments).getByRole('button', { name: 'Any difficulty' }))
     await waitFor(() => expect(lastParams().difficulty).toBeNull())
-    expect(within(dots).queryByText('medium')).toBeNull()
-    expect(
-      within(dots)
-        .getAllByRole('button')
-        .every((dot) => dot.getAttribute('aria-pressed') === 'false')
-    ).toBe(true)
+    expect(lit(segments)).toEqual(['Any difficulty'])
   })
 
   it('leaves the band off until an instrument is chosen, and says why', async () => {
     // A chart is rated one instrument at a time, and with none named the endpoint reads the band
     // against all of them at once; an uncharted instrument carries -1, so every chart clears any
-    // maximum. See ADVANCED_RANGES for the measurement.
+    // maximum: a ceiling of 1 matches 95,093 of 95,299 charts. See ADVANCED_RANGES.
     await show()
-    const low = screen.getByLabelText(
-      'Lowest intensity. Choose an instrument first: a chart is rated one instrument at a time.'
-    )
-    expect((low as HTMLSelectElement).disabled).toBe(true)
-    expect(screen.getByText('pick an instrument')).toBeTruthy()
+    await openFilterMenu()
+    const off = menuEntry('Intensity')
+    expect(off.getAttribute('aria-disabled')).toBe('true')
+    expect(off.textContent).toContain('Pick an instrument first')
+    expect(off.getAttribute('title')).toContain('rated one instrument at a time')
+    const spent = searchCharts.mock.calls.length
 
-    await pick('Filter by instrument', 'guitar')
+    // Pressing it does nothing: no editor, and no request.
+    await fireEvent.click(off)
+    expect(screen.queryByLabelText(/^Lowest intensity/)).toBeNull()
+    expect(searchCharts.mock.calls.length).toBe(spent)
+    await openFilterMenu()
 
-    await screen.findByLabelText('Lowest intensity for Guitar')
+    await instrument('Guitar')
+    await waitFor(() => expect(lastParams().instrument).toBe('guitar'))
+
+    await openFilterMenu()
+    expect(menuEntry('Intensity').getAttribute('aria-disabled')).toBeNull()
+    await fireEvent.click(menuEntry('Intensity'))
     expect(
       (screen.getByLabelText('Lowest intensity for Guitar') as HTMLSelectElement).disabled
     ).toBe(false)
     expect(screen.getByLabelText('Highest intensity for Guitar')).toBeTruthy()
-    expect(screen.queryByText('pick an instrument')).toBeNull()
   })
 
   it('offers a floor past the top of the drawn scale, and no ceiling above it', async () => {
@@ -1487,8 +1818,10 @@ describe('Explore filter header', () => {
     // charts reading 7, 8, 9 and 20. The open floor is how the list says the scale carries on.
     // The ceiling list stops at 6 because Any is already the open top.
     await show()
-    await pick('Filter by instrument', 'guitar')
-    const low = await screen.findByLabelText('Lowest intensity for Guitar')
+    await instrument('Guitar')
+    await waitFor(() => expect(lastParams().instrument).toBe('guitar'))
+    await addFilter('Intensity')
+    const low = screen.getByLabelText('Lowest intensity for Guitar')
     const high = screen.getByLabelText('Highest intensity for Guitar')
 
     expect([...low.querySelectorAll('option')].map((o) => o.textContent)).toEqual([
@@ -1514,61 +1847,125 @@ describe('Explore filter header', () => {
 
   it('sends the band as the two advanced fields, with the floor uncapped', async () => {
     await show()
-    await pick('Filter by instrument', 'guitar')
-    await screen.findByLabelText('Lowest intensity for Guitar')
-    await pick('Lowest intensity for Guitar', '7')
+    await instrument('Guitar')
+    await waitFor(() => expect(lastParams().instrument).toBe('guitar'))
+    await band('7', '')
 
     await waitFor(() => expect(lastParams().advanced.numbers.minIntensity).toBe('7'))
     expect(lastParams().instrument).toBe('guitar')
     expect(lastParams().advanced.numbers.maxIntensity).toBe('')
+    // An open floor reads as one: nothing on the chip assumes where the scale ends.
+    expect(filterChip('Intensity: 7 and up')).toBeTruthy()
+  })
 
-    await pick('Highest intensity for Guitar', '')
-    await pick('Lowest intensity for Guitar', '4')
+  it('sends both ends of the band in one request, not one each', async () => {
+    // The two selects used to search on change, so a band of 4 to 6 was two requests against 50
+    // a minute and a moment between them showing a band nobody asked for.
+    await show()
+    await instrument('Drums')
+    await waitFor(() => expect(lastParams().instrument).toBe('drums'))
+    const spent = searchCharts.mock.calls.length
+
+    await band('4', '6', 'Drums')
+
     await waitFor(() => expect(lastParams().advanced.numbers.minIntensity).toBe('4'))
+    expect(lastParams().advanced.numbers.maxIntensity).toBe('6')
+    expect(searchCharts.mock.calls.length).toBe(spent + 1)
+    expect(filterChip('Intensity: 4 to 6')).toBeTruthy()
   })
 
   it('keeps both ends when only one of them is changed', async () => {
     await show()
-    await pick('Filter by instrument', 'drums')
-    await screen.findByLabelText('Lowest intensity for Drums')
-    await pick('Lowest intensity for Drums', '4')
+    await instrument('Drums')
+    await waitFor(() => expect(lastParams().instrument).toBe('drums'))
+    await band('4', '', 'Drums')
     await waitFor(() => expect(lastParams().advanced.numbers.minIntensity).toBe('4'))
 
+    // Opened from its chip this time, which seeds both ends from what was applied.
+    await fireEvent.click(filterChip('Intensity: 4 and up'))
+    expect((screen.getByLabelText('Lowest intensity for Drums') as HTMLSelectElement).value).toBe(
+      '4'
+    )
     await pick('Highest intensity for Drums', '5')
+    await fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+
     await waitFor(() => expect(lastParams().advanced.numbers.maxIntensity).toBe('5'))
     expect(lastParams().advanced.numbers.minIntensity).toBe('4')
   })
 
+  it('shows a bound the panel set that neither list offers, rather than a blank', async () => {
+    // The panel's two boxes take any integer, so the applied band can hold a 9. A select with no
+    // option for its own value draws nothing, and Apply would then send whatever that fell back
+    // to: opening the editor and pressing Apply would silently change the filter.
+    await show()
+    await instrument('Guitar')
+    await waitFor(() => expect(lastParams().instrument).toBe('guitar'))
+    browseSearch.setIntensity('9', '12')
+    await waitFor(() => expect(lastParams().advanced.numbers.minIntensity).toBe('9'))
+    const spent = searchCharts.mock.calls.length
+
+    await fireEvent.click(await screen.findByRole('button', { name: 'Intensity: 9 to 12' }))
+    expect((screen.getByLabelText('Lowest intensity for Guitar') as HTMLSelectElement).value).toBe(
+      '9'
+    )
+    expect((screen.getByLabelText('Highest intensity for Guitar') as HTMLSelectElement).value).toBe(
+      '12'
+    )
+    await fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    await new Promise((r) => setTimeout(r, 0))
+
+    expect(searchCharts.mock.calls.length).toBe(spent)
+    expect(get(browseSearch.advanced).numbers.minIntensity).toBe('9')
+    expect(get(browseSearch.advanced).numbers.maxIntensity).toBe('12')
+  })
+
   it('takes the band away with the instrument it was a band of', async () => {
     await show()
-    await pick('Filter by instrument', 'guitar')
-    await screen.findByLabelText('Lowest intensity for Guitar')
-    await pick('Lowest intensity for Guitar', '5')
+    await instrument('Guitar')
+    await waitFor(() => expect(lastParams().instrument).toBe('guitar'))
+    await band('5', '')
     await waitFor(() => expect(lastParams().advanced.numbers.minIntensity).toBe('5'))
+    expect(filterChip('Intensity: 5 and up')).toBeTruthy()
 
-    await pick('Filter by instrument', '')
+    await instrument('Any instrument')
 
     await waitFor(() => expect(lastParams().advanced.numbers.minIntensity).toBe(''))
     expect(lastParams().instrument).toBeNull()
-    expect(
-      screen.getByLabelText(
-        'Lowest intensity. Choose an instrument first: a chart is rated one instrument at a time.'
-      )
-    ).toBeTruthy()
+    // The chip goes in the same press, and the entry that would add it back is off again.
+    expect(screen.queryByRole('button', { name: /^Intensity:/ })).toBeNull()
+    await openFilterMenu()
+    expect(menuEntry('Intensity').getAttribute('aria-disabled')).toBe('true')
   })
 
   it('is the same filter the panel holds, not a second copy of it', async () => {
-    // The brief for this header said the two must not end up as independent sources of one
-    // filter. The band writes the panel's own minIntensity and maxIntensity through the store,
-    // so the open panel reads back what the header set.
+    // The rule this header has always had: the row and the panel must not end up as independent
+    // sources of one filter. The editor writes the panel's own minIntensity and maxIntensity
+    // through the store, so the open panel reads back what the row set.
     await show()
-    await pick('Filter by instrument', 'keys')
-    await screen.findByLabelText('Lowest intensity for Keys')
-    await pick('Lowest intensity for Keys', '3')
+    await instrument('Keys')
+    await waitFor(() => expect(lastParams().instrument).toBe('keys'))
+    await band('3', '', 'Keys')
     await waitFor(() => expect(lastParams().advanced.numbers.minIntensity).toBe('3'))
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Advanced search, 1 filter applied' }))
+    await addFilter('Advanced search')
     expect((screen.getByLabelText('Lowest intensity') as HTMLInputElement).value).toBe('3')
+
+    // And the other way: the x on the chip empties the panel's box, not a copy beside it.
+    await fireEvent.click(removeFilter('Intensity'))
+    await waitFor(() => expect(lastParams().advanced.numbers.minIntensity).toBe(''))
+    await waitFor(() =>
+      expect((screen.getByLabelText('Lowest intensity') as HTMLInputElement).value).toBe('')
+    )
+  })
+
+  it('moves Surprise me into this row, where it is a quiet button with its name on it', async () => {
+    // It was a glyph in the title bar. The word beside the glyph is dropped when the row is
+    // short of room, which is the stylesheet's to decide, so the name has to be on the control.
+    await show()
+    const button = screen.getByRole('button', { name: 'Surprise me' })
+    expect(button.closest('.filters')).not.toBeNull()
+    expect(button.classList.contains('ghost')).toBe(true)
+    expect(button.getAttribute('title')).toContain('Five charts you do not have')
   })
 
   it('offers no order the endpoint would refuse', async () => {
@@ -1595,18 +1992,18 @@ describe('Explore filter header', () => {
     await show()
     // Through a filter rather than off the first paint: the store is module-scoped and ignores a
     // question it has already answered, so a bare mount may spend no request at all.
-    await fireEvent.click(within(difficultyDots()).getByRole('button', { name: 'Expert' }))
+    await fireEvent.click(within(difficultySegments()).getByRole('button', { name: 'Expert' }))
     await waitFor(() => expect(lastParams().difficulty).toBe('expert'))
     expect(lastParams().sort ?? null).toBeNull()
   })
 })
 
 /**
- * The chip row the approved design puts under the search row.
+ * The filters in the row: a chip for each one that is on, and one button that adds one.
  *
- * Every chip is a second view of a field the advanced panel holds, never a second field. What
- * these pin is that one property in both directions, the unit the length chip sends, and the two
- * chips the design has that this header does not.
+ * Every chip is a view of a field the advanced panel holds, never a second field. What these pin
+ * is that one property in both directions, that an unset filter draws nothing, the unit the
+ * length filter sends, and that taking one off is one press.
  *
  * jsdom applies no CSS and computes no layout, so nothing here says how wide the row is or how
  * many lines it wraps to. `scripts/measure-explore-header.mjs` answers that in a real engine.
@@ -1615,18 +2012,16 @@ describe('Explore filter chips', () => {
   const show = async (): Promise<void> => {
     searchCharts.mockResolvedValue({ found: 2, out_of: 2, page: 1, data: TWO_VERSIONS })
     renderBrowse()
-    await screen.findByLabelText('Filter by instrument')
+    await screen.findByRole('button', { name: 'Filter' })
   }
 
   const lastAdvanced = (): AdvancedQuery =>
     (searchCharts.mock.calls.at(-1)?.[0] as { advanced: AdvancedQuery }).advanced
 
-  const chip = (name: string): HTMLElement =>
-    screen.getByRole('button', { name: new RegExp(`^${name}:`) })
-
-  const openChip = async (name: string): Promise<void> => {
-    await fireEvent.click(chip(name))
-  }
+  const chips = (): (string | null)[] =>
+    [...document.querySelectorAll('.filters .fchip-body')].map((el) =>
+      el.getAttribute('aria-label')
+    )
 
   const type = async (label: string, value: string): Promise<void> => {
     await fireEvent.input(screen.getByLabelText(label), { target: { value } })
@@ -1636,81 +2031,202 @@ describe('Explore filter chips', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
   }
 
-  it('carries the chips this API has a field for, and says Any until one is set', async () => {
-    // Genre, Year, Length, Charter and Album are five of the design's seven. Decade is not a
-    // field: the endpoint takes minYear and maxYear and nothing else, so a Decade chip would be
-    // the Year chip under a second name, which is the one thing this header may not have. Sort
-    // is not a filter and already has eleven orders in the row above.
+  it('draws nothing for a filter that is not set', async () => {
+    // The row used to carry five chips reading "Genre Any", "Year Any" and so on, on every
+    // visit, whether or not anything was narrowing the list.
     await show()
-    const chips = [...document.querySelectorAll('.fdrops .fd')].map((el) =>
-      el.getAttribute('aria-label')
-    )
-    expect(chips).toEqual(['Genre: Any', 'Year: Any', 'Length: Any', 'Charter: Any', 'Album: Any'])
-    expect(chips.some((label) => label?.startsWith('Decade'))).toBe(false)
-    expect(chips.some((label) => label?.startsWith('Sort'))).toBe(false)
+    expect(chips()).toEqual([])
+    expect(screen.queryByText('Any', { selector: '.fchip *' })).toBeNull()
+    // And no Clear all with nothing to clear.
+    expect(screen.queryByRole('button', { name: 'Clear all' })).toBeNull()
   })
 
-  it('sends the advanced field a chip names, and reads the value back on the chip', async () => {
+  it('offers by name the fields this API has, and the whole form after them', async () => {
+    // Decade is not a field: the endpoint takes minYear and maxYear and nothing else, so it is a
+    // preset inside Year. Sort is not a filter and has its own control at the end of the row.
     await show()
-    await openChip('Genre')
+    await openFilterMenu()
+    const entries = within(screen.getByRole('group', { name: 'Add a filter' }))
+      .getAllByRole('button')
+      .map((el) => el.firstChild?.textContent?.trim())
+    expect(entries).toEqual([
+      'Genre',
+      'Year',
+      'Length',
+      'Intensity',
+      'Charter',
+      'Album',
+      'Advanced search'
+    ])
+  })
+
+  it('shuts the menu on Escape, on a second press, and on a press anywhere else', async () => {
+    await show()
+    const open = (): boolean => screen.queryByRole('group', { name: 'Add a filter' }) !== null
+    const button = screen.getByRole('button', { name: 'Filter' })
+
+    await openFilterMenu()
+    expect(open()).toBe(true)
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    await fireEvent.keyDown(menuEntry('Genre'), { key: 'Escape' })
+    expect(open()).toBe(false)
+
+    await openFilterMenu()
+    await openFilterMenu()
+    expect(open()).toBe(false)
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+
+    await openFilterMenu()
+    await fireEvent.pointerDown(document.body)
+    expect(open()).toBe(false)
+  })
+
+  it('sends the advanced field a filter names, and reads the value back on its chip', async () => {
+    await show()
+    await addFilter('Genre')
     await type('Genre contains', 'Rock')
     await apply()
 
     await waitFor(() => expect(lastAdvanced().text.genre.value).toBe('Rock'))
-    expect(screen.getByRole('button', { name: 'Genre: Rock' })).toBeTruthy()
+    expect(chips()).toEqual(['Genre: Rock'])
+    // The editor shut behind Apply, and the menu now says what Genre is set to.
+    expect(screen.queryByLabelText('Genre contains')).toBeNull()
+    await openFilterMenu()
+    expect(menuEntry('Genre').textContent).toContain('Rock')
   })
 
-  it('sends the length chip in minutes, which is what this API counts', async () => {
+  it('applies an editor on Enter, which is what a box with one field is for', async () => {
+    await show()
+    await addFilter('Charter')
+    await type('Charter contains', 'Harmonix')
+    await fireEvent.keyDown(screen.getByLabelText('Charter contains'), { key: 'Enter' })
+
+    await waitFor(() => expect(lastAdvanced().text.charter.value).toBe('Harmonix'))
+    expect(chips()).toEqual(['Charter: Harmonix'])
+  })
+
+  it('sends the length filter in minutes, which is what this API counts', async () => {
     // The trap this view was burned by: a brief said seconds, a 60x conversion was built and
-    // pinned, and a 3 to 6 minute search answered with charts 3 to 6 hours long. The chip
+    // pinned, and a 3 to 6 minute search answered with charts 3 to 6 hours long. The editor
     // converts nothing, and the unit it names is read off ADVANCED_RANGES rather than restated.
     await show()
-    await openChip('Length')
+    await addFilter('Length')
     await type('Length from, in min', '3')
     await type('Length to, in min', '6')
     await apply()
 
     await waitFor(() => expect(lastAdvanced().numbers.minLength).toBe('3'))
     expect(lastAdvanced().numbers.maxLength).toBe('6')
-    expect(screen.getByRole('button', { name: 'Length: 3 to 6 min' })).toBeTruthy()
+    expect(chips()).toEqual(['Length: 3 to 6 min'])
+  })
+
+  it('reads a range bounded at one end as that end, and assumes nothing about the other', async () => {
+    await show()
+    await addFilter('Length')
+    await type('Length from, in min', '8')
+    await apply()
+    await waitFor(() => expect(lastAdvanced().numbers.minLength).toBe('8'))
+    expect(chips()).toEqual(['Length: 8 min and up'])
+
+    await fireEvent.click(filterChip('Length: 8 min and up'))
+    await type('Length from, in min', '')
+    await type('Length to, in min', '2')
+    await apply()
+    await waitFor(() => expect(lastAdvanced().numbers.maxLength).toBe('2'))
+    expect(chips()).toEqual(['Length: up to 2 min'])
   })
 
   it('fills the year range from a decade, which is the only decade this API can answer', async () => {
     await show()
-    await openChip('Year')
+    await addFilter('Year')
     await fireEvent.click(screen.getByRole('button', { name: '2000s' }))
 
     await waitFor(() => expect(lastAdvanced().numbers.minYear).toBe('2000'))
     expect(lastAdvanced().numbers.maxYear).toBe('2009')
     // Read back as the decade it is, because a range that is exactly a decade is one.
-    expect(screen.getByRole('button', { name: 'Year: 2000s' })).toBeTruthy()
+    expect(chips()).toEqual(['Year: 2000s'])
   })
 
   it('is the same filter the panel holds, not a second copy of it', async () => {
-    // The same property the intensity band has to have, for the same reason. The chip writes
-    // the panel's own field through the store, so an open panel reads back what a chip set.
+    // The same property the intensity band has to have, for the same reason. The editor writes
+    // the panel's own field through the store, so an open panel reads back what the row set.
     await show()
-    await openChip('Charter')
+    await addFilter('Charter')
     await type('Charter contains', 'Neversoft')
     await apply()
     await waitFor(() => expect(lastAdvanced().text.charter.value).toBe('Neversoft'))
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Advanced search, 1 filter applied' }))
+    await addFilter('Advanced search')
     expect((screen.getByLabelText('Charter') as HTMLInputElement).value).toBe('Neversoft')
+
+    // The panel edits it and searches, and the chip follows without being told.
+    await fireEvent.input(screen.getByLabelText('Charter'), { target: { value: 'Harmonix' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await waitFor(() => expect(chips()).toEqual(['Charter: Harmonix']))
+
+    // And the x on the chip empties the panel's own box.
+    await fireEvent.click(removeFilter('Charter'))
+    await waitFor(() =>
+      expect((screen.getByLabelText('Charter') as HTMLInputElement).value).toBe('')
+    )
+    expect(get(browseSearch.advancedDraft).text.charter.value).toBe('')
+    expect(get(browseSearch.advanced).text.charter.value).toBe('')
   })
 
-  it('reads back what the panel applied, lit, without being told', async () => {
-    // The other direction, and the one that says the chip holds no value of its own: this query
-    // never went through a chip at all.
+  it('reads back what the panel applied, without being told', async () => {
+    // The other direction, and the one that says a chip holds no value of its own: this query
+    // never went through the row at all. It is also how a tag on a chart page arrives.
     await show()
     const query = emptyAdvanced()
-    query.text.album.value = 'Toxicity'
+    query.text.album = { value: 'Toxicity', exact: true, exclude: false }
     browseSearch.setAdvancedDraft(query)
     browseSearch.applyAdvanced()
 
     const set = await screen.findByRole('button', { name: 'Album: Toxicity' })
-    expect(set.classList.contains('set')).toBe(true)
-    expect(screen.getByRole('button', { name: 'Genre: Any' }).classList.contains('set')).toBe(false)
+    // Exact does not change what the word is, so it is not on the chip. It is in the sentence
+    // behind it.
+    expect(set.closest('.fchip')?.getAttribute('title')).toBe('Album is exactly "Toxicity"')
+    expect(chips()).toEqual(['Album: Toxicity'])
+  })
+
+  it('draws a chip for every kind of field the panel can apply', async () => {
+    // Text, a range, a feature flag and one of the three singles. A filter the row did not draw
+    // would be a list narrowed by something nobody can see, which is what the count on the old
+    // Advanced button half admitted to.
+    await show()
+    const query = emptyAdvanced()
+    query.text.name.value = 'bloom'
+    query.numbers.minAverageNPS = '4.5'
+    query.flags.hasSoloSections = true
+    query.flags.hasIssues = true
+    query.singles.modifiedAfter = '2026-01-31'
+    browseSearch.setAdvancedDraft(query)
+    browseSearch.applyAdvanced()
+
+    await screen.findByRole('button', { name: 'Name: bloom' })
+    expect(chips()).toEqual([
+      'Name: bloom',
+      'Average NPS: 4.5 and up',
+      'Has solo sections',
+      'Has issues',
+      'Updated after: 2026-01-31'
+    ])
+    // One chip per filter, so the count the store keeps and the row agree.
+    expect(chips()).toHaveLength(get(browseSearch.advancedCount))
+  })
+
+  it('draws nothing for what is typed in the panel and would not be sent', async () => {
+    // A half-typed number is in the form and not in the request, so it is not a filter.
+    await show()
+    const query = emptyAdvanced()
+    query.text.genre.value = 'Rock'
+    query.numbers.minLength = '1e'
+    query.text.album = { value: '   ', exact: true, exclude: false }
+    browseSearch.setAdvancedDraft(query)
+    browseSearch.applyAdvanced()
+
+    await screen.findByRole('button', { name: 'Genre: Rock' })
+    expect(chips()).toEqual(['Genre: Rock'])
   })
 
   it('names an excluded field as an exclusion, because Exclude inverts what it means', async () => {
@@ -1722,58 +2238,118 @@ describe('Explore filter chips', () => {
     browseSearch.setAdvancedDraft(query)
     browseSearch.applyAdvanced()
 
-    await screen.findByRole('button', { name: 'Genre: not Rock' })
+    const chip = await screen.findByRole('button', { name: 'Genre: not Rock' })
+    expect(chip.closest('.fchip')?.getAttribute('title')).toBe('Genre does not contain "Rock"')
   })
 
-  it('empties the field it names, and nothing else', async () => {
+  it('takes off the filter its x names, and nothing else', async () => {
     await show()
-    await openChip('Genre')
+    await addFilter('Genre')
     await type('Genre contains', 'Metal')
     await apply()
     await waitFor(() => expect(lastAdvanced().text.genre.value).toBe('Metal'))
 
-    await openChip('Album')
+    await addFilter('Album')
     await type('Album contains', 'Toxicity')
     await apply()
     await waitFor(() => expect(lastAdvanced().text.album.value).toBe('Toxicity'))
+    expect(chips()).toEqual(['Album: Toxicity', 'Genre: Metal'])
 
-    await openChip('Genre')
-    await fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    await fireEvent.click(removeFilter('Genre'))
 
     await waitFor(() => expect(lastAdvanced().text.genre.value).toBe(''))
     expect(lastAdvanced().text.album.value).toBe('Toxicity')
+    expect(chips()).toEqual(['Album: Toxicity'])
+  })
+
+  it('takes the modifiers off with the word, so the next word is not quietly inverted', async () => {
+    // Exclude with no word beside it sends nothing and shows nowhere on this row. Left in the
+    // draft, it would turn the next genre typed into this editor into an exclusion.
+    await show()
+    const query = emptyAdvanced()
+    query.text.genre = { value: 'Rock', exact: true, exclude: true }
+    browseSearch.setAdvancedDraft(query)
+    browseSearch.applyAdvanced()
+
+    await fireEvent.click(await screen.findByRole('button', { name: 'Remove the Genre filter' }))
+
+    await waitFor(() => expect(chips()).toEqual([]))
+    expect(get(browseSearch.advancedDraft).text.genre).toEqual({
+      value: '',
+      exact: false,
+      exclude: false
+    })
+  })
+
+  it('empties a filter from its own editor too, which is the same act as its x', async () => {
+    await show()
+    await addFilter('Genre')
+    await type('Genre contains', 'Metal')
+    await apply()
+    await waitFor(() => expect(lastAdvanced().text.genre.value).toBe('Metal'))
+
+    await fireEvent.click(filterChip('Genre: Metal'))
+    // Opened on what is applied, not on whatever the last editor left behind.
+    expect((screen.getByLabelText('Genre contains') as HTMLInputElement).value).toBe('Metal')
+    await fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+
+    await waitFor(() => expect(lastAdvanced().text.genre.value).toBe(''))
+    expect(chips()).toEqual([])
+  })
+
+  it('offers Clear all once two are on, and it empties every one of them', async () => {
+    await show()
+    const query = emptyAdvanced()
+    query.text.genre.value = 'Rock'
+    browseSearch.setAdvancedDraft(query)
+    browseSearch.applyAdvanced()
+    await screen.findByRole('button', { name: 'Genre: Rock' })
+    // With one on, its own x is the same press.
+    expect(screen.queryByRole('button', { name: 'Clear all' })).toBeNull()
+
+    query.flags.modchart = true
+    browseSearch.setAdvancedDraft(query)
+    browseSearch.applyAdvanced()
+    await fireEvent.click(await screen.findByRole('button', { name: 'Clear all' }))
+
+    await waitFor(() => expect(chips()).toEqual([]))
+    expect(get(browseSearch.advancedCount)).toBe(0)
+    expect(lastAdvanced().text.genre.value).toBe('')
+    expect(lastAdvanced().flags.modchart).toBe(false)
   })
 
   it('leaves typing that was never searched standing in the panel', async () => {
-    // A chip applies its own field. The draft takes the same edit on top of what it is holding
-    // rather than being replaced by the applied query, so a form filled in and not yet searched
-    // is still there afterwards.
+    // An editor applies its own field. The draft takes the same edit on top of what it is
+    // holding rather than being replaced by the applied query, so a form filled in and not yet
+    // searched is still there afterwards.
     await show()
     const draft = emptyAdvanced()
     draft.text.name.value = 'Everlong'
     browseSearch.setAdvancedDraft(draft)
 
-    await openChip('Genre')
+    await addFilter('Genre')
     await type('Genre contains', 'Rock')
     await apply()
     await waitFor(() => expect(lastAdvanced().text.genre.value).toBe('Rock'))
 
     expect(get(browseSearch.advancedDraft).text.name.value).toBe('Everlong')
-    // And not applied: the chip asked about genre, not about the name nobody searched for.
+    // And not applied: the row asked about genre, not about the name nobody searched for, so
+    // there is no chip for it either.
     expect(lastAdvanced().text.name.value).toBe('')
+    expect(chips()).toEqual(['Genre: Rock'])
   })
 
-  it('spends no request on a chip that was opened and applied unchanged', async () => {
+  it('spends no request on an editor that was opened and applied unchanged', async () => {
     // 50 requests a minute, and an Apply that changes no field would be one of them spent on the
     // rows already on screen.
     await show()
-    await openChip('Genre')
+    await addFilter('Genre')
     await type('Genre contains', 'Rock')
     await apply()
     await waitFor(() => expect(lastAdvanced().text.genre.value).toBe('Rock'))
     const spent = searchCharts.mock.calls.length
 
-    await openChip('Genre')
+    await fireEvent.click(filterChip('Genre: Rock'))
     await apply()
     await new Promise((r) => setTimeout(r, 0))
     expect(searchCharts.mock.calls.length).toBe(spent)
@@ -1781,12 +2357,12 @@ describe('Explore filter chips', () => {
 })
 
 /**
- * The row as the approved design has it: five instruments as rings over their pips, and a band
- * of badges under the subtitle carrying what used to be columns.
+ * The row as the approved design has it: the cover, the song, who charted it, a chip for each
+ * instrument the chart actually has, how long it is, and one action.
  *
- * jsdom applies no CSS and computes no layout, so nothing here says how wide any of it is, which
- * of the two folded layouts is in force, or whether the band wraps. `scripts/measure-explore-
- * row.mjs` answers all of that in a real engine. These pin what is drawn and what it claims.
+ * jsdom applies no CSS and computes no layout, so nothing here says how wide any of it is or
+ * whether the row is on one line or two. `scripts/measure-explore-row.mjs` answers that in a
+ * real engine. These pin what is drawn and what it claims.
  */
 describe('Explore rows as the design draws them', () => {
   const FULL_BAND: ChartData[] = [
@@ -1843,27 +2419,29 @@ describe('Explore rows as the design draws them', () => {
     await new Promise((r) => setTimeout(r, 400))
   })
 
-  it('draws all five instruments, including the two the row used to leave out', async () => {
+  /** The chips a row draws, as text: the letter and, where there is one, the rating. */
+  const partChips = (scope: string): (string | null)[] =>
+    [...document.querySelectorAll(`${scope} .part`)].map((el) => el.textContent?.trim() ?? null)
+
+  it('draws a chip for each of the five when the chart has all five', async () => {
     await renderRows(FULL_BAND, 'full-band')
     expect(screen.getByLabelText('Guitar: difficulty 4 of 6')).toBeTruthy()
     expect(screen.getByLabelText('Bass: difficulty 2 of 6')).toBeTruthy()
     expect(screen.getByLabelText('Drums: difficulty 5 of 6')).toBeTruthy()
-    // The two that were only on the chart page before.
     expect(screen.getByLabelText('Keys: difficulty 3 of 6')).toBeTruthy()
     expect(screen.getByLabelText('Vocals: difficulty 1 of 6')).toBeTruthy()
-    expect(document.querySelectorAll('.row .diffs .part')).toHaveLength(5)
+    expect(partChips('.row .parts')).toEqual(['G 4', 'B 2', 'D 5', 'K 3', 'V 1'])
   })
 
-  it('draws the row as icons and the same five on a card as letters', async () => {
+  it('draws the same chips on a card, in place of the letters and bars it had', async () => {
     await renderRows(FULL_BAND, 'full-band')
-    expect(document.querySelectorAll('.row .diffs .ring')).toHaveLength(5)
-
     await fireEvent.click(screen.getByRole('button', { name: 'Grid' }))
     await screen.findByText('Full Band')
-    // A card is 148px wide and has no line to give a 19px ring, so it keeps the letter form.
-    // Five groups either way: switching layout changes the shape, not the subject.
-    expect(document.querySelectorAll('.card .c-diffs .part')).toHaveLength(5)
-    expect(document.querySelectorAll('.card .c-diffs .ring')).toHaveLength(0)
+    // The card drew a letter and six bars for each of the five instruments, with a dash in place
+    // of the bars for each one the chart did not have. Same chips as the row now, so switching
+    // layout changes the shape and not the subject.
+    expect(partChips('.card .c-parts')).toEqual(['G 4', 'B 2', 'D 5', 'K 3', 'V 1'])
+    expect(document.querySelectorAll('.card .pip, .card .dash, .card .ring')).toHaveLength(0)
     browseSearch.setMode('list')
   })
 
@@ -1875,47 +2453,90 @@ describe('Explore rows as the design draws them', () => {
     expect(screen.getByLabelText('Vocals: difficulty 1 of 6')).toBeTruthy()
   })
 
-  it('says vocals are not charted when the scan found no lyrics', async () => {
-    // The other half of the rule above: the flag is read, not assumed, so a chart with no
-    // lyrics does not get a lit ring for a part nobody sang.
+  it('draws no vocals chip when the scan found no lyrics, and none for any part it lacks', async () => {
+    // The other half of the rule above: the flag is read, not assumed. This chart has a guitar
+    // part and nothing else, and the row used to draw four dashes after it to say so.
     await renderRows(EXPERT_ONLY, 'expert-only')
-    expect(screen.getByLabelText('Vocals: not charted')).toBeTruthy()
+    expect(partChips('.row .parts')).toEqual(['G 4'])
+    expect(screen.queryByLabelText(/^Vocals:/)).toBeNull()
+    expect(screen.queryByLabelText(/not charted/)).toBeNull()
   })
 
-  it('puts the length, the spread and the charter in one band under the subtitle', async () => {
+  it('still draws a part that is charted and was never rated, as present and unrated', async () => {
+    // The state a row must not lose. Drums are in the scan and song.ini gave them no rating, so
+    // dropping the chip would tell a drummer this chart has no drums.
+    const UNRATED: ChartData[] = [
+      {
+        ...chart(54, null, 'UnratedCharter'),
+        name: 'Unrated Drums',
+        diff_guitar: 3,
+        diff_drums: -1,
+        diff_bass: null,
+        notesData: { instruments: ['guitar', 'drums', 'bass'] }
+      }
+    ]
+    await renderRows(UNRATED, 'unrated-drums')
+    // The letter with no number beside it, and a name that says which of the two it is.
+    expect(partChips('.row .parts')).toEqual(['G 3', 'B', 'D'])
+    const drums = screen.getByLabelText('Drums: charted, no difficulty rating')
+    expect(drums.classList.contains('unrated')).toBe(true)
+    expect(drums.querySelector('.tier')).toBeNull()
+    expect(screen.getByLabelText('Bass: charted, no difficulty rating')).toBeTruthy()
+  })
+
+  it('draws a rating past the top of the scale as the number it is', async () => {
+    // Charters rate past 6, and live data carries a 20. Six bars could only fill up; a chip has
+    // no ceiling to hit, and the name says the number is past the scale Clone Hero draws.
+    const BRUTAL: ChartData[] = [
+      {
+        ...chart(55, null, 'BrutalCharter'),
+        name: 'Past The Scale',
+        diff_guitar: 20,
+        notesData: { instruments: ['guitar'] }
+      }
+    ]
+    await renderRows(BRUTAL, 'past-the-scale')
+    expect(partChips('.row .parts')).toEqual(['G 20'])
+    expect(screen.getByLabelText('Guitar: difficulty 20, past the top of the scale')).toBeTruthy()
+  })
+
+  it('puts the charter, the instruments and the length beside the song, in that order', async () => {
     await renderRows(FULL_BAND, 'full-band')
-    const band = document.querySelector('.row .song .badges') as HTMLElement
-    expect(band).toBeTruthy()
-    expect([...band.querySelectorAll('.badge')].map((b) => b.textContent?.trim())).toEqual([
-      '3:16',
-      'E/H/X',
-      'BandCharter'
+    const facts = document.querySelector('.row .facts') as HTMLElement
+    expect(facts).toBeTruthy()
+    expect([...facts.children].map((el) => el.className.split(' ')[0])).toEqual([
+      'charter',
+      'parts',
+      'length'
     ])
-    // They were tracks of their own before, and the width they cost is what paid for the
-    // difficulty column. Nothing outside the band still draws them.
-    expect(document.querySelector('.row > .charter')).toBeNull()
-    expect(document.querySelector('.row .len')).toBeNull()
+    expect(facts.querySelector('.charter')?.textContent?.trim()).toBe('BandCharter')
+    expect(facts.querySelector('.length')?.textContent?.trim()).toBe('3:16')
+    // The band of badges under the subtitle is gone, and with it the spread of difficulties it
+    // carried: which difficulties a chart was written at is the header's difficulty filter and
+    // the chart panel's own control.
+    expect(document.querySelector('.row .badges')).toBeNull()
+    expect(screen.queryByText('E/H/X')).toBeNull()
   })
 
-  it('names a chart written at one difficulty in a word rather than a letter', async () => {
-    // "X" is the thing a beginner most needs to be told, and one letter is the least legible
-    // way to tell them.
+  it('draws no length for a chart that does not say, and holds the place', async () => {
+    // `song_length` is null on this fixture. msToTime's placeholder for that is a dash, which
+    // in this row would be a figure saying nothing; the cell stays so the column does not move.
     await renderRows(EXPERT_ONLY, 'expert-only')
-    expect(screen.getByText('EXPERT ONLY')).toBeTruthy()
-    // No length badge: `song_length` is null on this fixture, and msToTime's placeholder in a
-    // badge would be a badge that says nothing.
+    const length = document.querySelector('.row .facts .length')
+    expect(length).toBeTruthy()
+    expect(length?.textContent?.trim()).toBe('')
     expect(screen.queryByText('—')).toBeNull()
   })
 
-  it('claims no spread at all for a chart nobody scanned', async () => {
-    // A chart with no note data is not a chart with no difficulties, and a badge cannot say
-    // "unknown" in four characters.
+  it('claims no instrument at all for a part nobody scanned and nobody rated', async () => {
+    // With no note data the scan has said nothing, so the only evidence a part exists is its
+    // rating. Guitar is rated on this fixture and the other four are not: a chip for each of
+    // those would claim an instrument on no evidence, four times over.
     await renderRows(UNSCANNED, 'never-scanned')
-    const band = document.querySelector('.row .song .badges') as HTMLElement
-    expect([...band.querySelectorAll('.badge')].map((b) => b.textContent?.trim())).toEqual([
-      '4:10',
+    expect(partChips('.row .parts')).toEqual(['G 4'])
+    expect(document.querySelector('.row .facts .charter')?.textContent?.trim()).toBe(
       'UnscannedCharter'
-    ])
+    )
   })
 })
 
@@ -1965,6 +2586,18 @@ describe('Explore results bar', () => {
     expect(reads(bar, '.found')).toBe('3 results')
   })
 
+  it('says how to select while nothing is ticked, and gives that place to the selection bar', async () => {
+    // The tick box is drawn only under the pointer, on focus or once ticked, so the bar is what
+    // says it is there.
+    const bar = await show()
+    expect(reads(bar, '.sel-hint')).toBe('Select charts to download several at once')
+
+    await fireEvent.click(screen.getByRole('checkbox', { name: PICK_PRIMARY }))
+
+    expect(bar.querySelector('.sel-hint')).toBeNull()
+    expect(screen.getByText('1 selected')).toBeTruthy()
+  })
+
   it('offers no direct-downloads toggle, because no field in the answer could set one', async () => {
     // All 66 fields of a search result were dumped on 2026-09-16. Not one of them separates a
     // direct download from an indirect one: Encore fetches every chart from files.enchor.us by
@@ -1978,7 +2611,7 @@ describe('Explore results bar', () => {
   it('leaves out the charts already installed, and says how many it left out', async () => {
     const bar = await show((k) => k.charter === 'BarCharterA', 'results-bar-owned')
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Hide owned' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Hide what I own' }))
 
     await waitFor(() => expect(screen.queryByRole('button', { name: PRIMARY })).toBeNull())
     // The alternate is still there: the case this exists for is owning one version of a song and
@@ -1992,13 +2625,15 @@ describe('Explore results bar', () => {
 
   it('says so rather than showing a blank list when hiding leaves nothing', async () => {
     // A count over an empty list reads as a bug, and the way out is the toggle rather than the
-    // search box, so the sentence has to name the toggle.
+    // search field, so the sentence has to name the toggle by the words on it.
     await show(true, 'results-bar-all-owned')
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Hide owned' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Hide what I own' }))
 
     expect(
-      await screen.findByText(/Every chart loaded here is already in your library/)
+      await screen.findByText(
+        /Every chart loaded here is already in your library\. Turn off Hide what I own/
+      )
     ).toBeTruthy()
   })
 
@@ -2012,7 +2647,7 @@ describe('Explore results bar', () => {
     await fireEvent.click(screen.getByRole('checkbox', { name: PICK_ALTERNATE }))
     expect(screen.getByText('2 selected')).toBeTruthy()
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Hide owned' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Hide what I own' }))
 
     await waitFor(() => expect(screen.getByText('1 selected')).toBeTruthy())
   })
@@ -2095,7 +2730,7 @@ describe('Explore selection against a list that moves', () => {
     })
     await show('selection-filter')
 
-    await fireEvent.click(within(difficultyDots()).getByRole('button', { name: 'Expert' }))
+    await fireEvent.click(within(difficultySegments()).getByRole('button', { name: 'Expert' }))
 
     await waitFor(() => expect(screen.queryByText('1 selected')).toBeNull())
   })

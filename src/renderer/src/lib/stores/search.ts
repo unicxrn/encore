@@ -85,7 +85,7 @@ export interface SearchStore {
    * empty state keyed on those alone flashes "nothing matched" on every cold open.
    */
   searched: Readable<boolean>
-  /** Filters currently applied, readable so a remounted view can restore its selects. */
+  /** Filters currently applied. Explore draws its two segmented controls straight from this. */
   filters: Readable<SearchFilters>
   /**
    * songIds whose alternate versions are shown expanded. Lives here rather than
@@ -146,7 +146,7 @@ export interface SearchStore {
    *
    * The panel binds its inputs to a local copy of the draft, because `bind:value` needs one, and
    * it seeds that copy when it mounts. Nothing here can reach into it, so `clearAdvanced` called
-   * from outside the panel (the chip beside the Advanced button, which is on screen while the
+   * from outside the panel (Clear all in the filter row above it, which is on screen while the
    * panel is open) emptied the store and left the boxes showing filters nothing was filtering by,
    * one keystroke from writing all of them back. This is the panel's cue to seed again. The
    * number itself means nothing.
@@ -188,10 +188,10 @@ export interface SearchStore {
    * The sentence over the list when the rows were handed to the store instead of searched for,
    * and null the rest of the time.
    *
-   * Explore's rows normally answer a question the header is still showing: the term in the box,
-   * the filters, the order. A handed-over set answers none of them, so without a line saying
-   * where it came from the list is five charts with an empty search box over it, which reads as
-   * a bug. Holding the line here rather than in the caller is what makes it go away at the right
+   * Explore's rows normally answer a question the window is still showing: the term in the
+   * title bar, the filters, the order. A handed-over set answers none of them, so without a line
+   * saying where it came from the list is five charts under an empty search field, which reads
+   * as a bug. Holding the line here rather than in the caller is what makes it go away at the right
    * moment: the store already knows when a real run replaces the rows, and nothing else does.
    */
   presented: Readable<string | null>
@@ -224,20 +224,21 @@ export interface SearchStore {
   /** Re-runs in a different order. One of `SORT_OPTIONS`' values; anything else is that order. */
   setSort: (value: string) => void
   /**
-   * Sets both ends of the intensity band and re-runs.
+   * Sets both ends of the intensity band and re-runs, once for the pair.
    *
    * The same two advanced fields the panel's Intensity row edits, not a second copy of them:
    * this writes `minIntensity` and `maxIntensity` into the applied query and the draft together,
-   * so the header and the panel can never disagree about what is being filtered by. Empty
+   * so the filter row and the panel can never disagree about what is being filtered by. Empty
    * strings mean that end is not bounded, exactly as a blank box in the panel does.
    */
   setIntensity: (min: string, max: string) => void
   /**
-   * Edits the applied advanced query in place from the filter header, and re-runs.
+   * Edits the applied advanced query in place from the filter row, and re-runs.
    *
-   * The header's band and its chips are views of fields the panel already holds, so neither one
-   * may keep a value of its own: `edit` is applied to the applied query and to the draft
-   * together, which is what stops a chip and a panel row from disagreeing about one filter.
+   * The row's chips and the editors that hang off them are views of fields the panel already
+   * holds, so none of them may keep a value of its own: `edit` is applied to the applied query
+   * and to the draft together, which is what stops a chip and a panel row from disagreeing about
+   * one filter. Taking a chip off is the same call with an edit that empties the field.
    *
    * The draft takes the same edit on top of what it is holding rather than being replaced, so a
    * form that was filled in and never searched keeps its typing. Nothing happens at all when the
@@ -533,8 +534,8 @@ export function createSearch(config: SearchConfig = {}): SearchStore {
     filters.set({ instrument, difficulty })
     // Intensity is measured per instrument and is a no-op without one; see ADVANCED_RANGES.
     // Going back to "Any instrument" therefore takes the band with it, in the same click and
-    // the same request, and the header's own control visibly returns to Any as it does. Leaving
-    // the numbers set would leave a filter on screen that the answer was not narrowed by.
+    // the same request, and the filter row's Intensity chip goes with it. Leaving the numbers
+    // set would leave a filter on screen that the answer was not narrowed by.
     if (instrument === null) clearIntensityFields()
     // A filter change is a click, not typing: skip the debounce, and carry any term still inside
     // it into this run rather than dropping it.
@@ -589,7 +590,7 @@ export function createSearch(config: SearchConfig = {}): SearchStore {
     // Compared as request bodies rather than as forms, the way the panel decides whether it is
     // holding an unsearched edit: an edit the endpoint would not be told about is not a question.
     if (JSON.stringify(advancedBody(next)) === JSON.stringify(advancedBody(applied))) return
-    // Written into the draft as well as the applied query, so an open panel shows what the header
+    // Written into the draft as well as the applied query, so an open panel shows what the row
     // just set rather than what it used to hold. `draftReset` is what tells the panel to re-seed
     // the local copy its inputs are bound to; see `advancedDraftReset`.
     const draft = cloneAdvanced(get(advancedDraft))
@@ -684,7 +685,7 @@ export function createSearch(config: SearchConfig = {}): SearchStore {
    *
    * The header's own controls are deliberately left alone. The instrument, the difficulty, the
    * order and the advanced panel all describe the next question rather than these rows, and
-   * clearing them would either lie to a mounted Explore (which seeds its selects once, on mount)
+   * clearing them would either lie to the Explore on screen about what the next search will ask
    * or spend a request putting them back. The note is what says these five did not come from
    * them.
    *
@@ -740,10 +741,10 @@ export function createSearch(config: SearchConfig = {}): SearchStore {
   /**
    * Make one advanced query the applied one and run it.
    *
-   * Shared by the panel's Search button and by the header's intensity band, because both are the
+   * Shared by the panel's Search button and by the filter row's editors, because both are the
    * same act: a set of advanced fields becoming the question. Anything that only one of them
    * needs stays in its own caller, which is why the empty-form guard is in `applyAdvanced` and
-   * the draft write is in `setIntensity`.
+   * the draft write is in `setAdvancedField`.
    */
   function applyQuery(next: AdvancedQuery): void {
     const narrowing = advancedCount(next) > 0
@@ -753,7 +754,7 @@ export function createSearch(config: SearchConfig = {}): SearchStore {
     advancedApplied.set(next)
     advancedDropped.set(0)
     if (narrowing) {
-      // The other half of the rule in `setQuery`, and the reason neither search box has to be
+      // The other half of the rule in `setQuery`, and the reason the search field never has to be
       // disabled: the endpoint about to answer ignores the term, so the box is emptied rather
       // than left showing a word that had no part in the results. `lastRan` moves with it, so
       // Explore's mount effect finds the wildcard already answered instead of spending a second

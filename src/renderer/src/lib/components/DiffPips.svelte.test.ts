@@ -4,55 +4,75 @@ import { describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/svelte'
 import DiffPips from './DiffPips.svelte'
 
-// jsdom applies no CSS and computes no layout, so nothing here can say what a pip looks like.
-// What it can say is how many pips exist, which of them carry the lit class, and what the one
-// accessible name on the group claims. The look is measured in a real engine by
-// scripts/measure-explore-row.mjs instead.
+// jsdom applies no CSS and computes no layout, so nothing here can say what any of this looks
+// like. What it can say is which elements exist, what a chip's text is, how many pips carry the
+// lit class, and what the one accessible name on the group claims. The look is measured in a
+// real engine by scripts/measure-explore-row.mjs and scripts/measure-home.mjs instead.
 const pips = (): Element[] => Array.from(document.querySelectorAll('.pip'))
 const lit = (): Element[] => Array.from(document.querySelectorAll('.pip.on'))
+const chip = (): HTMLElement | null => document.querySelector('.part.chip')
+/** A chip as it reads: the letter, and the rating where there is one. */
+const reads = (): string | null => chip()?.textContent?.replace(/\s+/g, ' ').trim() ?? null
 
+// The default form, which is what Explore draws: a chip for a part the chart has, and nothing at
+// all for one it does not.
 describe('DiffPips', () => {
   describe('the three states a chart can be in for one instrument', () => {
-    it('draws a dash and no pips for a part the chart does not have', () => {
+    it('draws nothing at all for a part the chart does not have', () => {
+      // It drew a letter and a dash, and on most charts that was four dashes beside one reading.
+      // No element, so nothing is read out either: a list of what a chart has does not need an
+      // entry for each thing it has not.
       render(DiffPips, { instrument: 'bass', label: 'Bass', instruments: ['guitar'], tier: -1 })
-      expect(screen.getByLabelText('Bass: not charted')).toBeTruthy()
-      expect(document.querySelectorAll('.dash')).toHaveLength(1)
-      expect(pips()).toHaveLength(0)
+      expect(document.querySelector('.part')).toBeNull()
+      expect(screen.queryByRole('img')).toBeNull()
     })
 
-    it('draws six unlit pips for a part that is charted but unrated', () => {
-      // The case this component exists to keep separate from the one above. A dash here would
+    it('draws the letter alone for a part that is charted but unrated', () => {
+      // The case this component exists to keep separate from the one above. Nothing here would
       // tell a drummer the chart has no drums when it has drums nobody rated.
       render(DiffPips, { instrument: 'drums', label: 'Drums', instruments: ['drums'], tier: -1 })
       expect(screen.getByLabelText('Drums: charted, no difficulty rating')).toBeTruthy()
-      expect(pips()).toHaveLength(6)
-      expect(lit()).toHaveLength(0)
-      expect(document.querySelectorAll('.dash')).toHaveLength(0)
+      expect(reads()).toBe('D')
+      expect(chip()?.classList.contains('unrated')).toBe(true)
+      expect(chip()?.querySelector('.tier')).toBeNull()
     })
 
-    it('lights one pip per tier for a rated part', () => {
+    it('draws the letter and the rating for a rated part', () => {
       render(DiffPips, { instrument: 'guitar', label: 'Guitar', instruments: ['guitar'], tier: 4 })
       expect(screen.getByLabelText('Guitar: difficulty 4 of 6')).toBeTruthy()
-      expect(pips()).toHaveLength(6)
-      expect(lit()).toHaveLength(4)
+      expect(reads()).toBe('G 4')
+      expect(chip()?.classList.contains('unrated')).toBe(false)
+    })
+
+    it('keeps the letter and the number out of the accessibility tree, which has the name', () => {
+      // One fact, read once: role="img" with the sentence as its name, and the two marks inside
+      // it hidden, so a screen reader does not say "G 4" after saying what that means.
+      render(DiffPips, { instrument: 'guitar', label: 'Guitar', instruments: ['guitar'], tier: 4 })
+      expect(chip()?.getAttribute('role')).toBe('img')
+      expect(chip()?.getAttribute('title')).toBe('Guitar: difficulty 4 of 6')
+      expect(
+        [...(chip()?.children ?? [])].every((el) => el.getAttribute('aria-hidden') === 'true')
+      ).toBe(true)
     })
   })
 
-  it('draws a tier of zero as a rated part with nothing lit, never as an absent one', () => {
+  it('draws a tier of zero as a rated part, never as an absent or an unrated one', () => {
     // Zero is a number a charter wrote; -1 is the sentinel for "no such part". A component
-    // that renders them alike reports a charted instrument as missing.
+    // that renders them alike reports a charted instrument as missing, and one that drew zero
+    // as the letter alone would report a rated part as unrated.
     render(DiffPips, { instrument: 'keys', label: 'Keys', instruments: ['keys'], tier: 0 })
     expect(screen.getByLabelText('Keys: difficulty 0 of 6')).toBeTruthy()
-    expect(pips()).toHaveLength(6)
-    expect(lit()).toHaveLength(0)
+    expect(reads()).toBe('K 0')
+    expect(chip()?.classList.contains('unrated')).toBe(false)
   })
 
-  it('fills every pip for a tier past the top of the scale and still names the real one', () => {
-    // Live data carries these: one chart in the 100-chart sample rates its guitar 20. Six pips
-    // is the frame Clone Hero's scale gives, so the drawing saturates and the name does not.
+  it('draws a tier past the top of the scale as the number it is, and names it', () => {
+    // Live data carries these: one chart in the 100-chart sample rates its guitar 20. Six bars
+    // could only fill up; a number has no ceiling to hit, so nothing here assumes one.
     render(DiffPips, { instrument: 'guitar', label: 'Guitar', instruments: ['guitar'], tier: 20 })
     expect(screen.getByLabelText('Guitar: difficulty 20, past the top of the scale')).toBeTruthy()
-    expect(lit()).toHaveLength(6)
+    expect(reads()).toBe('G 20')
+    expect(pips()).toHaveLength(0)
   })
 
   it('takes its colour from the instrument mapping rather than a second copy of one', () => {
@@ -81,27 +101,64 @@ describe('DiffPips', () => {
   })
 
   it('shows the rating when the note data was never read', () => {
-    // An empty instruments list is what a catalog row carries before a rescan. It means "we
-    // have not looked", so the rating is still the best thing there is to show.
+    // An empty instruments list is what a row carries when nobody has scanned the chart. It
+    // means "we have not looked", so the rating is still the best thing there is to show.
     render(DiffPips, { instrument: 'guitar', label: 'Guitar', instruments: [], tier: 5 })
-    expect(lit()).toHaveLength(5)
+    expect(reads()).toBe('G 5')
+  })
+
+  it('claims nothing for a part with no rating when the note data was never read', () => {
+    // The other side of the case above, and the one a chip has to get right. `partState` calls
+    // this "unrated" because it cannot tell it from "absent", and the icon form has a slot to
+    // fill either way. A chip drawn here would say the chart has a bass part on no evidence at
+    // all, and on a chart nobody scanned it would say so for every instrument at once.
+    render(DiffPips, { instrument: 'bass', label: 'Bass', instruments: [], tier: -1 })
+    expect(document.querySelector('.part')).toBeNull()
   })
 })
 
-// The icon form Explore asks for, and the promise that asking for it changes nothing for the
-// callers that do not. jsdom still applies no CSS, so what these pin is which elements exist and
-// what the one accessible name says, never how any of it looks.
+// The icon form, which Library's rows and Home's ask for, and the promise that the chip above
+// changed nothing about it. Both of those lists are rebuilt later; until they are, this is what
+// they draw, and it is the same three states in the same slots it has always been. jsdom still
+// applies no CSS, so what these pin is which elements exist and what the one accessible name
+// says, never how any of it looks.
 describe('DiffPips as an instrument icon', () => {
   const ring = (): Element | null => document.querySelector('.part .ring')
 
-  it('draws a letter and no ring unless the icon form is asked for', () => {
-    // The default, which is what Installed, Home and the chart page render. Every rule the icon
-    // form adds is scoped to the class this test asserts is absent.
+  it('draws a chip and no ring unless the icon form is asked for', () => {
+    // Every rule the icon form has is scoped to the class this test asserts is absent, and every
+    // rule the chip has to the class it asserts is there, so neither can reach the other.
     render(DiffPips, { instrument: 'guitar', label: 'Guitar', instruments: ['guitar'], tier: 3 })
     const group = document.querySelector('.part') as HTMLElement
     expect(group.classList.contains('iconic')).toBe(false)
+    expect(group.classList.contains('chip')).toBe(true)
     expect(ring()).toBeNull()
+    expect(pips()).toHaveLength(0)
     expect(document.querySelector('.letter')?.textContent).toBe('G')
+  })
+
+  it('holds a slot for a part the chart lacks, which is the thing the chip does not do', () => {
+    // Library and Home draw a fixed set of instruments in a fixed track, so an absent part keeps
+    // its place and the column lines up down the list. The same input that draws no chip at all.
+    render(DiffPips, {
+      instrument: 'bass',
+      label: 'Bass',
+      instruments: ['guitar'],
+      tier: -1,
+      icon: true
+    })
+    expect(document.querySelectorAll('.part.iconic.absent')).toHaveLength(1)
+    expect(document.querySelector('.part.chip')).toBeNull()
+    expect(ring()).toBeTruthy()
+  })
+
+  it('holds a slot for a part nobody scanned and nobody rated, as it always has', () => {
+    // Unchanged for the two lists that still draw this form: six unlit pips under a lit ring,
+    // which is what an empty instruments list and no rating have drawn since the ring existed.
+    render(DiffPips, { instrument: 'bass', label: 'Bass', instruments: [], tier: -1, icon: true })
+    expect(screen.getByLabelText('Bass: charted, no difficulty rating')).toBeTruthy()
+    expect(pips()).toHaveLength(6)
+    expect(lit()).toHaveLength(0)
   })
 
   it('swaps the letter for a glyph in a ring when it is', () => {
@@ -218,6 +275,10 @@ describe('DiffPips as an instrument icon', () => {
 /**
  * Every fixed track the ring form is dropped into, against the width it actually draws in.
  *
+ * Library and Home, which are the two lists that draw it. Explore was the third and draws chips
+ * now: a chip is as wide as what it says and sits in a track sized by its content, so there is
+ * no fixed number there to check it against.
+ *
  * `.part` declares `flex-shrink: 0`, which is the point of it: the width of this thing is the
  * information it carries, so it does not negotiate. That makes a track one pixel short a group
  * painted over whatever is beside it rather than a group squeezed, and jsdom cannot see either.
@@ -250,17 +311,8 @@ describe('the row tracks are wide enough for the groups in them', () => {
   /** What one group comes to: six 4px dots with 2px between them, which is 34px. */
   const group = SLOTS * pipWidth + (SLOTS - 1) * pipGap
 
-  /**
-   * Each row that draws the ring form, with the track it was given.
-   *
-   * Explore draws five and the other two draw three, which is not a disagreement: Explore's row
-   * folds the difficulty onto a line of its own below 800px of column and theirs do not, so five
-   * groups there are free at the widths where the column is narrow and would come straight off
-   * the title in Installed and Home. Both scripts above priced it at 74px of title at every
-   * width the shell supports.
-   */
+  /** Each row that draws the ring form, with the track it was given. */
   const ROWS = [
-    { file: 'Browse.svelte', rule: '\\.diffs', parts: 5, track: 210 },
     { file: 'Library.svelte', rule: '\\.diffs', parts: 3, track: 124 },
     { file: 'Home.svelte', rule: '\\.diffs', parts: 3, track: 124 }
   ]
@@ -271,7 +323,7 @@ describe('the row tracks are wide enough for the groups in them', () => {
   })
 
   /**
-   * One gap for all three rows, because a chart has to read the same in whichever list it is
+   * One gap for both rows, because a chart has to read the same in whichever list it is
    * met in. Wider than the 4px between a group's ring and its own pips and than the 2px between
    * the pips: the gap inside a group has to read as smaller than the gap between groups, or the
    * pips read as one run rather than as a mark per instrument.
