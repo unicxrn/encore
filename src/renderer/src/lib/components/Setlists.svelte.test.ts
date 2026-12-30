@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChartRecord } from '../../../../shared/schemas'
-import type { Setlist, SetlistEntry } from '../../../../shared/setlists'
+import { SETLISTS_ARE_ENCORES, type Setlist, type SetlistEntry } from '../../../../shared/setlists'
 import { get } from 'svelte/store'
 import { setlists } from '../stores/setlists'
 import Setlists from './Setlists.svelte'
@@ -9,15 +9,18 @@ import Setlists from './Setlists.svelte'
 /**
  * The Setlists view.
  *
- * jsdom applies no CSS and computes no layout, so nothing here says anything about how wide the
- * picker strip is, whether a name is clipped or how the rows line up; that is the offscreen
- * measurement in scripts/measure-setlists.mjs. What these pin down is what would be a defect
- * rather than an eyesore:
+ * jsdom applies no CSS and computes no layout, so nothing here says anything about where the
+ * cards sit, whether a name is clipped, how tall a row is or what is under the pointer after a
+ * press; that is the offscreen measurement in scripts/measure-setlists.mjs. What these pin down
+ * is what would be a defect rather than an eyesore:
  *
- *   - the screen says, once, that Clone Hero will not see a setlist,
- *   - an entry whose chart the library does not hold is still drawn, and says which it is,
+ *   - the screen says, in one line and not a paragraph, that Clone Hero will not see a setlist,
+ *   - an entry whose chart the library does not hold is still drawn, says which it is, and
+ *     offers a way to find it,
+ *   - an entry the library has not answered for yet is not called missing,
+ *   - a length stays with its chart when the order changes,
  *   - the running time counts only what it can actually time, and says so,
- *   - the order on screen is the setlist's order, and the ends of it cannot be moved past,
+ *   - a delete takes two presses, and the second is not where the first was,
  *   - a refusal from main is shown where the user pressed.
  */
 
@@ -38,8 +41,11 @@ const list = (id: string, name: string, names: string[] = []): Setlist => ({
   entries: names.map((n) => entry(n))
 })
 
-const record = (path: string, songLength: number | null): ChartRecord =>
-  ({ path, chartType: 'folder', songLength }) as unknown as ChartRecord
+const record = (
+  path: string,
+  songLength: number | null,
+  albumArtMd5: string | null = null
+): ChartRecord => ({ path, chartType: 'folder', songLength, albumArtMd5 }) as unknown as ChartRecord
 
 function stubBridge(over: Record<string, unknown> = {}): Record<string, ReturnType<typeof vi.fn>> {
   const api = {
@@ -55,6 +61,17 @@ function stubBridge(over: Record<string, unknown> = {}): Record<string, ReturnTy
   return api as Record<string, ReturnType<typeof vi.fn>>
 }
 
+/** What main answers per setlist, by id. Anything not listed is an empty answer. */
+const chartsBy = (answers: Record<string, (ChartRecord | null)[]>): ReturnType<typeof vi.fn> =>
+  vi.fn().mockImplementation(async ({ id }: { id: string }) => answers[id] ?? [])
+
+const rowTitles = (): (string | null)[] =>
+  [...document.querySelectorAll('tbody .s-name')].map((r) => r.textContent)
+
+const rows = (): HTMLTableRowElement[] => [
+  ...document.querySelectorAll<HTMLTableRowElement>('tbody .s-row')
+]
+
 beforeEach(() => setlists.set([]))
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -62,63 +79,422 @@ afterEach(() => {
 })
 
 describe('Setlists: what the screen says a setlist is', () => {
-  it('says Clone Hero will not see it, and that nothing on disk moves', async () => {
+  it('says in one line that Clone Hero does not read it, with the whole account on the hover', async () => {
     stubBridge()
     render(Setlists)
-    const note = await screen.findByText(/Clone Hero groups charts by the folders/)
-    expect(note.textContent).toContain('nothing here moves a file')
+    const line = await screen.findByText('Kept in Encore, not read by Clone Hero')
+    expect(line.getAttribute('title')).toBe(SETLISTS_ARE_ENCORES)
+    expect(line.getAttribute('title')).toContain('nothing here moves a file')
   })
 
-  it('says it once, not on every row', async () => {
-    setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller'])])
+  it('says it once, not on every card and row', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller']), list('b', 'Encores')])
     stubBridge()
     render(Setlists)
-    await waitFor(() => expect(screen.getAllByText(/Clone Hero groups charts/)).toHaveLength(1))
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    expect(screen.getAllByText(/not read by Clone Hero/)).toHaveLength(1)
   })
 
-  it('points a user with no setlists at where charts are added from', async () => {
+  // The 0.4 screen opened with the whole paragraph. It is on the hover now, and a regression
+  // that prints it again is the unfinished look this view was rebuilt to lose.
+  it('does not print the paragraph', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong'])])
     stubBridge()
     render(Setlists)
-    expect(await screen.findByText(/You have no setlists yet/)).toBeTruthy()
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    expect(document.body.textContent).not.toContain('Clone Hero groups charts by the folders')
+  })
+})
+
+describe('Setlists: with none', () => {
+  it('says what a setlist is, that nothing on disk moves, and offers to make one', async () => {
+    stubBridge()
+    render(Setlists)
+    expect(await screen.findByRole('heading', { name: 'No setlists yet' })).toBeTruthy()
+    const card = document.querySelector('.blank')
+    expect(card?.textContent).toContain('in the order you mean to play them')
+    expect(card?.textContent).toContain('Clone Hero does not read it and nothing on disk moves')
+    // One offer, in the card. A second in the corner would be the same button twice.
+    expect(screen.getAllByRole('button', { name: 'New setlist' })).toHaveLength(1)
+    expect(card?.contains(screen.getByRole('button', { name: 'New setlist' }))).toBe(true)
+  })
+
+  it('draws no count beside the title', async () => {
+    stubBridge()
+    render(Setlists)
+    await screen.findByRole('heading', { name: 'No setlists yet' })
+    expect(document.querySelector('.count')).toBeNull()
+  })
+
+  it('makes the first setlist from the card', async () => {
+    const api = stubBridge({
+      setlistsCreate: vi.fn().mockResolvedValue([list('n', 'Friday night')])
+    })
+    render(Setlists)
+    await fireEvent.click(await screen.findByRole('button', { name: 'New setlist' }))
+    const box = screen.getByLabelText('New setlist name')
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    await fireEvent.input(box, { target: { value: 'Friday night' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    expect(api.setlistsCreate).toHaveBeenCalledWith({ name: 'Friday night' })
+    // The card has gone, the new setlist is open, and it says how charts get into it.
+    expect(
+      await screen.findByRole('heading', { name: 'No charts in this setlist yet' })
+    ).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'No setlists yet' })).toBeNull()
+  })
+
+  it('says so when the list could not be read, rather than claiming there are none', async () => {
+    stubBridge({ setlistsList: vi.fn().mockRejectedValue(new Error('The catalog is closed')) })
+    render(Setlists)
+    expect((await screen.findByRole('alert')).textContent).toContain('The catalog is closed')
+    expect(screen.queryByRole('heading', { name: 'No setlists yet' })).toBeNull()
+    // Still a way to make one: the failed read says nothing about whether a write would work.
+    expect(screen.getAllByRole('button', { name: 'New setlist' })).toHaveLength(1)
+  })
+})
+
+describe('Setlists: the title row', () => {
+  it('counts the setlists, and agrees in number', async () => {
+    setlists.set([list('a', 'Friday night'), list('b', 'Encores')])
+    stubBridge()
+    const view = render(Setlists)
+    await waitFor(() => expect(document.querySelector('.count')?.textContent).toBe('2 setlists'))
+    view.unmount()
+    setlists.set([list('a', 'Friday night')])
+    render(Setlists)
+    await waitFor(() => expect(document.querySelector('.count')?.textContent).toBe('1 setlist'))
+  })
+
+  it('opens a field from New setlist, creates by the name typed and opens what it made', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong'])])
+    const api = stubBridge({
+      setlistsCreate: vi
+        .fn()
+        .mockResolvedValue([list('a', 'Friday night', ['Everlong']), list('n', 'Saturday night')])
+    })
+    render(Setlists)
+    expect(screen.queryByLabelText('New setlist name')).toBeNull()
+    await fireEvent.click(await screen.findByRole('button', { name: 'New setlist' }))
+    const box = screen.getByLabelText('New setlist name')
+    // Typed with a doubled space: main collapses it, and the view has to find what main stored.
+    await fireEvent.input(box, { target: { value: 'Saturday  night' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    expect(api.setlistsCreate).toHaveBeenCalledWith({ name: 'Saturday  night' })
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Saturday night/, pressed: true })).toBeTruthy()
+    )
+    expect(screen.queryByLabelText('New setlist name')).toBeNull()
+  })
+
+  it('will not create one with no name, or with a name of spaces', async () => {
+    setlists.set([list('a', 'Friday night')])
+    const api = stubBridge({ setlistsCreate: vi.fn().mockResolvedValue([]) })
+    render(Setlists)
+    await fireEvent.click(await screen.findByRole('button', { name: 'New setlist' }))
+    const create = screen.getByRole('button', { name: 'Create' }) as HTMLButtonElement
+    expect(create.disabled).toBe(true)
+    const box = screen.getByLabelText('New setlist name')
+    await fireEvent.input(box, { target: { value: '   ' } })
+    expect(create.disabled).toBe(true)
+    await fireEvent.submit(box.closest('form') as HTMLFormElement)
+    expect(api.setlistsCreate).not.toHaveBeenCalled()
+  })
+
+  it('closes the field on Escape without creating, and hands focus back', async () => {
+    setlists.set([list('a', 'Friday night')])
+    const api = stubBridge({ setlistsCreate: vi.fn().mockResolvedValue([]) })
+    render(Setlists)
+    await fireEvent.click(await screen.findByRole('button', { name: 'New setlist' }))
+    const box = screen.getByLabelText('New setlist name')
+    await fireEvent.input(box, { target: { value: 'Half typed' } })
+    await fireEvent.keyDown(box, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByLabelText('New setlist name')).toBeNull())
+    expect(api.setlistsCreate).not.toHaveBeenCalled()
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'New setlist' }))
+    )
+  })
+
+  it("shows main's refusal where the user pressed, and keeps what was typed", async () => {
+    setlists.set([list('a', 'F')])
+    stubBridge({
+      setlistsCreate: vi.fn().mockRejectedValue(new Error('You already have a setlist called F.'))
+    })
+    render(Setlists)
+    await fireEvent.click(await screen.findByRole('button', { name: 'New setlist' }))
+    const box = screen.getByLabelText('New setlist name') as HTMLInputElement
+    await fireEvent.input(box, { target: { value: 'F' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'You already have a setlist called F.'
+    )
+    expect((screen.getByLabelText('New setlist name') as HTMLInputElement).value).toBe('F')
+  })
+})
+
+describe('Setlists: the cards', () => {
+  it('draws one per setlist with its count, and Empty for one with nothing in it', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong']), list('b', 'Encores')])
+    stubBridge()
+    render(Setlists)
+    const cards = await waitFor(() => {
+      const found = [...document.querySelectorAll('.lists .card')]
+      expect(found).toHaveLength(2)
+      return found
+    })
+    expect(cards[0].querySelector('.card-name')?.textContent).toBe('Friday night')
+    expect(cards[0].querySelector('.card-meta')?.textContent).toBe('1 chart')
+    expect(cards[1].querySelector('.card-meta')?.textContent).toBe('Empty')
+  })
+
+  it('asks about every setlist that holds charts, and adds the running time to each card', async () => {
+    setlists.set([
+      list('a', 'Friday night', ['Everlong', 'Painkiller']),
+      list('b', 'Encores', ['YYZ']),
+      list('c', 'Later')
+    ])
+    const api = stubBridge({
+      setlistsCharts: chartsBy({
+        a: [record('/lib/Everlong', 200_000), record('/lib/Painkiller', 250_000)],
+        b: [null]
+      })
+    })
+    render(Setlists)
+    await waitFor(() =>
+      expect([...document.querySelectorAll('.card-meta')].map((el) => el.textContent)).toEqual([
+        '2 charts · 7:30',
+        '1 chart',
+        'Empty'
+      ])
+    )
+    const asked = api.setlistsCharts.mock.calls.map((call) => call[0].id)
+    expect(asked).toContain('a')
+    expect(asked).toContain('b')
+    // Nothing to ask about an empty one.
+    expect(asked).not.toContain('c')
+  })
+
+  it('draws the first four covers of a setlist, and blank tiles where there are fewer', async () => {
+    setlists.set([list('a', 'Friday night', ['One', 'Two', 'Three', 'Four', 'Five'])])
+    stubBridge({
+      setlistsCharts: chartsBy({
+        a: ['m1', 'm2', 'm3', 'm4', 'm5'].map((md5, i) => record(`/lib/${i}`, 1000, md5))
+      })
+    })
+    render(Setlists)
+    await waitFor(() =>
+      expect(
+        [...document.querySelectorAll('.card .mosaic img')].map((img) => img.getAttribute('src'))
+      ).toEqual(['encore-art://m1', 'encore-art://m2', 'encore-art://m3', 'encore-art://m4'])
+    )
+    expect(document.querySelectorAll('.card .mosaic .tile')).toHaveLength(0)
+  })
+
+  it('draws a lone cover whole rather than as a quarter', async () => {
+    setlists.set([list('a', 'Friday night', ['One', 'Two'])])
+    stubBridge({
+      setlistsCharts: chartsBy({ a: [record('/lib/0', 1000, 'm1'), record('/lib/1', 1000)] })
+    })
+    render(Setlists)
+    await waitFor(() => expect(document.querySelector('.card .mosaic.one img')).not.toBeNull())
+    expect(document.querySelectorAll('.card .mosaic .tile')).toHaveLength(0)
+  })
+
+  it('draws four blank tiles before any cover is known', async () => {
+    setlists.set([list('a', 'Friday night', ['One'])])
+    stubBridge()
+    render(Setlists)
+    await waitFor(() => expect(document.querySelectorAll('.card .mosaic .tile')).toHaveLength(4))
+  })
+
+  it('drops a cover that fails to load and takes the next one', async () => {
+    setlists.set([list('a', 'Friday night', ['One', 'Two', 'Three', 'Four', 'Five'])])
+    stubBridge({
+      setlistsCharts: chartsBy({
+        a: ['m1', 'm2', 'm3', 'm4', 'm5'].map((md5, i) => record(`/lib/${i}`, 1000, md5))
+      })
+    })
+    render(Setlists)
+    const first = await waitFor(() => {
+      const img = document.querySelector('.card .mosaic img')
+      expect(img).not.toBeNull()
+      return img as HTMLImageElement
+    })
+    await fireEvent.error(first)
+    await waitFor(() =>
+      expect(
+        [...document.querySelectorAll('.card .mosaic img')].map((img) => img.getAttribute('src'))
+      ).toEqual(['encore-art://m2', 'encore-art://m3', 'encore-art://m4', 'encore-art://m5'])
+    )
+    // The row's own cover falls back too, to the placeholder.
+    expect(rows()[0].querySelector('img.thumb')).toBeNull()
+    expect(rows()[0].querySelector('.thumb.placeholder')).not.toBeNull()
+  })
+
+  it('opens the first one, and switches to the one that was picked', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong']), list('b', 'Encores', ['Painkiller'])])
+    stubBridge()
+    render(Setlists)
+    await waitFor(() => expect(rowTitles()).toEqual(['Everlong']))
+    expect(screen.getByRole('button', { name: /Friday night/, pressed: true })).toBeTruthy()
+    await fireEvent.click(screen.getByRole('button', { name: /Encores/ }))
+    await waitFor(() => expect(rowTitles()).toEqual(['Painkiller']))
+    expect(screen.getByRole('button', { name: /Encores/, pressed: true })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Friday night/, pressed: false })).toBeTruthy()
   })
 })
 
 describe('Setlists: the open setlist', () => {
-  it('opens the first one and draws its charts in its own order', async () => {
+  it('draws its charts in its own order, numbered', async () => {
     setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller']), list('b', 'Encores')])
     stubBridge()
     render(Setlists)
-    const rows = await waitFor(() => {
-      const found = [...document.querySelectorAll('.s-list .s-name')]
-      expect(found).toHaveLength(2)
-      return found
-    })
-    expect(rows.map((r) => r.textContent)).toEqual(['Everlong', 'Painkiller'])
+    await waitFor(() => expect(rowTitles()).toEqual(['Everlong', 'Painkiller']))
+    expect([...document.querySelectorAll('tbody td.c-pos')].map((c) => c.textContent)).toEqual([
+      '1',
+      '2'
+    ])
+    expect(screen.getByRole('table', { name: 'Charts in Friday night' })).toBeTruthy()
   })
 
-  it('counts the charts on each setlist in the picker, and draws none for an empty one', async () => {
-    setlists.set([list('a', 'Friday night', ['Everlong']), list('b', 'Encores')])
-    stubBridge()
+  it('draws the artist, the charter, the cover and the length of a chart the library holds', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong'])])
+    stubBridge({ setlistsCharts: chartsBy({ a: [record('/lib/Everlong', 250_000, 'abc')] }) })
     render(Setlists)
-    const tabs = await waitFor(() => {
-      const found = [...document.querySelectorAll('.s-picker .s-tab')]
-      expect(found).toHaveLength(2)
-      return found
-    })
-    expect(tabs[0].querySelector('.s-tab-count')?.textContent).toBe('1')
-    expect(tabs[1].querySelector('.s-tab-count')).toBeNull()
+    await waitFor(() => expect(document.querySelector('.s-len')?.textContent).toBe('4:10'))
+    const row = rows()[0]
+    expect(row.querySelector('.artist')?.textContent).toBe('Foo Fighters')
+    expect(row.querySelector('.charter')?.textContent).toBe('Neversoft')
+    expect(row.querySelector('img.thumb')?.getAttribute('src')).toBe('encore-art://abc')
   })
 
-  it('switches to the setlist that was picked', async () => {
-    setlists.set([list('a', 'Friday night', ['Everlong']), list('b', 'Encores', ['Painkiller'])])
+  it('says how to add charts to a setlist with none, and draws no table', async () => {
+    setlists.set([list('a', 'Friday night')])
     stubBridge()
     render(Setlists)
-    await fireEvent.click(await screen.findByRole('button', { name: /Encores/ }))
+    expect(
+      await screen.findByRole('heading', { name: 'No charts in this setlist yet' })
+    ).toBeTruthy()
+    const hint = document.querySelector('.hollow')?.textContent ?? ''
+    expect(hint).toContain('Tick charts in the Library and press Add to setlist')
+    expect(hint).toContain('Add to setlist button in the chart panel')
+    expect(document.querySelector('table')).toBeNull()
+    expect(document.querySelector('.s-summary')?.textContent).toBe('No charts yet')
+  })
+
+  it('says how many are missing and times only the ones it can', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller'])])
+    stubBridge({ setlistsCharts: chartsBy({ a: [record('/lib/Everlong', 250_000), null] }) })
+    render(Setlists)
+    const summary = await waitFor(() => {
+      const el = document.querySelector('.s-summary')
+      expect(el?.textContent).toContain('not in your library')
+      return el
+    })
+    expect(summary?.textContent).toBe('2 charts · 1 not in your library · 4:10 across the 1 timed')
+  })
+
+  // A chart the scanner never recorded a length for. A total that quietly counted it as zero
+  // would be a running time that is wrong rather than one that is partial.
+  it('draws a dash rather than a zero for a chart with no length', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong'])])
+    stubBridge({ setlistsCharts: chartsBy({ a: [record('/lib/Everlong', null)] }) })
+    render(Setlists)
+    await waitFor(() => expect(document.querySelector('.s-len')?.textContent).toBe('—'))
+  })
+
+  it('times nothing at all when the charts it holds carry no length', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller'])])
+    stubBridge({
+      setlistsCharts: chartsBy({
+        a: [record('/lib/Everlong', null), record('/lib/Painkiller', null)]
+      })
+    })
+    render(Setlists)
+    await waitFor(() => expect(document.querySelectorAll('.s-len')[1]?.textContent).toBe('—'))
+    const summary = document.querySelector('.s-summary')?.textContent
+    expect(summary).toBe('2 charts')
+  })
+
+  it('prints a setlist of over an hour in hours and minutes', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller'])])
+    stubBridge({
+      setlistsCharts: chartsBy({
+        a: [record('/lib/Everlong', 3_000_000), record('/lib/Painkiller', 2_000_000)]
+      })
+    })
+    render(Setlists)
     await waitFor(() =>
-      expect([...document.querySelectorAll('.s-name')].map((r) => r.textContent)).toEqual([
-        'Painkiller'
-      ])
+      expect(document.querySelector('.s-summary')?.textContent).toBe('2 charts · 1 h 23 min')
     )
+  })
+})
+
+describe('Setlists: what the library has not answered for', () => {
+  // The read takes a frame and can fail. Either way an entry nobody has answered for is not a
+  // missing chart, and calling it one marks a whole setlist as gone.
+  it('calls nothing missing while the read is in flight, and prints no length', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller'])])
+    stubBridge({ setlistsCharts: vi.fn().mockReturnValue(new Promise(() => {})) })
+    render(Setlists, { onFindChart: vi.fn(), onPlayAll: vi.fn() })
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    expect(screen.queryByText('Not in your library')).toBeNull()
+    expect(screen.queryByRole('button', { name: /on Chorus/ })).toBeNull()
+    expect(document.querySelectorAll('.s-row.missing')).toHaveLength(0)
+    expect([...document.querySelectorAll('.s-len')].map((c) => c.textContent)).toEqual(['', ''])
+    expect(document.querySelector('.s-summary')?.textContent).toBe('2 charts')
+    expect(screen.queryByRole('button', { name: 'Play all' })).toBeNull()
+  })
+
+  it('calls nothing missing when the read fails, and still draws every entry', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller'])])
+    const api = stubBridge({ setlistsCharts: vi.fn().mockRejectedValue(new Error('closed')) })
+    render(Setlists)
+    await waitFor(() => expect(api.setlistsCharts).toHaveBeenCalled())
+    await waitFor(() => expect(rowTitles()).toEqual(['Everlong', 'Painkiller']))
+    expect(screen.queryByText('Not in your library')).toBeNull()
+    // A failed join is a column of blanks, not a screen-wide alarm.
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  // Main answers [] for a setlist that was deleted under the request, and an answer of the wrong
+  // length lines up with nothing.
+  it('throws away an answer that is not one per entry', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller'])])
+    const api = stubBridge({
+      setlistsCharts: vi.fn().mockResolvedValue([record('/lib/Everlong', 200_000)])
+    })
+    render(Setlists)
+    await waitFor(() => expect(api.setlistsCharts).toHaveBeenCalled())
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    expect([...document.querySelectorAll('.s-len')].map((c) => c.textContent)).toEqual(['', ''])
+  })
+
+  // The answer is aligned to the entries by index. A move that lands while the read is in flight
+  // changes which entry each index means without changing how many there are.
+  it('throws away an answer that a write overtook, and asks again', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller'])])
+    let answerFirst: (value: (ChartRecord | null)[]) => void = () => {}
+    const setlistsCharts = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise((resolve) => (answerFirst = resolve)))
+      .mockResolvedValue([null, record('/lib/Everlong', 200_000)])
+    stubBridge({ setlistsCharts })
+    render(Setlists)
+    await waitFor(() => expect(setlistsCharts).toHaveBeenCalledTimes(1))
+    // The order changes under the read, as a move from the chart panel would change it.
+    setlists.set([list('a', 'Friday night', ['Painkiller', 'Everlong'])])
+    // The stale answer, aligned to the order that was asked about.
+    answerFirst([record('/lib/Everlong', 200_000), null])
+    await waitFor(() => expect(setlistsCharts).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(document.querySelectorAll('.s-row.missing')).toHaveLength(1))
+    const missing = document.querySelector('.s-row.missing')
+    expect(missing?.querySelector('.s-name')?.textContent).toBe('Painkiller')
+    expect([...document.querySelectorAll('.s-len')].map((c) => c.textContent)).toEqual([
+      '—',
+      '3:20'
+    ])
   })
 })
 
@@ -158,90 +534,156 @@ describe('Setlists: playing one', () => {
 
     expect(screen.queryByRole('button', { name: 'Play all' })).toBeNull()
   })
+
+  // The order handed over is the order on screen, after a move as before it.
+  it('plays in the new order after a move', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong', 'YYZ'])])
+    const everlong = record('/lib/Everlong', 200_000)
+    const yyz = record('/lib/YYZ', 260_000)
+    stubBridge({
+      setlistsCharts: vi.fn().mockResolvedValue([everlong, yyz]),
+      setlistsMoveEntry: vi.fn().mockResolvedValue([list('a', 'Friday night', ['YYZ', 'Everlong'])])
+    })
+    const onPlayAll = vi.fn()
+    render(Setlists, { onPlayAll })
+    await screen.findByRole('button', { name: 'Play all' })
+    await fireEvent.click(screen.getByRole('button', { name: 'Move YYZ up' }))
+    await waitFor(() => expect(rowTitles()).toEqual(['YYZ', 'Everlong']))
+    await fireEvent.click(screen.getByRole('button', { name: 'Play all' }))
+    expect(onPlayAll.mock.calls[0][0]).toEqual([yyz, everlong])
+  })
 })
 
 describe('Setlists: a chart the library does not hold', () => {
+  // Which of the two is drawn is a container query, which jsdom does not apply. What can be
+  // pinned is that both are there to choose between; scripts/measure-setlists.mjs measures that
+  // the long one is what pushed the link out of its cell at 535px of view.
+  it('carries the words in a long form and a short one for a narrow table', async () => {
+    setlists.set([list('a', 'Friday night', ['Painkiller'])])
+    stubBridge({ setlistsCharts: chartsBy({ a: [null] }) })
+    render(Setlists)
+    const said = await screen.findByText('Not in your library')
+    expect(said.classList.contains('said')).toBe(true)
+    expect(said.parentElement?.querySelector('.said-short')?.textContent).toBe('Missing')
+  })
+
   it('still draws the entry, and says which one is missing', async () => {
     setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller'])])
-    stubBridge({
-      setlistsCharts: vi.fn().mockResolvedValue([record('/lib/Everlong', 200_000), null])
-    })
+    stubBridge({ setlistsCharts: chartsBy({ a: [record('/lib/Everlong', 200_000), null] }) })
     render(Setlists)
     await waitFor(() => expect(screen.getAllByText('Not in your library')).toHaveLength(1))
-    expect([...document.querySelectorAll('.s-name')].map((r) => r.textContent)).toEqual([
-      'Everlong',
-      'Painkiller'
-    ])
+    expect(rowTitles()).toEqual(['Everlong', 'Painkiller'])
+    expect(rows()[1].classList.contains('missing')).toBe(true)
+    expect(rows()[1].textContent).toContain('Not in your library')
+    expect(rows()[0].classList.contains('missing')).toBe(false)
   })
 
-  it('says how many are missing and times only the ones it can', async () => {
+  it('offers to find it on Chorus, by the song and who it is by', async () => {
     setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller'])])
-    stubBridge({
-      setlistsCharts: vi.fn().mockResolvedValue([record('/lib/Everlong', 250_000), null])
-    })
-    render(Setlists)
-    const summary = await waitFor(() => {
-      const el = document.querySelector('.s-summary')
-      expect(el?.textContent).toContain('not in your library')
-      return el
-    })
-    expect(summary?.textContent).toContain('2 charts')
-    expect(summary?.textContent).toContain('1 not in your library')
-    expect(summary?.textContent).toContain('that are timed')
+    stubBridge({ setlistsCharts: chartsBy({ a: [record('/lib/Everlong', 200_000), null] }) })
+    const onFindChart = vi.fn()
+    const onSelectChart = vi.fn()
+    render(Setlists, { onFindChart, onSelectChart })
+    await fireEvent.click(await screen.findByRole('button', { name: 'Find Painkiller on Chorus' }))
+    expect(onFindChart).toHaveBeenCalledTimes(1)
+    expect(onFindChart).toHaveBeenCalledWith('Painkiller Foo Fighters')
+    // The press is the link's, not the row's.
+    expect(onSelectChart).not.toHaveBeenCalled()
+    // One link, on the missing row and not on the one the library holds.
+    expect(screen.getAllByRole('button', { name: /on Chorus$/ })).toHaveLength(1)
   })
 
-  // A chart the scanner never recorded a length for. A total that quietly counted it as zero
-  // would be a running time that is wrong rather than one that is partial.
-  it('draws a dash rather than a zero for a chart with no length', async () => {
-    setlists.set([list('a', 'Friday night', ['Everlong'])])
-    stubBridge({ setlistsCharts: vi.fn().mockResolvedValue([record('/lib/Everlong', null)]) })
-    render(Setlists)
-    await waitFor(() => expect(document.querySelector('.s-len')?.textContent).toBe('—'))
-  })
-
-  // The mutation this exists for: a total that counted a held chart with no length as zero would
-  // read as a running time rather than as a partial one, and nothing else on the screen would say
-  // the number was short.
-  it('times nothing at all when the charts it holds carry no length', async () => {
-    setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller'])])
-    stubBridge({
-      setlistsCharts: vi
-        .fn()
-        .mockResolvedValue([record('/lib/Everlong', null), record('/lib/Painkiller', null)])
-    })
-    render(Setlists)
-    const summary = await waitFor(() => {
-      const el = document.querySelector('.s-summary')
-      expect(el?.textContent).toContain('2 charts')
-      return el
-    })
-    expect(summary?.textContent).not.toContain('0:00')
-    expect(summary?.textContent).not.toContain('of music')
-    expect(summary?.textContent).not.toContain('timed')
-  })
-
-  it('offers no preview for an entry with no chart behind it', async () => {
+  it('draws no link when it was given nowhere to search', async () => {
     setlists.set([list('a', 'Friday night', ['Painkiller'])])
-    stubBridge({ setlistsCharts: vi.fn().mockResolvedValue([null]) })
+    stubBridge({ setlistsCharts: chartsBy({ a: [null] }) })
     render(Setlists)
     await screen.findByText('Not in your library')
-    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /on Chorus/ })).toBeNull()
   })
 
-  it('hands a chart the library holds to the rail', async () => {
+  it('has no way into the chart panel, from the title or from the row', async () => {
+    setlists.set([list('a', 'Friday night', ['Painkiller'])])
+    stubBridge({ setlistsCharts: chartsBy({ a: [null] }) })
+    const onSelectChart = vi.fn()
+    render(Setlists, { onSelectChart })
+    await screen.findByText('Not in your library')
+    expect(screen.queryByRole('button', { name: /in the chart panel/ })).toBeNull()
+    await fireEvent.click(rows()[0])
+    expect(onSelectChart).not.toHaveBeenCalled()
+  })
+
+  it('can still be moved and taken out', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller'])])
+    const api = stubBridge({
+      setlistsCharts: chartsBy({ a: [record('/lib/Everlong', 200_000), null] }),
+      setlistsSetEntry: vi.fn().mockResolvedValue([list('a', 'Friday night', ['Everlong'])])
+    })
+    render(Setlists)
+    await screen.findByText('Not in your library')
+    expect(
+      (screen.getByRole('button', { name: 'Move Painkiller up' }) as HTMLButtonElement).disabled
+    ).toBe(false)
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Take Painkiller out of Friday night' })
+    )
+    expect(api.setlistsSetEntry).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'a', name: 'Painkiller', member: false })
+    )
+  })
+})
+
+describe('Setlists: opening a chart', () => {
+  it('hands a chart the library holds to the panel from its title', async () => {
     setlists.set([list('a', 'Friday night', ['Everlong'])])
-    stubBridge({ setlistsCharts: vi.fn().mockResolvedValue([record('/lib/Everlong', 200_000)]) })
+    stubBridge({ setlistsCharts: chartsBy({ a: [record('/lib/Everlong', 200_000)] }) })
     const onSelectChart = vi.fn()
     render(Setlists, { props: { onSelectChart } })
-    await fireEvent.click(await screen.findByRole('button', { name: 'Preview' }))
+    await fireEvent.click(
+      await screen.findByRole('button', { name: 'Show Everlong in the chart panel' })
+    )
+    expect(onSelectChart).toHaveBeenCalledTimes(1)
     expect(onSelectChart).toHaveBeenCalledWith({
       kind: 'local',
       record: record('/lib/Everlong', 200_000)
     })
   })
+
+  it('hands it over from a press anywhere on the row', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong'])])
+    stubBridge({ setlistsCharts: chartsBy({ a: [record('/lib/Everlong', 200_000)] }) })
+    const onSelectChart = vi.fn()
+    render(Setlists, { props: { onSelectChart } })
+    await waitFor(() => expect(rows()[0].classList.contains('opens')).toBe(true))
+    await fireEvent.click(rows()[0].querySelector('td.c-length') as HTMLElement)
+    expect(onSelectChart).toHaveBeenCalledTimes(1)
+  })
+
+  // The three buttons at the end of a row are about the list, not the chart.
+  it('does not open the chart when a row button is pressed', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong', 'YYZ'])])
+    stubBridge({
+      setlistsCharts: chartsBy({ a: [record('/lib/Everlong', 200_000), record('/lib/YYZ', 1)] }),
+      setlistsMoveEntry: vi.fn().mockResolvedValue([list('a', 'Friday night', ['YYZ', 'Everlong'])])
+    })
+    const onSelectChart = vi.fn()
+    render(Setlists, { props: { onSelectChart } })
+    await waitFor(() => expect(rows()[0].classList.contains('opens')).toBe(true))
+    await fireEvent.click(screen.getByRole('button', { name: 'Move Everlong down' }))
+    await waitFor(() => expect(rowTitles()).toEqual(['YYZ', 'Everlong']))
+    expect(onSelectChart).not.toHaveBeenCalled()
+  })
+
+  it('draws the title as plain text when there is no panel to hand it to', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong'])])
+    stubBridge({ setlistsCharts: chartsBy({ a: [record('/lib/Everlong', 200_000)] }) })
+    render(Setlists)
+    await waitFor(() => expect(document.querySelector('.s-len')?.textContent).toBe('3:20'))
+    expect(screen.queryByRole('button', { name: /in the chart panel/ })).toBeNull()
+    expect(rows()[0].classList.contains('opens')).toBe(false)
+  })
 })
 
-describe('Setlists: editing', () => {
+describe('Setlists: putting one in order', () => {
   it('cannot move the first entry up or the last one down', async () => {
     setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller'])])
     stubBridge()
@@ -269,6 +711,62 @@ describe('Setlists: editing', () => {
     })
   })
 
+  // The defect the old view had: it read the library's answer by position, so after a move every
+  // length below the moved row sat against the wrong chart. The answer is kept by entry now.
+  it('keeps each length and each missing mark with its own chart after a move, without asking again', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller', 'YYZ'])])
+    const api = stubBridge({
+      setlistsCharts: chartsBy({
+        a: [record('/lib/Everlong', 200_000), null, record('/lib/YYZ', 260_000)]
+      }),
+      setlistsMoveEntry: vi
+        .fn()
+        .mockResolvedValue([list('a', 'Friday night', ['Painkiller', 'Everlong', 'YYZ'])])
+    })
+    render(Setlists)
+    await screen.findByText('Not in your library')
+    const asked = api.setlistsCharts.mock.calls.length
+    await fireEvent.click(screen.getByRole('button', { name: 'Move Painkiller up' }))
+    await waitFor(() => expect(rowTitles()).toEqual(['Painkiller', 'Everlong', 'YYZ']))
+    expect([...document.querySelectorAll('.s-len')].map((c) => c.textContent)).toEqual([
+      '—',
+      '3:20',
+      '4:20'
+    ])
+    expect(rows().map((r) => r.classList.contains('missing'))).toEqual([true, false, false])
+    expect(api.setlistsCharts.mock.calls.length).toBe(asked)
+  })
+
+  // A moved row loses focus, so without this the second press of a key goes nowhere. Whether
+  // focus really survives a move in a real engine is measured in scripts/measure-setlists.mjs.
+  it('leaves focus on the chart that was moved', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller', 'YYZ'])])
+    stubBridge({
+      setlistsMoveEntry: vi
+        .fn()
+        .mockResolvedValue([list('a', 'Friday night', ['Painkiller', 'Everlong', 'YYZ'])])
+    })
+    render(Setlists)
+    await fireEvent.click(await screen.findByRole('button', { name: 'Move Everlong down' }))
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute('aria-label')).toBe('Move Everlong down')
+    )
+  })
+
+  it('moves focus to the opposite button when the chart reaches an end', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller'])])
+    stubBridge({
+      setlistsMoveEntry: vi
+        .fn()
+        .mockResolvedValue([list('a', 'Friday night', ['Painkiller', 'Everlong'])])
+    })
+    render(Setlists)
+    await fireEvent.click(await screen.findByRole('button', { name: 'Move Everlong down' }))
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute('aria-label')).toBe('Move Everlong up')
+    )
+  })
+
   it('takes a chart out of the setlist without touching the chart', async () => {
     setlists.set([list('a', 'Friday night', ['Everlong'])])
     const api = stubBridge({ setlistsSetEntry: vi.fn().mockResolvedValue([]) })
@@ -278,66 +776,172 @@ describe('Setlists: editing', () => {
     expect(api.setlistsSetEntry).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'a', name: 'Everlong', member: false })
     )
+    // Nothing that removes, trashes or reveals a chart is ever asked for.
+    expect(Object.keys(api).sort()).toEqual(['setlistsCharts', 'setlistsList', 'setlistsSetEntry'])
   })
 
-  it('creates a setlist by the name that was typed', async () => {
-    const api = stubBridge({ setlistsCreate: vi.fn().mockResolvedValue([]) })
+  it('leaves focus on the row that took the place of the one taken out', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller', 'YYZ'])])
+    stubBridge({
+      setlistsSetEntry: vi.fn().mockResolvedValue([list('a', 'Friday night', ['Everlong', 'YYZ'])])
+    })
     render(Setlists)
-    const box = await screen.findByLabelText('New setlist')
-    await fireEvent.input(box, { target: { value: 'Friday night' } })
-    await fireEvent.click(screen.getByRole('button', { name: 'Create' }))
-    expect(api.setlistsCreate).toHaveBeenCalledWith({ name: 'Friday night' })
-  })
-
-  it('will not create one with no name', async () => {
-    stubBridge()
-    render(Setlists)
-    await screen.findByLabelText('New setlist')
-    expect((screen.getByRole('button', { name: 'Create' }) as HTMLButtonElement).disabled).toBe(
-      true
+    await fireEvent.click(
+      await screen.findByRole('button', { name: 'Take Painkiller out of Friday night' })
+    )
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute('aria-label')).toBe(
+        'Take YYZ out of Friday night'
+      )
     )
   })
 
-  // A delete asks twice and says what it is and is not taking, because the button under it is the
-  // only thing between a typed name plus an ordered list and nothing.
+  it("shows main's refusal of a move, and leaves the order as it was", async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller'])])
+    stubBridge({
+      setlistsMoveEntry: vi.fn().mockRejectedValue(new Error('That setlist no longer exists.'))
+    })
+    render(Setlists)
+    await fireEvent.click(await screen.findByRole('button', { name: 'Move Painkiller up' }))
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'That setlist no longer exists.'
+    )
+    expect(rowTitles()).toEqual(['Everlong', 'Painkiller'])
+  })
+})
+
+describe('Setlists: renaming one', () => {
+  it('renames the open setlist in place, starting from its name', async () => {
+    setlists.set([list('a', 'Friday night')])
+    const api = stubBridge({
+      setlistsRename: vi.fn().mockResolvedValue([list('a', 'Saturday night')])
+    })
+    render(Setlists)
+    await fireEvent.click(await screen.findByRole('button', { name: 'Rename' }))
+    const box = screen.getByLabelText('Setlist name') as HTMLInputElement
+    expect(box.value).toBe('Friday night')
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    await fireEvent.input(box, { target: { value: 'Saturday night' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(api.setlistsRename).toHaveBeenCalledWith({ id: 'a', name: 'Saturday night' })
+    expect(await screen.findByRole('heading', { name: 'Saturday night' })).toBeTruthy()
+    expect(screen.queryByLabelText('Setlist name')).toBeNull()
+  })
+
+  it('leaves the name alone on Escape', async () => {
+    setlists.set([list('a', 'Friday night')])
+    const api = stubBridge({ setlistsRename: vi.fn().mockResolvedValue([]) })
+    render(Setlists)
+    await fireEvent.click(await screen.findByRole('button', { name: 'Rename' }))
+    const box = screen.getByLabelText('Setlist name')
+    await fireEvent.input(box, { target: { value: 'Half typed' } })
+    await fireEvent.keyDown(box, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByLabelText('Setlist name')).toBeNull())
+    expect(api.setlistsRename).not.toHaveBeenCalled()
+    expect(screen.getByRole('heading', { name: 'Friday night' })).toBeTruthy()
+  })
+
+  it('will not save a name of nothing', async () => {
+    setlists.set([list('a', 'Friday night')])
+    stubBridge()
+    render(Setlists)
+    await fireEvent.click(await screen.findByRole('button', { name: 'Rename' }))
+    await fireEvent.input(screen.getByLabelText('Setlist name'), { target: { value: '  ' } })
+    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it("shows main's refusal and keeps the field open", async () => {
+    setlists.set([list('a', 'Friday night'), list('b', 'Encores')])
+    stubBridge({
+      setlistsRename: vi
+        .fn()
+        .mockRejectedValue(new Error('You already have a setlist called Encores.'))
+    })
+    render(Setlists)
+    await fireEvent.click(await screen.findByRole('button', { name: 'Rename' }))
+    await fireEvent.input(screen.getByLabelText('Setlist name'), { target: { value: 'Encores' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'You already have a setlist called Encores.'
+    )
+    expect((screen.getByLabelText('Setlist name') as HTMLInputElement).value).toBe('Encores')
+  })
+})
+
+describe('Setlists: deleting one', () => {
+  // A delete asks twice and says what it is and is not taking, because the button under it is
+  // the only thing between a typed name plus an ordered list and nothing.
   it('asks before deleting, and says the charts stay', async () => {
     setlists.set([list('a', 'Friday night', ['Everlong'])])
     const api = stubBridge({ setlistsDelete: vi.fn().mockResolvedValue([]) })
     render(Setlists)
     await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
     expect(api.setlistsDelete).not.toHaveBeenCalled()
-    const confirm = screen.getByRole('button', { name: /Delete Friday night, charts stay/ })
+    const confirm = screen.getByRole('button', { name: 'Delete Friday night, charts stay' })
+    expect(confirm.textContent).toBe('Delete, charts stay')
     await fireEvent.click(confirm)
+    expect(api.setlistsDelete).toHaveBeenCalledTimes(1)
     expect(api.setlistsDelete).toHaveBeenCalledWith({ id: 'a' })
   })
 
-  it('renames the open setlist', async () => {
-    setlists.set([list('a', 'Friday night')])
-    const api = stubBridge({ setlistsRename: vi.fn().mockResolvedValue([]) })
+  // The second press of a double click, or a second Enter, must land on the button that changes
+  // nothing. Where the pointer is after the first press is measured in a real engine; where
+  // focus is can be pinned here.
+  it('puts focus on Keep after the first press, so a second Enter deletes nothing', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong'])])
+    const api = stubBridge({ setlistsDelete: vi.fn().mockResolvedValue([]) })
     render(Setlists)
-    await fireEvent.click(await screen.findByRole('button', { name: 'Rename' }))
-    const box = screen.getByLabelText('Rename')
-    await fireEvent.input(box, { target: { value: 'Saturday night' } })
-    await fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    expect(api.setlistsRename).toHaveBeenCalledWith({ id: 'a', name: 'Saturday night' })
-  })
-
-  it("shows main's refusal where the user pressed, rather than swallowing it", async () => {
-    stubBridge({
-      setlistsCreate: vi.fn().mockRejectedValue(new Error('You already have a setlist called F.'))
-    })
-    render(Setlists)
-    const box = await screen.findByLabelText('New setlist')
-    await fireEvent.input(box, { target: { value: 'F' } })
-    await fireEvent.click(screen.getByRole('button', { name: 'Create' }))
-    expect((await screen.findByRole('alert')).textContent).toContain(
-      'You already have a setlist called F.'
+    await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    const keep = screen.getByRole('button', { name: 'Keep' })
+    await waitFor(() => expect(document.activeElement).toBe(keep))
+    // Keep is the last button in the row, which is where Delete was.
+    const buttons = [...document.querySelectorAll('.open-acts button')]
+    expect(buttons[buttons.length - 1]).toBe(keep)
+    await fireEvent.click(document.activeElement as HTMLElement)
+    expect(api.setlistsDelete).not.toHaveBeenCalled()
+    // And the question is withdrawn.
+    expect(screen.queryByRole('button', { name: /charts stay/ })).toBeNull()
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete' }))
     )
   })
 
-  it('says so when the list itself could not be read, rather than claiming there are none', async () => {
-    stubBridge({ setlistsList: vi.fn().mockRejectedValue(new Error('The catalog is closed')) })
+  it('withdraws the question when another setlist is opened', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong']), list('b', 'Encores')])
+    const api = stubBridge({ setlistsDelete: vi.fn().mockResolvedValue([]) })
     render(Setlists)
+    await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    await fireEvent.click(screen.getByRole('button', { name: /Encores/ }))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Encores' })).toBeTruthy())
+    // Encores was never asked about, so it offers the first press and not the second.
+    expect(screen.queryByRole('button', { name: /charts stay/ })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeTruthy()
+    // Nor is Friday night still armed on the way back.
+    await fireEvent.click(screen.getByRole('button', { name: /Friday night/ }))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Friday night' })).toBeTruthy())
+    expect(screen.queryByRole('button', { name: /charts stay/ })).toBeNull()
+    expect(api.setlistsDelete).not.toHaveBeenCalled()
+  })
+
+  it('opens the next setlist once one is deleted', async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong']), list('b', 'Encores', ['Painkiller'])])
+    stubBridge({
+      setlistsDelete: vi.fn().mockResolvedValue([list('b', 'Encores', ['Painkiller'])])
+    })
+    render(Setlists)
+    await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete Friday night, charts stay' }))
+    await waitFor(() => expect(rowTitles()).toEqual(['Painkiller']))
+    expect(document.querySelectorAll('.lists .card')).toHaveLength(1)
+  })
+
+  it("shows main's refusal and deletes nothing from the screen", async () => {
+    setlists.set([list('a', 'Friday night', ['Everlong'])])
+    stubBridge({ setlistsDelete: vi.fn().mockRejectedValue(new Error('The catalog is closed')) })
+    render(Setlists)
+    await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete Friday night, charts stay' }))
     expect((await screen.findByRole('alert')).textContent).toContain('The catalog is closed')
+    expect(document.querySelectorAll('.lists .card')).toHaveLength(1)
   })
 })
