@@ -1056,7 +1056,7 @@ describe('an import and the library watcher', () => {
         dir: tmpDir('art'),
         encode: (d) => d
       })
-      expect(summary).toEqual({ found: 11, failed: 0 })
+      expect(summary).toEqual({ found: 11, failed: 0, failedCharts: [] })
       expect(stamps()).toEqual(before)
     } finally {
       await watcher.stop()
