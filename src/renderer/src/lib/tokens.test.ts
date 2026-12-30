@@ -145,12 +145,12 @@ describe('components use the scale', () => {
   })
 
   /**
-   * Tracking has two deliberate survivors, and they are allowed BY NAME rather than by a
-   * blanket exemption: the Sidebar wordmark at 0.14em and Home's lone mono status word at
-   * 0.1em. Both carry a comment where they are declared. Anything else reaching for a raw
-   * `em` value should be using --ls-caps.
+   * Tracking has one deliberate survivor, and it is allowed BY NAME and not by a blanket
+   * exemption: the Sidebar wordmark at 0.14em, which carries a comment where it is declared.
+   * Home's lone mono status word at 0.1em was the other and went with the page it was on.
+   * Anything else reaching for a raw `em` value should be using --ls-caps.
    */
-  it('keeps raw letter-spacing to the two documented exceptions', () => {
+  it('keeps raw letter-spacing to the one documented exception', () => {
     const found: string[] = []
     for (const file of sourceFiles) {
       const name = file.split('/').pop()
@@ -159,7 +159,7 @@ describe('components use the scale', () => {
         if (m) found.push(`${name} ${m[1]}`)
       }
     }
-    expect(found.sort()).toEqual(['Home.svelte 0.1em', 'Sidebar.svelte 0.14em'])
+    expect(found.sort()).toEqual(['Sidebar.svelte 0.14em'])
   })
 
   /**
@@ -959,19 +959,19 @@ describe('themes: nothing escapes the tokens', () => {
 describe('themes: the surfaces that stay dark', () => {
   /**
    * The note highway is drawn by a renderer that clears to black and paints its floor from
-   * Violet's steps, and Home's hero is the accent gradient with white type on it. Neither
-   * follows the theme, and what keeps the tokens inside them Violet's is one class in the
-   * markup. jsdom cannot show that the class works; it can show that it is there, which is the
-   * part a refactor removes.
+   * Violet's steps. It does not follow the theme, and what keeps the tokens inside it Violet's
+   * is one class in the markup. jsdom cannot show that the class works; it can show that it is
+   * there, which is the part a refactor removes.
    *
-   * Mutation: taking `fixed-dark` off the hero fails this, and in the app turns the hero's
-   * primary button into a dark slab whose hover hides its own label on a Light window.
+   * Home's hero was the third surface here: the accent gradient with white type on it. Home has
+   * no hero now and every surface on it follows the theme, so it is no longer listed.
+   *
+   * Mutation: taking `fixed-dark` off the highway fails this.
    */
-  it('marks the highway, the chart page screen and the hero as fixed-dark', () => {
+  it('marks the highway and the chart page screen as fixed-dark', () => {
     expect(FIXED_DARK).toBe('fixed-dark')
     const read = (name: string): string => readFileSync(join(COMPONENTS_DIR, name), 'utf8')
     expect(read('Highway.svelte')).toMatch(/<svg\s+class="highway fixed-dark \{state\}"/)
     expect(read('PreviewPane.svelte')).toMatch(/<div class="screen fixed-dark">/)
-    expect(read('Home.svelte')).toMatch(/<section class="hero fixed-dark"/)
   })
 })
