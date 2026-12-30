@@ -41,10 +41,9 @@
  *               both ways and reads back what the strike line computes to, which is the only
  *               place that claim can be checked: jsdom loads no stylesheet and the source test
  *               beside the component can only say the rules are written down.
- *   transport   The row under it, which is the transport a user can actually reach: the player
- *               bar cedes its own whenever a viewport is registered, and a preview can only live
- *               inside one. A time either side of the track costs the track its width, and the
- *               handle is a zero-height box translated by a percentage of its own width, which
+ *   transport   The row under it, which is the transport beside the thing it drives; the player
+ *               bar carries one too, and both are live. A time either side of the track costs
+ *               the track its width, and the handle is a zero-height box translated by a percentage of its own width, which
  *               is a thing that is off by half a handle the moment somebody centres it
  *               differently and a thing no jsdom test can see.
  *
@@ -397,19 +396,36 @@ const PANEL = `(() => {
       if (!frame || !holder || !svg) return null
       // The frame's CONTENT box, not its border box: the still lane is inset inside the 1px
       // border, and comparing against the outer edge reports a two-pixel gap that is the border.
-      const f = { width: frame.clientWidth, height: frame.clientHeight }
+      const outer = frame.getBoundingClientRect()
+      const f = {
+        left: outer.left + frame.clientLeft,
+        top: outer.top + frame.clientTop,
+        width: frame.clientWidth,
+        height: frame.clientHeight
+      }
       const g = svg.getBoundingClientRect()
       const strike = svg.querySelector('.strike').getBoundingClientRect()
       const frets = [...svg.querySelectorAll('.fret')].map((el) => el.getBoundingClientRect())
+      // Everything below is against the FRAME, which is what a user sees. The drawing is laid
+      // out in a box more than twice the frame's height and hung so the frame clips it (see
+      // highwayCrop in highway.ts), so the drawing's own box says where nothing is on screen.
       return {
         faded: getComputedStyle(holder).opacity !== '1',
         state: svg.getAttribute('class'),
         frame: { w: round(f.width), h: round(f.height) },
-        covers: round(g.width) >= round(f.width) - 1 && round(g.height) >= round(f.height) - 1,
-        strikeDown: Math.round(((strike.top - g.top) / g.height) * 100),
+        box: { w: round(g.width), h: round(g.height) },
+        // The drawing reaches every edge of the frame: nothing of the frame's own ground shows.
+        covers:
+          g.left <= f.left + 0.5 &&
+          g.right >= f.left + f.width - 0.5 &&
+          g.top <= f.top + 0.5 &&
+          g.bottom >= f.top + f.height - 0.5,
+        strikeDown: Math.round(((strike.top + strike.height / 2 - f.top) / f.height) * 1000) / 10,
+        strikeSpan: Math.round((strike.width / f.width) * 1000) / 10,
         frets: frets.length,
-        leftGap: round(frets[0].left - g.left),
-        rightGap: round(g.right - frets[frets.length - 1].right),
+        leftGap: round(frets[0].left - f.left),
+        rightGap: round(f.left + f.width - frets[frets.length - 1].right),
+        bottomGap: round(f.top + f.height - Math.max(...frets.map((r) => r.bottom))),
         fret: { w: round(frets[0].width), h: round(frets[0].height) }
       }
     })(),
@@ -559,10 +575,10 @@ app.whenReady().then(async () => {
   )
   if (p.lane) {
     console.log(
-      `  lane          ${p.lane.state}, ${p.lane.faded ? 'FADED OUT' : 'drawn'} in a ${p.lane.frame.w}x${p.lane.frame.h} frame, ${p.lane.covers ? 'covers it' : 'LEAVES A GAP'}`
+      `  lane          ${p.lane.state}, ${p.lane.faded ? 'FADED OUT' : 'drawn'} in a ${p.lane.box.w}x${p.lane.box.h} box cropped by a ${p.lane.frame.w}x${p.lane.frame.h} frame, ${p.lane.covers ? 'covers it' : 'LEAVES A GAP'}`
     )
     console.log(
-      `                strike line ${p.lane.strikeDown}% down, ${p.lane.frets} frets of ${p.lane.fret.w}x${p.lane.fret.h}px, ${p.lane.leftGap}px clear at the left and ${p.lane.rightGap}px at the right`
+      `                strike line ${p.lane.strikeDown}% down the frame and ${p.lane.strikeSpan}% of its width, ${p.lane.frets} frets of ${p.lane.fret.w}x${p.lane.fret.h}px, ${p.lane.leftGap}px clear at the left, ${p.lane.rightGap}px at the right and ${p.lane.bottomGap}px under them`
     )
   }
   if (p.transport) {

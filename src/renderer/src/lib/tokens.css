@@ -668,6 +668,64 @@ body::after {
   color: var(--text-1);
   background: var(--surface-2);
 }
+/* Every tick box, drawn here once. The engine's own box is a white square in every theme, which
+   on the two dark ones is the brightest thing in a table of forty rows and says nothing. This
+   is the box in the surface's own step with the same hairline the inputs have, filled with the
+   accent once ticked. `accent-color` alone only ever coloured the ticked state.
+
+   The tick and the dash are the box's own `::after`, which Chromium draws on a checkbox once
+   its native appearance is off. Both are placed from the box's centre and not by its layout,
+   because a component may still size, place or re-display its box and the mark has to stay in
+   the middle of it either way. */
+input[type='checkbox'] {
+  appearance: none;
+  position: relative;
+  flex: none;
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid var(--border-hover);
+  border-radius: 4px;
+  background: var(--surface-1);
+  cursor: pointer;
+  transition:
+    background var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease);
+}
+input[type='checkbox']:hover {
+  border-color: var(--accent-hi);
+}
+input[type='checkbox']:checked,
+input[type='checkbox']:indeterminate {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+input[type='checkbox']:checked::after,
+input[type='checkbox']:indeterminate::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+}
+input[type='checkbox']:checked::after {
+  width: 8px;
+  height: 4px;
+  border-left: 2px solid var(--on-accent);
+  border-bottom: 2px solid var(--on-accent);
+  transform: translate(-50%, -70%) rotate(-45deg);
+}
+input[type='checkbox']:indeterminate::after {
+  width: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--on-accent);
+  transform: translate(-50%, -50%);
+}
+input[type='checkbox']:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;

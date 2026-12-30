@@ -6,6 +6,7 @@
     type SetlistEntry
   } from '../../../../shared/setlists'
   import type { ChartRecord } from '../../../../shared/schemas'
+  import Icon from './Icon.svelte'
   import { encore } from '../stores/bridge'
   import {
     createSetlist,
@@ -47,10 +48,17 @@
    * and the rail hand-off to the ones the library has.
    */
   let {
-    onSelectChart
+    onSelectChart,
+    onPlayAll
   }: {
     /** Hand a chart the library holds to the preview rail, as Installed and Explore do. */
     onSelectChart?: (target: ChartTarget) => void
+    /**
+     * Play the open setlist in its own order. Handed only the entries the library holds: an
+     * entry for a chart that was deleted or never downloaded has nothing to play, and the
+     * queue would only step over it. Optional, and with none passed the button is not drawn.
+     */
+    onPlayAll?: (charts: ChartRecord[]) => void
   } = $props()
 
   let openId = $state<string | null>(null)
@@ -71,6 +79,8 @@
    * these names", which is an ordinary thing for a setlist to contain.
    */
   let charts = $state<(ChartRecord | null)[]>([])
+  /** The open setlist's charts the library holds, in the setlist's order. */
+  const playable = $derived(charts.filter((record): record is ChartRecord => record !== null))
 
   const open = $derived($setlists.find((list) => list.id === openId) ?? null)
 
@@ -259,6 +269,17 @@
         {:else}
           <h2 class="s-open-name">{open.name}</h2>
           <div class="s-open-acts">
+            {#if onPlayAll && playable.length > 0}
+              <button
+                class="hairline play"
+                title={playable.length === open.entries.length
+                  ? 'Play this setlist in order'
+                  : `Play the ${playable.length} of ${open.entries.length} that are in your library, in order`}
+                onclick={() => onPlayAll(playable)}
+              >
+                <Icon name="play" size={12} />Play all
+              </button>
+            {/if}
             <button
               class="hairline"
               onclick={() => {
@@ -575,6 +596,24 @@
     padding: 0 10px;
     cursor: pointer;
     white-space: nowrap;
+  }
+  /* The one button in the row that does the setlist's job and not its housekeeping. */
+  .hairline.play {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border-color: transparent;
+    background: var(--accent-grad);
+    color: var(--on-accent);
+    font-weight: 600;
+  }
+  /* Brighter and not a lighter fill, as the Library's own primary button does: the lighter step
+     of the accent is too pale for the text on it. */
+  .hairline.play:hover:not(:disabled) {
+    border-color: transparent;
+    background: var(--accent-grad);
+    color: var(--on-accent);
+    filter: brightness(1.12);
   }
   .hairline:hover:not(:disabled) {
     border-color: var(--border-2);

@@ -4,7 +4,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChartRecordSchema, type ChartRecord } from '../../../../shared/schemas'
 import type { LyricLinesResult } from '../../../../main/catalog/lyric-lines'
 import { get } from 'svelte/store'
-import { nowPlaying, progress } from '../stores/preview-controller'
+import {
+  nowPlaying,
+  playerState,
+  previewHost,
+  progress,
+  viewportOwner
+} from '../stores/preview-controller'
+import { LANE_CROP_STYLE } from '../preview/lane-skin'
 import type { ChartTarget } from './Home.svelte'
 import { TAGGED_CHARTER, TAGGED_CHARTER_TEXT } from '../../../../../test/helpers/marked-up-names'
 import PreviewPane from './PreviewPane.svelte'
@@ -44,6 +51,8 @@ const LINES: LyricLinesResult = {
 afterEach(() => {
   nowPlaying.set(null)
   progress.set(null)
+  playerState.set('idle')
+  previewHost.set(null)
   vi.unstubAllGlobals()
 })
 
@@ -256,6 +265,99 @@ describe('PreviewPane draws the still highway with nothing playing', () => {
     await tick()
 
     expect(document.querySelector('.stage .rest')?.classList.contains('gone')).toBe(true)
+  })
+
+  /**
+   * The crop, which is what makes the lane fill the frame. The player and the still lane are
+   * laid out in one box, taller than the frame and hung so the frame clips it, and the frame is
+   * the dark surface it is in every theme. `scripts/measure-lane-skin.mjs` reads the pixels;
+   * this is that both boxes are the cropped one, so pressing Play swaps like for like.
+   */
+  it('lays the player and the still lane out in the one cropped box, in a frame that stays dark', () => {
+    renderPane(localRecord())
+    const frame = document.querySelector('.stage .screen') as HTMLElement
+
+    expect(frame.classList.contains('fixed-dark')).toBe(true)
+    expect(frame.querySelector('.viewport')?.getAttribute('style')).toBe(LANE_CROP_STYLE)
+    expect(frame.querySelector('.rest')?.getAttribute('style')).toBe(LANE_CROP_STYLE)
+  })
+
+  // The lane that waits is the lane that arrives: a chart whose only part is drums is drawn as
+  // four lanes before Play and four after it.
+  it('draws the lane of the instrument its select is on', () => {
+    renderPane(localRecord({ diffDrums: 5 }))
+    expect(document.querySelectorAll('.stage .rest svg.highway .lane')).toHaveLength(4)
+  })
+})
+
+/**
+ * Whose preview is loaded, which stopped being the same question as whether one is.
+ *
+ * The pane registers its viewport when it mounts and used to read every controller store as its
+ * own from then on. The chart panel beside it can take the preview by pressing Play, and so can
+ * a queue starting in the player bar. Either way `viewportOwner` stops being this pane's
+ * element, and a pane that went on reading the stores would fade its still lane out over an
+ * empty box and run its scrubber for a chart it is not showing.
+ */
+describe('PreviewPane knows when the preview that is loaded is not its own', () => {
+  const playButton = (): HTMLElement =>
+    screen.getByRole('button', { name: /^(Play|Pause) preview$/ })
+
+  /** A chart playing somewhere that is not this pane. `owner` is null for the player bar. */
+  async function elsewhere(owner: HTMLElement | null): Promise<void> {
+    viewportOwner.set(owner)
+    previewHost.set(owner === null ? 'bar' : 'surface')
+    nowPlaying.set({ title: 'Other', artist: 'Someone', artUrl: null, track: 'Hard Bass' })
+    playerState.set('playing')
+    progress.set({ percent: 42, currentMs: 42_000, totalMs: 100_000 })
+    await tick()
+  }
+
+  it('holds the viewport from the moment it mounts', () => {
+    renderPane(localRecord())
+    expect(get(viewportOwner)).toBe(document.querySelector('.stage .viewport'))
+  })
+
+  it.each([
+    ['a queue playing in the player bar', null],
+    ['the chart panel', document.createElement('div')]
+  ])('keeps its still lane and its Play while %s has the preview', async (_, owner) => {
+    renderPane(localRecord())
+    await elsewhere(owner)
+
+    expect(document.querySelector('.stage .rest')?.classList.contains('gone')).toBe(false)
+    expect(playButton().getAttribute('aria-label')).toBe('Play preview')
+    expect(
+      [...document.querySelectorAll('.stage .transport .time')].map((e) => e.textContent)
+    ).toEqual(['0:00', '0:00'])
+    expect(document.querySelector('.stage .state')?.textContent).toBe('IDLE')
+    // Fullscreen is the loaded player's, and the loaded player is not here.
+    expect(
+      (screen.getByRole('button', { name: 'Toggle fullscreen preview' }) as HTMLButtonElement)
+        .disabled
+    ).toBe(true)
+  })
+
+  it('takes the viewport back when its own Play is pressed', async () => {
+    vi.stubGlobal('encore', {
+      chartLyricLines: () => Promise.resolve(LINES),
+      chartReadFiles: () => Promise.resolve([])
+    })
+    render(PreviewPane, { props: { target: localRecord(), instruments: [] } })
+    const own = document.querySelector('.stage .viewport')
+    await elsewhere(null)
+    expect(get(viewportOwner)).toBeNull()
+
+    await fireEvent.click(playButton())
+
+    await waitFor(() => {
+      if (get(viewportOwner) !== own) throw new Error('the pane has not taken the viewport back')
+    })
+    // And what it then opened is its own chart, not the one that was playing elsewhere.
+    await waitFor(() => {
+      if (get(nowPlaying)?.title !== 'YYZ') throw new Error('the pane has not opened its chart')
+    })
+    expect(get(previewHost)).toBe('surface')
   })
 })
 
