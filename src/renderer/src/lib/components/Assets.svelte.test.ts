@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChartRecordSchema, defaultSettings, type ChartRecord } from '../../../../shared/schemas'
+import { assetJobs } from '../stores/assets'
 import { settings } from '../stores/settings'
 import { TAGGED_CHARTER, TAGGED_CHARTER_TEXT } from '../../../../../test/helpers/marked-up-names'
 import Assets from './Assets.svelte'
@@ -38,6 +39,7 @@ function renderAssets(rows: ChartRecord[]): void {
 afterEach(() => {
   vi.unstubAllGlobals()
   settings.set(defaultSettings())
+  assetJobs.set(new Map())
 })
 
 /** `onMount` fetches the list on a microtask, so the first paint has no rows in it. */
@@ -127,10 +129,11 @@ describe('Asset Studio chart row', () => {
   /**
    * The narrow layout only fits because the inspector gives width back, and how much it gives
    * back is load-bearing rather than cosmetic. The pills line spans `1fr + gap + need`, so it
-   * is what `.detail` leaves over: measured, 360px left it at exactly 269.0px against a 271.0px
-   * worst case, a 2px clip on the one element the row exists to state correctly. 344px puts it
-   * at 285.0px. Pinned to the number, not just to the selector's presence, because widening
-   * `.detail` again is precisely the edit that would silently reintroduce the clip.
+   * is what `.detail` leaves over: measured at the 960px window minimum it is 297.0px with
+   * `.detail` at 344px, against a 274.5px worst case, and at 400px it would be 241.0px, a clip
+   * on the one element the row exists to state correctly. Pinned to the number, not just to the
+   * selector's presence, because widening `.detail` again is precisely the edit that would
+   * silently reintroduce the clip.
    */
   it('narrows the inspector in the same block that stacks the row', () => {
     expect(narrowLayoutSelectors()).toContain('detail')
@@ -179,5 +182,346 @@ describe('Asset Studio names written in Clone Hero markup', () => {
     await fireEvent.click(await firstRow())
     expect(document.querySelector('.d-title')?.textContent?.trim()).toBe('YYZ')
     expect(document.querySelector('.d-artist')?.textContent?.trim()).toBe(TAGGED_CHARTER_TEXT)
+  })
+})
+
+/**
+ * The view opened on a Library selection. What every test here is really about is one sentence:
+ * nothing in a scoped view may reach a chart that was not handed to it.
+ *
+ * So the catalog in these tests always holds a chart nobody selected, and the stub would hand
+ * it to any query that asked. A view that went to the catalog for its list would draw it, and
+ * "Complete missing" would send it.
+ */
+describe('Asset Studio on a Library selection', () => {
+  const OUTSIDER = chart({ path: '/library/Outsider', name: 'Nobody ticked this' })
+  const needsAll = chart({ path: '/library/A', name: 'Alpha' })
+  const needsArt = chart({
+    path: '/library/B',
+    name: 'Bravo',
+    artist: 'Motörhead',
+    hasVideo: true,
+    hasBackground: true,
+    hasLyrics: true
+  })
+  const complete = chart({
+    path: '/library/C',
+    name: 'Charlie',
+    hasVideo: true,
+    hasAlbumArt: true,
+    hasBackground: true,
+    hasLyrics: true
+  })
+  const finished = (row: ChartRecord): ChartRecord => ({
+    ...row,
+    hasVideo: true,
+    hasAlbumArt: true,
+    hasBackground: true,
+    hasLyrics: true
+  })
+
+  interface Bridge {
+    catalogQuery: ReturnType<typeof vi.fn>
+    catalogCount: ReturnType<typeof vi.fn>
+    rescanCharts: ReturnType<typeof vi.fn>
+    assetCompleteCharts: ReturnType<typeof vi.fn>
+    assetBatchCancel: ReturnType<typeof vi.fn>
+  }
+
+  /** A catalog holding `library`, which every query is answered from whatever it asked. */
+  function bridge(library: ChartRecord[] = [OUTSIDER]): Bridge {
+    const stub = {
+      catalogQuery: vi.fn((): Promise<ChartRecord[]> => Promise.resolve(library)),
+      catalogCount: vi.fn((): Promise<number> => Promise.resolve(library.length)),
+      rescanCharts: vi.fn((paths: string[]): Promise<ChartRecord[]> =>
+        Promise.resolve(library.filter((c) => paths.includes(c.path)))
+      ),
+      assetCompleteCharts: vi.fn((): Promise<void> => Promise.resolve()),
+      assetBatchCancel: vi.fn((): Promise<void> => Promise.resolve()),
+      sidecarStatus: (): Promise<{ installed: boolean }> => Promise.resolve({ installed: false })
+    }
+    vi.stubGlobal('encore', stub)
+    return stub
+  }
+
+  const listed = (): string[] =>
+    [...document.querySelectorAll('.list .row .title')].map((t) => t.textContent?.trim() ?? '')
+  const banner = (): string =>
+    document.querySelector('.scope-note')?.textContent?.replace(/\s+/g, ' ').trim() ?? ''
+  const batchButton = (): HTMLButtonElement => {
+    const button = document.querySelector('.head-tools button')
+    if (!(button instanceof HTMLButtonElement)) throw new Error('no batch button in the header')
+    return button
+  }
+  /** What the batch job's progress channel would deliver, without a main process to send it. */
+  const batchIs = (status: 'running' | 'done' | 'canceled'): void =>
+    assetJobs.set(
+      new Map([
+        [
+          'asset-batch',
+          { jobId: 'asset-batch', kind: 'asset', phase: status, percent: 0, message: null, status }
+        ]
+      ])
+    )
+
+  it('lists only the selected charts that need something, and counts the rest', async () => {
+    const api = bridge()
+    render(Assets, { props: { scopeCharts: [needsAll, needsArt, complete] } })
+
+    await waitFor(() => expect(listed()).toEqual(['Alpha', 'Bravo']))
+    expect(banner()).toContain('Showing 3 charts from your Library selection')
+    expect(banner()).toContain('1 of 3 has everything')
+    // The row still says what that one chart is missing, not what the selection is.
+    const bravo = [...document.querySelectorAll('.list .row')][1]
+    expect(bravo.querySelector('.need')?.textContent?.trim()).toBe('1 MISSING')
+    // The list never came from the catalog, so the chart nobody ticked had no way in.
+    expect(api.catalogQuery).not.toHaveBeenCalled()
+  })
+
+  /**
+   * The test that matters most. Mutation-checked: with the scoped branch at the top of `load()`
+   * taken out, the list comes from the catalog and this fails on the chart nobody ticked. The
+   * two other ways such a chart could get in, an empty selection read as no selection and a
+   * whole-library answer landing late, each have a test of their own below, checked the same
+   * way.
+   */
+  it('hands Complete missing the selected charts and nothing outside them', async () => {
+    const api = bridge()
+    render(Assets, { props: { scopeCharts: [needsAll, needsArt, complete] } })
+    await waitFor(() => expect(listed()).toEqual(['Alpha', 'Bravo']))
+
+    expect(batchButton().textContent?.trim()).toBe('Complete missing (2)')
+    await fireEvent.click(batchButton())
+
+    expect(api.assetCompleteCharts).toHaveBeenCalledTimes(1)
+    expect(api.assetCompleteCharts).toHaveBeenCalledWith(['/library/A', '/library/B'])
+  })
+
+  it('treats an empty selection as a selection of nothing, never as the whole library', async () => {
+    const api = bridge()
+    render(Assets, { props: { scopeCharts: [] } })
+
+    expect(await screen.findByText('No charts in this selection.')).toBeTruthy()
+    expect(banner()).toContain('Showing 0 charts from your Library selection')
+    expect(listed()).toEqual([])
+    expect(batchButton().disabled).toBe(true)
+    // jsdom delivers a click to a disabled button where a browser would not, which makes this
+    // the handler asked directly: with nothing listed it has nothing to send.
+    await fireEvent.click(batchButton())
+    expect(api.assetCompleteCharts).not.toHaveBeenCalled()
+    expect(api.catalogQuery).not.toHaveBeenCalled()
+  })
+
+  it('says so when every selected chart already has everything', async () => {
+    const api = bridge()
+    render(Assets, { props: { scopeCharts: [complete, finished(needsAll)] } })
+
+    expect(
+      await screen.findByText('Nothing to do. Every chart in this selection has all four assets.')
+    ).toBeTruthy()
+    expect(banner()).toContain('2 of 2 have everything')
+    expect(batchButton().disabled).toBe(true)
+
+    // They were counted, not dropped: asking for all charts draws both.
+    await fireEvent.click(screen.getByRole('button', { name: 'All charts' }))
+    await waitFor(() => expect(listed()).toEqual(['Charlie', 'Alpha']))
+    expect(api.catalogQuery).not.toHaveBeenCalled()
+  })
+
+  it('counts a selected chart the catalog no longer holds, and stops listing it', async () => {
+    // The catalog has Alpha, with its assets filled in by the batch, and has lost Bravo.
+    const api = bridge([finished(needsAll), OUTSIDER])
+    render(Assets, { props: { scopeCharts: [needsAll, needsArt] } })
+    await waitFor(() => expect(listed()).toEqual(['Alpha', 'Bravo']))
+
+    await fireEvent.click(batchButton())
+    batchIs('running')
+    await waitFor(() => expect(batchButton().textContent?.trim()).toBe('Cancel batch'))
+    batchIs('done')
+
+    await waitFor(() => expect(banner()).toContain('1 no longer in your library'))
+    expect(api.rescanCharts).toHaveBeenCalledWith(['/library/A', '/library/B'])
+    expect(banner()).toContain('Showing 1 chart from your Library selection')
+    expect(banner()).toContain('1 of 1 has everything')
+    expect(listed()).toEqual([])
+    expect(api.catalogQuery).not.toHaveBeenCalled()
+  })
+
+  it('adds nothing for a chart a refresh answers about without being asked', async () => {
+    const api = bridge()
+    api.rescanCharts.mockImplementation(() => Promise.resolve([needsAll, needsArt, OUTSIDER]))
+    render(Assets, { props: { scopeCharts: [needsAll, needsArt] } })
+    await waitFor(() => expect(listed()).toEqual(['Alpha', 'Bravo']))
+
+    await fireEvent.click(batchButton())
+    batchIs('running')
+    await waitFor(() => expect(batchButton().textContent?.trim()).toBe('Cancel batch'))
+    batchIs('done')
+
+    await waitFor(() => expect(api.rescanCharts).toHaveBeenCalled())
+    await waitFor(() => expect(batchButton().textContent?.trim()).toBe('Complete missing (2)'))
+    expect(listed()).toEqual(['Alpha', 'Bravo'])
+  })
+
+  /**
+   * The race `loadSeq` exists for: the whole-library query is still out when a selection
+   * arrives, and its answer lands afterwards. Without the check that answer replaces the list,
+   * and the button under it would send a chart nobody selected.
+   */
+  it('drops a whole-library answer that lands after a selection has arrived', async () => {
+    const api = bridge()
+    let answer: (rows: ChartRecord[]) => void = () => {}
+    api.catalogQuery.mockImplementation(
+      () => new Promise<ChartRecord[]>((resolve) => (answer = resolve))
+    )
+    const { rerender } = render(Assets)
+    await waitFor(() => expect(api.catalogQuery).toHaveBeenCalledTimes(1))
+
+    await rerender({ scopeCharts: [needsAll] })
+    await waitFor(() => expect(listed()).toEqual(['Alpha']))
+    answer([OUTSIDER])
+    // Long enough for the late answer to have been applied, had it been going to be.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    expect(listed()).toEqual(['Alpha'])
+    await fireEvent.click(batchButton())
+    expect(api.assetCompleteCharts).toHaveBeenCalledWith(['/library/A'])
+  })
+
+  /**
+   * The inspector's Complete button and its three pickers write to whichever chart is open, so
+   * a chart left open from the whole library would be a way to change something outside the
+   * selection from inside it.
+   */
+  it('closes a chart that is open when a selection arrives without it', async () => {
+    bridge()
+    const { rerender } = render(Assets)
+    await fireEvent.click(await firstRow())
+    expect(document.querySelector('.d-title')?.textContent?.trim()).toBe('Nobody ticked this')
+
+    await rerender({ scopeCharts: [needsAll] })
+
+    await waitFor(() => expect(listed()).toEqual(['Alpha']))
+    expect(document.querySelector('.d-title')).toBeNull()
+    expect(document.querySelector('.detail button')).toBeNull()
+  })
+
+  it('completes one selected chart from the inspector, and only that one', async () => {
+    const api = bridge()
+    render(Assets, { props: { scopeCharts: [needsAll, needsArt] } })
+    await waitFor(() => expect(listed()).toEqual(['Alpha', 'Bravo']))
+
+    await fireEvent.click([...document.querySelectorAll('.list .row')][1])
+    await fireEvent.click(screen.getByRole('button', { name: 'Complete' }))
+
+    expect(api.assetCompleteCharts).toHaveBeenCalledTimes(1)
+    expect(api.assetCompleteCharts).toHaveBeenCalledWith(['/library/B'])
+  })
+
+  it('filters inside the selection with the chips and the search box', async () => {
+    const api = bridge()
+    render(Assets, { props: { scopeCharts: [needsAll, needsArt, complete] } })
+    await waitFor(() => expect(listed()).toEqual(['Alpha', 'Bravo']))
+
+    // Missing video: Bravo has one, so only Alpha is left.
+    await fireEvent.click(screen.getByRole('button', { name: 'Video' }))
+    await waitFor(() => expect(listed()).toEqual(['Alpha']))
+    await fireEvent.click(screen.getByRole('button', { name: 'Video' }))
+    await waitFor(() => expect(listed()).toEqual(['Alpha', 'Bravo']))
+
+    // The start of a word of the artist, typed without its accent, as the catalog would match.
+    const box = screen.getByRole('textbox', { name: 'Filter charts' })
+    await fireEvent.input(box, { target: { value: 'motor' } })
+    await waitFor(() => expect(listed()).toEqual(['Bravo']))
+    await fireEvent.input(box, { target: { value: 'nobody' } })
+    await waitFor(() => expect(listed()).toEqual([]))
+    expect(
+      screen.getByText(
+        'No charts in this selection match. Change the filters, or switch to All charts.'
+      )
+    ).toBeTruthy()
+    expect(api.catalogQuery).not.toHaveBeenCalled()
+  })
+
+  it('pages a large selection, and sends the first hundred of it and no more', async () => {
+    const api = bridge()
+    const many = Array.from({ length: 150 }, (_, i) =>
+      chart({ path: `/library/Many ${String(i).padStart(3, '0')}`, name: `Many ${i}` })
+    )
+    render(Assets, { props: { scopeCharts: many } })
+
+    await waitFor(() => expect(listed()).toHaveLength(100))
+    expect(batchButton().textContent?.trim()).toBe('Complete missing (100)')
+    await fireEvent.click(batchButton())
+    expect(api.assetCompleteCharts).toHaveBeenCalledWith(many.slice(0, 100).map((c) => c.path))
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    await waitFor(() => expect(listed()).toHaveLength(150))
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
+  })
+
+  it('counts a chart handed over twice once', async () => {
+    bridge()
+    render(Assets, { props: { scopeCharts: [needsAll, needsAll, complete] } })
+
+    await waitFor(() => expect(listed()).toEqual(['Alpha']))
+    expect(banner()).toContain('Showing 2 charts from your Library selection')
+  })
+
+  it('goes back to the whole library and tells its owner', async () => {
+    const api = bridge()
+    const onClearScope = vi.fn()
+    render(Assets, { props: { scopeCharts: [needsAll], onClearScope } })
+    await waitFor(() => expect(listed()).toEqual(['Alpha']))
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Show whole library' }))
+
+    await waitFor(() => expect(listed()).toEqual(['Nobody ticked this']))
+    expect(onClearScope).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('.scope-note')).toBeNull()
+    expect(api.catalogQuery).toHaveBeenCalledTimes(1)
+  })
+
+  it('goes back to the whole library for an owner that passed no callback', async () => {
+    bridge()
+    render(Assets, { props: { scopeCharts: [needsAll] } })
+    await waitFor(() => expect(listed()).toEqual(['Alpha']))
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Show whole library' }))
+
+    await waitFor(() => expect(listed()).toEqual(['Nobody ticked this']))
+    expect(document.querySelector('.scope-note')).toBeNull()
+  })
+})
+
+/** With no selection the view is what it was: its own query over the whole library. */
+describe('Asset Studio on the whole library', () => {
+  it('asks the catalog for charts missing any of the four, and draws no banner', async () => {
+    const catalogQuery = vi.fn((): Promise<ChartRecord[]> => Promise.resolve([chart()]))
+    const assetCompleteCharts = vi.fn((): Promise<void> => Promise.resolve())
+    vi.stubGlobal('encore', {
+      catalogQuery,
+      catalogCount: (): Promise<number> => Promise.resolve(1),
+      assetCompleteCharts,
+      sidecarStatus: (): Promise<{ installed: boolean }> => Promise.resolve({ installed: false })
+    })
+    render(Assets, { props: { scopeCharts: null } })
+    await firstRow()
+
+    expect(catalogQuery).toHaveBeenCalledTimes(1)
+    expect(catalogQuery).toHaveBeenCalledWith({
+      search: '',
+      offset: 0,
+      limit: 100,
+      missing: ['video', 'albumArt', 'background', 'lyrics'],
+      missingMode: 'any'
+    })
+    expect(document.querySelector('.scope-note')).toBeNull()
+
+    const button = document.querySelector('.head-tools button')
+    if (!(button instanceof HTMLButtonElement)) throw new Error('no batch button in the header')
+    expect(button.textContent?.trim()).toBe('Complete missing (1)')
+    await fireEvent.click(button)
+    expect(assetCompleteCharts).toHaveBeenCalledWith([CHART_PATH])
   })
 })
