@@ -6,20 +6,12 @@
  * renderer draws the snapshot below and never sees a path it did not get from the catalog.
  */
 
-/**
- * The three shapes an import reads, and the only three.
- *
- * `.7z` and `.rar` are not here because nothing in Encore can open either: both need 7-Zip,
- * which Encore does not ship. They are named in `IMPORT_UNSUPPORTED` so the refusal can say why
- * instead of calling a 7z file "not a chart".
- */
-export type ImportShape = 'folder' | 'sng' | 'zip'
+/** The shapes an import reads: a folder, and files by their extension. */
+export type ImportShape = 'folder' | ImportFileShape
 
 /** File extensions the file picker offers, without the dot. Folders are picked separately. */
-export const IMPORT_FILE_EXTENSIONS = ['zip', 'sng'] as const
-
-/** Archive formats a user is likely to try that Encore cannot open, without the dot. */
-export const IMPORT_UNSUPPORTED = ['7z', 'rar'] as const
+export const IMPORT_FILE_EXTENSIONS = ['zip', '7z', 'rar', 'sng'] as const
+export type ImportFileShape = (typeof IMPORT_FILE_EXTENSIONS)[number]
 
 /**
  * What the drop surface and the import dialog say they take.
@@ -27,28 +19,22 @@ export const IMPORT_UNSUPPORTED = ['7z', 'rar'] as const
  * Written once because the surface, the dialog and the tests all quote it, and because it is a
  * promise: a format named here is one `importShapeOf` accepts. A test holds the two together.
  */
+export const IMPORT_FORMATS = 'A .zip, .7z, .rar or .sng file, or a chart folder'
 export const IMPORT_ACCEPTS =
-  'Drop a .zip, a .sng or a chart folder anywhere on this window to import it'
+  'Drop a .zip, .7z, .rar or .sng file, or a chart folder, anywhere on this window to import it'
 export const IMPORT_CHECKED = 'Checked for problems on the way in'
-export const IMPORT_NOT_YET =
-  'Encore cannot open .7z or .rar archives. Unpack one first and drop the folder it makes.'
 
 /**
- * Which shape a FILE is, by its name, or why it is none.
+ * Which shape a FILE is, by its name, or null for one an import does not take.
  *
  * By extension and not by content: the reader that opens it is what decides whether a `.zip`
  * really is one, and it says so in its own words when it is not. A folder never comes through
  * here, because whether a path is a folder is a question for the filesystem.
  */
-export function importShapeOf(
-  fileName: string
-): { shape: 'sng' | 'zip' } | { shape: null; unsupported: string | null } {
-  const dot = fileName.lastIndexOf('.')
-  const extension = dot === -1 ? '' : fileName.slice(dot + 1).toLowerCase()
-  if (extension === 'sng') return { shape: 'sng' }
-  if (extension === 'zip') return { shape: 'zip' }
-  const known = (IMPORT_UNSUPPORTED as readonly string[]).includes(extension)
-  return { shape: null, unsupported: known ? extension : null }
+export function importShapeOf(fileName: string): ImportFileShape | null {
+  const extension = fileName.slice(fileName.lastIndexOf('.') + 1).toLowerCase()
+  if (!fileName.includes('.')) return null
+  return IMPORT_FILE_EXTENSIONS.find((known) => known === extension) ?? null
 }
 
 /** What happened to one chart. Three outcomes, as the import report promises them. */
@@ -216,7 +202,7 @@ export const IMPORT_MAX_PATHS = 5000
  * Which system dialog an import opens.
  *
  * Two, because no platform but macOS has one dialog that selects files and folders together:
- * on Windows and Linux a dialog asked for both shows folders only. `files` offers `.zip` and
- * `.sng`; `folder` offers folders, each of which may be one chart or a pack of them.
+ * on Windows and Linux a dialog asked for both shows folders only. `files` offers the
+ * extensions above; `folder` offers folders, each of which may be one chart or a pack of them.
  */
 export type ImportPickKind = 'files' | 'folder'

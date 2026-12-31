@@ -35,6 +35,8 @@ release.
   you own and what you have never played.
 - When nobody has charted an artist, Encore can wait for them. It looks each time it starts and
   marks Discover when there is a chart.
+- `.7z` and `.rar` files can be dropped on the window or picked, like a `.zip`. Ones over 1.5 GB,
+  split into parts or with a password have to be unpacked first.
 - Ctrl , (Cmd , on macOS) opens Settings.
 - An update can take the place of the chart you have. Replace mine downloads the version on Chorus,
   checks that it is the one Chorus listed, moves your copy to the Trash and puts the new one in the
@@ -49,6 +51,7 @@ release.
 - Home opens on what to play: what you played last, your goals, and new songs picked for you. The
   four tiles are gone. Charts that need fixing and updates are links at the top, shown only when
   there are any.
+- Surprise me leaves out songs you already have from another charter.
 - Error messages no longer start with the name of an internal call.
 - Discover is second in the sidebar, so Ctrl 2 to Ctrl 9 each open the view one row further down and
   Settings no longer has a digit.

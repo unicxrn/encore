@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   EMPTY_IMPORT_SNAPSHOT,
   IMPORT_ACCEPTS,
+  IMPORT_FORMATS,
   type ImportChartResult,
   type ImportSnapshot,
   type ImportSource
@@ -106,10 +107,8 @@ describe('ImportSurface while a file is dragged over the window', () => {
     drag('dragenter', document.body, FILES)
     await waitFor(() => expect(overlay()).not.toBeNull())
     expect(overlay()?.textContent).toContain('Drop to import')
-    expect(overlay()?.textContent).toContain('A .zip, a .sng or a chart folder.')
+    expect(overlay()?.textContent).toContain(`${IMPORT_FORMATS}.`)
     expect(overlay()?.textContent).toContain('Checked for problems on the way in.')
-    // And says what it does not take, before the drop and not after it.
-    expect(overlay()?.textContent).toContain('cannot open .7z or .rar')
   })
 
   it('claims the drag, which is what makes the window somewhere a file can be dropped', () => {
@@ -312,7 +311,7 @@ describe('the import dialog', () => {
     const root = show(EMPTY_IMPORT_SNAPSHOT)
     await screen.findByRole('dialog')
     expect(root.querySelector('.accepts')?.textContent).toBe(`${IMPORT_ACCEPTS}.`)
-    await fireEvent.click(screen.getByRole('button', { name: 'Choose .zip or .sng files' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Choose files' }))
     expect(api.importPick).toHaveBeenLastCalledWith('files')
     await fireEvent.click(screen.getByRole('button', { name: 'Choose a folder' }))
     expect(api.importPick).toHaveBeenLastCalledWith('folder')
@@ -331,7 +330,7 @@ describe('the import dialog', () => {
           id: 5,
           name: 'e.7z',
           status: 'refused',
-          message: 'Encore cannot open .7z archives.'
+          message: 'It is password protected.'
         }),
         source({
           id: 6,
@@ -354,7 +353,7 @@ describe('the import dialog', () => {
     ])
     expect(lines(root, '.source-name')).toEqual(['a.zip', 'b.zip', 'c', 'd', 'e.7z', 'f', 'g'])
     expect(lines(root, '.source-message')).toEqual([
-      'Encore cannot open .7z archives.',
+      'It is password protected.',
       'Canceled. Nothing from it was imported.'
     ])
     for (const raw of ['queued', 'running', 'placing', 'refused', 'done']) {

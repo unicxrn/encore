@@ -1,5 +1,6 @@
 <script lang="ts" module>
   import type { ChartData } from '../api/enchor'
+  import { IMPORT_FORMATS } from '../../../../shared/import'
   import type { ChartRecord } from '../../../../shared/schemas'
 
   /**
@@ -508,7 +509,7 @@
           >
           <span class="way-text">
             <span class="way-title">Import a file</span>
-            <span class="way-sub">A .zip, a .sng or a chart folder</span>
+            <span class="way-sub">{IMPORT_FORMATS}</span>
           </span>
         </button>
       </div>

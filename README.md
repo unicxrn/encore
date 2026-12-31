@@ -38,7 +38,7 @@ Encore reads the chart folders you already have, in both shapes Clone Hero uses:
 
 A preview player draws the note highway and plays a selection or a setlist as a queue. The command
 palette (Ctrl K) searches the library and runs any command. Charts you already have can be imported
-by dropping a folder, a `.sng` or a `.zip` on the window. There are three themes, and Encore can
+by dropping a folder, a `.sng`, a `.zip`, a `.7z` or a `.rar` on the window. There are three themes, and Encore can
 start Clone Hero or YARG.
 
 ### Repairs that cannot break multiplayer

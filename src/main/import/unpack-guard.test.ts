@@ -42,6 +42,7 @@ async function importWith(write: (dest: string) => void): Promise<{
   const source = join(tmpDir('unpack-guard-drop'), 'chart.sng')
   writeFileSync(source, chartSng(SPEC))
   const importer = new ChartImporter({
+    archiveWorker: '',
     db: openCatalog(join(tmpDir('unpack-guard-db'), 'catalog.db')),
     settings: () => ({
       libraryFolders: [{ path: library, isDefault: true }],

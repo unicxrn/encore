@@ -1,6 +1,7 @@
 import { lstatSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { buildArchiveWorker, make7z } from '../../../test/helpers/make-packed'
 import { makeZip, text } from '../../../test/helpers/make-zip'
 import { tmpDir } from '../../../test/helpers/tmp'
 import { ImportRefused } from './refusal'
@@ -22,6 +23,7 @@ vi.mock('./entry-name', () => ({
 }))
 
 const { extractZip } = await import('./zip')
+const { PackedArchive } = await import('./archive')
 
 function everything(root: string): string[] {
   const out: string[] = []
@@ -77,5 +79,20 @@ describe('MUTATION: extraction with the name check broken', () => {
     await expect(
       extractZip(zipPath, dest, { limits: { maxEntries: 100, maxTotalBytes: 1024 * 1024 } })
     ).rejects.toThrow(/EEXIST/)
+  })
+
+  it('holds for a .7z as well', async () => {
+    const outer = tmpDir('second-guard')
+    const dest = join(outer, 'dest')
+    mkdirSync(dest)
+    const path = join(tmpDir('second-guard-src'), 'climb.7z')
+    writeFileSync(path, make7z([{ name: '../escaped.txt', data: text('outside') }]))
+    const archive = await PackedArchive.open(path, {
+      limits: { maxEntries: 100, maxTotalBytes: 1024 * 1024 },
+      workerFile: await buildArchiveWorker()
+    })
+    await expect(archive.extract(dest)).rejects.toMatchObject({ code: 'escapes' })
+    await archive.close()
+    expect(everything(outer)).toEqual(['dest'])
   })
 })

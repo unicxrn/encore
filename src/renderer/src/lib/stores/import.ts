@@ -77,7 +77,7 @@ export async function importDropped(files: readonly File[]): Promise<void> {
 /**
  * Open a system dialog and import what is chosen.
  *
- * `files` offers .zip and .sng, `folder` offers folders; they are two dialogs because only
+ * `files` offers archives and .sng, `folder` offers folders; they are two dialogs because only
  * macOS has one that does both. The import dialog opens once something was chosen, and stays
  * as it was when the system dialog was dismissed.
  */

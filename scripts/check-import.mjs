@@ -31,9 +31,9 @@
  *              takes no pointer events, and does not outlive a drag that ended without a
  *              `dragleave`. That a real drag leaving the window sends one is not something the
  *              protocol reproduces, so that path rests on the component's own tests.
- *   drop       Six things dropped at once ONTO THE SEARCH FIELD: a chart folder, a zip of two
- *              charts, a .sng, an archive with a traversal entry, a zip of photographs, and a
- *              .7z. Three sources import, three are turned away with a sentence each, the field
+ *   drop       Seven things dropped at once ONTO THE SEARCH FIELD: a chart folder, a zip of two
+ *              charts, a .sng, a .7z, a .rar, an archive with a traversal entry and a zip of
+ *              photographs. Five sources import, two are turned away with a sentence each, the field
  *              keeps its text, the window does not navigate, and nothing exists outside the
  *              library that did not before.
  *   catalog    The imported charts are rows the app's own catalog query returns, with no scan
@@ -162,6 +162,7 @@ async function launch() {
   }
   const charts = await helper('import-charts.ts')
   const { makeZip, text } = await helper('make-zip.ts')
+  const { make7z, makeRar } = await helper('make-packed.ts')
 
   const spec = (name, version) => ({
     name,
@@ -180,7 +181,8 @@ async function launch() {
     sng: path.join(dirs.drop, 'loose.sng'),
     hostile: path.join(dirs.drop, 'hostile.zip'),
     photos: path.join(dirs.drop, 'photos.zip'),
-    sevenZip: path.join(dirs.drop, 'pack.7z')
+    sevenZip: path.join(dirs.drop, 'pack.7z'),
+    rar: path.join(dirs.drop, 'pack.rar')
   }
   fs.writeFileSync(
     dropped.pack,
@@ -195,7 +197,8 @@ async function launch() {
     ])
   )
   fs.writeFileSync(dropped.photos, makeZip([{ name: 'beach.jpg', data: new Uint8Array(900) }]))
-  fs.writeFileSync(dropped.sevenZip, 'not really a 7z, and it does not matter')
+  fs.writeFileSync(dropped.sevenZip, make7z(charts.chartZipEntries('One', spec('Seven One', 7))))
+  fs.writeFileSync(dropped.rar, makeRar(charts.chartZipEntries('One', spec('Rar One', 8))))
 
   const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version
   fs.writeFileSync(
@@ -512,7 +515,7 @@ function inside() {
       )
       check(
         /Drop to import/.test(overlay.text) &&
-          /\.zip, a \.sng or a chart folder/.test(overlay.text),
+          /\.zip, \.7z, \.rar or \.sng file, or a chart folder/.test(overlay.text),
         'overlay: says what it takes',
         overlay.text
       )
@@ -542,8 +545,8 @@ function inside() {
     const byName = Object.fromEntries(first.sources.map((s) => [s.name, s]))
     const codesOf = (name) => (byName[name]?.charts ?? []).map((c) => c.code).join(',')
     check(
-      first.sources.length === 6,
-      'drop: all six dropped things reached main',
+      first.sources.length === 7,
+      'drop: all seven dropped things reached main',
       `${first.sources.length}`
     )
     check(
@@ -569,13 +572,17 @@ function inside() {
       'drop: the zip with no chart in it was refused, and says why',
       byName['photos.zip']?.message
     )
-    check(
-      byName['pack.7z']?.status === 'refused' && /cannot open \.7z/.test(byName['pack.7z'].message),
-      'drop: the .7z was refused, and says why',
-      byName['pack.7z']?.message
-    )
+    for (const name of ['pack.7z', 'pack.rar']) {
+      check(
+        codesOf(name) === 'imported',
+        `drop: the chart in ${name} imported`,
+        codesOf(name) || byName[name]?.message
+      )
+    }
     const expected = [
       'Import Check Band - Folder One (Checker)',
+      'Import Check Band - Rar One (Checker)',
+      'Import Check Band - Seven One (Checker)',
       'Import Check Band - Sng One (Checker).sng',
       'Import Check Band - Zip One (Checker)',
       'Import Check Band - Zip Two (Checker)',
@@ -583,7 +590,7 @@ function inside() {
     ]
     check(
       JSON.stringify(landed()) === JSON.stringify(expected),
-      'drop: the library holds exactly the four new charts and the one it had',
+      'drop: the library holds exactly the six new charts and the one it had',
       landed().join(' | ')
     )
     const staging = path.join(spec.library, '.encore-tmp')
@@ -617,7 +624,9 @@ function inside() {
       .map((row) => row.name)
       .sort()
     check(
-      ['Folder One', 'Sng One', 'Zip One', 'Zip Two'].every((n) => names.includes(n)),
+      ['Folder One', 'Rar One', 'Seven One', 'Sng One', 'Zip One', 'Zip Two'].every((n) =>
+        names.includes(n)
+      ),
       'catalog: every imported chart is a row the app can query, with no scan asked for',
       names.join(', ')
     )
@@ -641,9 +650,9 @@ function inside() {
       check(dialog.inside, 'dialog: sits inside the window at 1280x800')
       check(!dialog.sideways, 'dialog: nothing in it pushes it wider than its card')
       check(
-        dialog.statuses.filter((s) => s === '1 imported').length === 2 &&
+        dialog.statuses.filter((s) => s === '1 imported').length === 4 &&
           dialog.statuses.includes('2 imported') &&
-          dialog.statuses.filter((s) => s === 'Not imported').length === 3,
+          dialog.statuses.filter((s) => s === 'Not imported').length === 2,
         'dialog: says what became of each dropped thing',
         dialog.statuses.join(' | ')
       )

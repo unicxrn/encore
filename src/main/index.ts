@@ -1276,6 +1276,7 @@ function wireIpc(): {
     // already current by then, and that rescan's terminal event is what the views redraw on.
     ...chartImportHandlers({
       db,
+      archiveWorker: join(__dirname, 'archive-worker.js'),
       // Read per batch, like every writer's library folders.
       settings: () => loadSettings(settingsPath),
       art: { dir: artDir, encode: encodeAlbumArt },
