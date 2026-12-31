@@ -17,7 +17,7 @@
  * The sidebar is a fixed 212px column with 10px of padding either side, which leaves 192px for a
  * row, and a row is a glyph, a gap, a label and sometimes a figure. The questions:
  *
- *   visible    How many of the eight nav rows are WHOLLY on screen before anyone scrolls, and
+ *   visible    How many of the nine nav rows are WHOLLY on screen before anyone scrolls, and
  *              whether the footer under them is. This is the number the column was rebuilt for:
  *              the one it replaced spent its first 400px on tiles and a source list, and showed
  *              five of eleven rows in a 600px window. It is asked in the resting state and again
@@ -97,6 +97,7 @@ const SETLISTS = ${SETLISTS}
 
 const settings = {
   libraryFolders: [{ path: '/home/someone/.clonehero/Songs', isDefault: true }],
+  waitingArtists: [],
   downloadFormat: 'sng',
   downloadConcurrency: 3,
   downloadVideos: false,
@@ -277,7 +278,7 @@ exitOnFailure('measure-sidebar')
  * so a positive value is text the user cannot read. `spare` is the same question asked the other
  * way round, in pixels the label still has, which is what makes the sweep below readable.
  *
- * The rows are every `.item` in the column, which is the eight in the list plus Downloads and
+ * The rows are every `.item` in the column, which is the nine in the list plus Downloads and
  * Settings in the footer: all ten are the same control drawn by the same rule.
  */
 const SHAPE = `(() => {
@@ -558,10 +559,10 @@ const PANEL = `(() => {
   }
 })()`
 
-// Ten rows: eight in the list, which with Settings are the nine `Mod+1` to `Mod+9` reach, plus
+// Eleven rows: the nine in the list, which `Mod+1` to `Mod+9` reach, Settings, and
 // Downloads, which opens a panel rather than a view. A count rather than a wait-for-any, because
 // the sweep measures every label and a reading taken mid-render would report boxes nobody sees.
-const NAV_READY = `document.querySelectorAll('nav.sidebar .item').length === 10`
+const NAV_READY = `document.querySelectorAll('nav.sidebar .item').length === 11`
 
 function report(label, shape) {
   console.log(`  ${label}`)

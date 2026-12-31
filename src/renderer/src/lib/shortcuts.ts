@@ -25,11 +25,13 @@
  *
  * - `Mod+K`: focus search. Already the app's binding, and already advertised on
  *   the search field itself. Kept, not moved.
- * - `Mod+1…9`: the nine sidebar destinations in sidebar order. Digits are read
+ * - `Mod+1…9`: the first nine sidebar destinations in sidebar order. Digits are read
  *   off `code`, not `key`: on AZERTY the unshifted digit row produces `&`, `é`,
  *   `"`, so a `key`-based match would leave these unreachable for those users.
  *   Letters stay on `key`, where the mnemonic matters more than the position.
- *   Nine destinations and nine digits; see `SHORTCUT_DIGITS`.
+ *   There are ten destinations; see `SHORTCUT_DIGITS` for the tenth.
+ * - `Mod+,`: Settings, the tenth destination, on the chord most desktop apps open it with. Read
+ *   off `key`: the comma is not in one place across layouts, and it is the comma people know.
  * - `Space`: play/pause. The key everyone tries first, and the one the preview
  *   element already uses, so binding anything else would have taught two
  *   answers to one question. Safe to claim because it only fires when
@@ -48,13 +50,14 @@
  */
 
 /**
- * The nine sidebar destinations, in sidebar order, which is the order `Mod+1…9` follows.
+ * The ten sidebar destinations, in sidebar order, which is the order `Mod+1…9` follows.
  *
  * Duplicates is a view and is not here. It is reached from Health and has no row in the sidebar,
  * and a digit for a view the list does not draw would break the one rule these keys have.
  */
 export type ShortcutView =
   | 'home'
+  | 'discover'
   | 'browse'
   | 'library'
   | 'setlists'
@@ -103,9 +106,8 @@ export interface ShortcutSpec {
  * How many digits there are to give out.
  *
  * There is no `Mod+10`, and inventing one over `Mod+0` would be a tenth key nobody would guess
- * from a list that reads 1 to 9. The sidebar has nine destinations today, so every one of them
- * has a digit; this constant is what a tenth would run into, said once rather than being left
- * implicit in the `[1-9]` the matcher happens to accept.
+ * from a list that reads 1 to 9. The sidebar has ten destinations, so the last, which is
+ * Settings, has no digit and is reached with `Mod+,`.
  */
 export const SHORTCUT_DIGITS = 9
 
@@ -114,17 +116,16 @@ export const SHORTCUT_DIGITS = 9
  *
  * The one thing a user can be told about these keys is that they are the sidebar read from the
  * top, so this list is the sidebar's and is pinned against it by the sidebar's own test: the two
- * groups first (Home, Explore, Library, Setlists, Insights, then Health, Asset Studio, Metadata)
+ * groups first (Home, Discover, Explore, Library, Setlists, Insights, then Health, Asset Studio, Metadata)
  * and Settings last, because the footer is where the sidebar draws it.
  *
- * Settings has the ninth digit again. It lost its key twice while the list grew past nine, to
- * Duplicates and then to Setlists, and gets it back because Duplicates stopped being a row:
- * it is reached from Health now, and a view with no row has no place in a list of rows.
- * The cost is that six of the nine digits moved in one release. That was paid deliberately. The
- * alternative was digits that no longer followed the list, which is the only rule they have.
+ * Discover sits second, beside Explore, because both are about songs the user does not have. It
+ * moved every digit after the first along by one. The alternative was digits that no longer
+ * followed the list, which is the only rule they have.
  */
 export const SHORTCUT_VIEWS: readonly ShortcutView[] = [
   'home',
+  'discover',
   'browse',
   'library',
   'setlists',
@@ -146,6 +147,7 @@ export const SHORTCUT_VIEWS: readonly ShortcutView[] = [
  */
 export const SHORTCUT_VIEW_LABELS: Record<ShortcutView, string> = {
   home: 'Home',
+  discover: 'Discover',
   browse: 'Explore',
   library: 'Library',
   setlists: 'Setlists',
@@ -169,14 +171,15 @@ export const SHORTCUTS: readonly ShortcutSpec[] = [
     group: 'General'
   },
   { id: 'toggle-play', keys: 'Space', what: 'Play or pause the preview', group: 'Playback' },
-  // Only what a digit reaches, which today is all nine. The slice is what keeps a tenth
-  // destination, if one is ever added, off a sheet that would have no key to print beside it.
+  // Only what a digit reaches. The slice keeps the tenth destination out of this run, and it is
+  // written out after it with the chord it does have.
   ...SHORTCUT_VIEWS.slice(0, SHORTCUT_DIGITS).map((view, i): ShortcutSpec => ({
     id: `go:${view}`,
     keys: `Mod ${i + 1}`,
     what: `Go to ${SHORTCUT_VIEW_LABELS[view]}`,
     group: 'Navigation'
-  }))
+  })),
+  { id: 'go:settings', keys: 'Mod ,', what: 'Go to Settings', group: 'Navigation' }
 ]
 
 /** The order the sheet lists groups in: what you do most, first. */
@@ -235,9 +238,9 @@ export function matchShortcut(e: KeyChord): ShortcutId | null {
     // Mod+K from inside one field can move you to the search field.
     if (e.altKey || e.shiftKey) return null
     if (e.key.toLowerCase() === 'k') return 'focus-search'
+    if (e.key === ',') return 'go:settings'
     const digit = Number(/^Digit([1-9])$/.exec(e.code)?.[1])
-    // Bounded by SHORTCUT_DIGITS and by the list, which are the same number today and were not
-    // while the sidebar held ten views. The `[1-9]` above says the first of those a second time,
+    // Bounded by SHORTCUT_DIGITS and by the list, which is one longer. The `[1-9]` above says the first of those a second time,
     // and both are kept: the regex is what stops `Digit0`, and this is what the sheet is generated
     // from, so they have to agree and only one of them can be read as the rule. The lookup can
     // still miss if the list is ever shorter than the digits, and a miss is not a shortcut.

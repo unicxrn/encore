@@ -133,6 +133,7 @@ function stubBridge(config) {
   const noLibrary = ['nofolder', 'welcome', 'nothing', 'tour'].includes(MODE)
   const settings = {
     libraryFolders: noLibrary ? [] : [{ path: '/home/player/.clonehero/Songs', isDefault: true }],
+    waitingArtists: [],
     downloadFormat: 'sng',
     downloadConcurrency: 3,
     downloadVideos: false,

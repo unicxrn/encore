@@ -74,6 +74,7 @@ const MIN = 60 * 1000
 
 const settings = {
   libraryFolders: [{ path: '/library', isDefault: true }],
+  waitingArtists: [],
   downloadFormat: 'sng',
   downloadConcurrency: 3,
   downloadVideos: false,

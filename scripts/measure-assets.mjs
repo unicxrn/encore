@@ -92,6 +92,7 @@ fs.writeFileSync(
   `const ask = new URLSearchParams(location.search)
 const settings = {
   libraryFolders: [{ path: '/library', isDefault: true }],
+  waitingArtists: [],
   downloadFormat: 'sng',
   downloadConcurrency: 3,
   downloadVideos: false,

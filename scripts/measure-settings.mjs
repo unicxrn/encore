@@ -216,6 +216,7 @@ const one = (table, key, fallback) => table[ask.get(key)] ?? table[fallback]
 const scores = one(SCORES, 'scores', 'found')
 const settings = {
   libraryFolders: one(FOLDERS, 'paths', 'ordinary'),
+  waitingArtists: [],
   downloadFormat: 'sng',
   downloadConcurrency: 3,
   downloadVideos: false,

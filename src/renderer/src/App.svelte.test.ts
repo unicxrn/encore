@@ -465,29 +465,28 @@ describe('App keyboard shortcuts', () => {
 
   it.each([
     ['Digit1', 'Home'],
-    ['Digit2', 'Explore'],
-    ['Digit3', 'Library'],
-    ['Digit4', 'Setlists'],
-    ['Digit5', 'Insights'],
-    ['Digit6', 'Health'],
-    ['Digit7', 'Asset Studio'],
-    ['Digit8', 'Metadata'],
-    ['Digit9', 'Settings']
+    ['Digit2', 'Discover'],
+    ['Digit3', 'Explore'],
+    ['Digit4', 'Library'],
+    ['Digit5', 'Setlists'],
+    ['Digit6', 'Insights'],
+    ['Digit7', 'Health'],
+    ['Digit8', 'Asset Studio'],
+    ['Digit9', 'Metadata']
   ])('Ctrl+%s goes to %s', async (code, label) => {
     render(App)
     press(document.body, { key: 'x', code, ctrlKey: true })
     await waitFor(() => expect(navItem(label).getAttribute('aria-current')).toBe('page'))
   })
 
-  // Settings is in the footer and not in the list, and takes the ninth digit all the same. Pinned
-  // end to end rather than only in the matcher, because for two releases the sheet told users
-  // this view had no key, and "it has one again" is a claim about the app.
-  it('reaches Settings on Ctrl+9 from anywhere, and by its footer row', async () => {
+  // Settings is in the footer, one row past the digits, and has the comma. Pinned end to end and
+  // not only in the matcher, because it had the ninth digit until Discover took a row.
+  it('reaches Settings on Ctrl+comma from anywhere, and by its footer row', async () => {
     render(App)
-    press(document.body, { key: 'x', code: 'Digit8', ctrlKey: true })
+    press(document.body, { key: 'x', code: 'Digit9', ctrlKey: true })
     await waitFor(() => expect(navItem('Metadata').getAttribute('aria-current')).toBe('page'))
 
-    press(document.body, { key: 'x', code: 'Digit9', ctrlKey: true })
+    press(document.body, { key: ',', code: 'Comma', ctrlKey: true })
     await waitFor(() => expect(navItem('Settings').getAttribute('aria-current')).toBe('page'))
 
     press(document.body, { key: 'x', code: 'Digit1', ctrlKey: true })
@@ -842,7 +841,7 @@ describe('App downloads panel', () => {
     await fireEvent.click(navItem('Downloads'))
     await screen.findByText(PANEL)
 
-    press(document.body, { key: 'x', code: 'Digit2', ctrlKey: true })
+    press(document.body, { key: 'x', code: 'Digit3', ctrlKey: true })
 
     await waitFor(() => expect(navItem('Explore').getAttribute('aria-current')).toBe('page'))
     await waitFor(() => expect(panelOpen()).toBe(false))

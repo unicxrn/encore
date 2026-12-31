@@ -14,6 +14,16 @@ release.
 
 ### Added
 
+- Discover, a page for finding songs without a name in mind. Pick a genre, how hard, how long and
+  which decade, and it finds 12 songs you do not have. Ask for others, add more, or download them
+  all as a setlist. A mix you like can be saved.
+- Twelve ready-made lists in Discover, among them classic rock, metal, pop, the 80s, songs from the
+  games and what is new on Chorus. The songs differ each time.
+- Discover suggests a difficulty from your Expert guitar scores, and songs from what you play, what
+  you own and what you have never played.
+- When nobody has charted an artist, Encore can wait for them. It looks each time it starts and
+  marks Discover when there is a chart.
+- Ctrl , (Cmd , on macOS) opens Settings.
 - An update can take the place of the chart you have. Replace mine downloads the version on Chorus,
   checks that it is the one Chorus listed, moves your copy to the Trash and puts the new one in the
   same place. It asks first, and says what happens to your scores.
@@ -24,6 +34,8 @@ release.
 
 ### Changed
 
+- Discover is second in the sidebar, so Ctrl 2 to Ctrl 9 each open the view one row further down and
+  Settings no longer has a digit.
 - Outdated charts in Health is now Updates on Chorus. It says what the list is based on, and shows
   your note count beside the one on Chorus.
 - A version you already have somewhere in your library is no longer listed as an update.

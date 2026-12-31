@@ -1,9 +1,23 @@
 import { z } from 'zod'
-import { EXPLORE_LAYOUTS, INTERFACE_SIZES, SETTINGS_DEFAULTS, THEMES } from './settings-defaults'
+import {
+  EXPLORE_LAYOUTS,
+  INTERFACE_SIZES,
+  PLAYED_PARTS,
+  SETTINGS_DEFAULTS,
+  THEMES
+} from './settings-defaults'
 
 export const LibraryFolderSchema = z.object({
   path: z.string(),
   isDefault: z.boolean()
+})
+
+/** One set of answers saved from Discover. Null is "any". */
+export const SavedMixSchema = z.object({
+  genre: z.string().nullable(),
+  level: z.string().nullable(),
+  length: z.string().nullable(),
+  era: z.string().nullable()
 })
 
 // The default values live in settings-defaults.ts so the renderer can seed its
@@ -46,7 +60,16 @@ export const SettingsSchema = z.object({
   exploreLayout: z
     .enum(EXPLORE_LAYOUTS)
     .default(SETTINGS_DEFAULTS.exploreLayout)
-    .catch(SETTINGS_DEFAULTS.exploreLayout)
+    .catch(SETTINGS_DEFAULTS.exploreLayout),
+  // Discover's three. They fall back for the same reason: none is worth losing the folders over.
+  playedPart: z
+    .enum(PLAYED_PARTS)
+    .default(SETTINGS_DEFAULTS.playedPart)
+    .catch(SETTINGS_DEFAULTS.playedPart),
+  /** Artists nobody had charted when the user looked, in the words they typed. */
+  waitingArtists: z.array(z.string()).default([]).catch([]),
+  /** Discover's saved answers. The ids are Discover's own, and it ignores one it does not know. */
+  savedMixes: z.array(SavedMixSchema).default([]).catch([])
 })
 export type Settings = z.infer<typeof SettingsSchema>
 export { defaultSettings } from './settings-defaults'

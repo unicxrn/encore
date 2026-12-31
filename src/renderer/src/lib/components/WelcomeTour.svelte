@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * The welcome tour: six screens, one per thing Encore does, shown once on first run and again
+   * The welcome tour: seven screens, one per thing Encore does, shown once on first run and again
    * from Settings or the shortcut sheet whenever asked.
    *
    * A modal on the shortcut sheet's pattern rather than a view of its own, for one reason: on a
@@ -32,7 +32,7 @@
   }
 
   /**
-   * The five view glyphs are the sidebar's own paths, copied rather than imported: Sidebar keeps
+   * The six view glyphs are the sidebar's own paths, copied rather than imported: Sidebar keeps
    * them in a private table, and this screen must show the shape the user is about to click, not a
    * near miss. WelcomeTour.svelte.test.ts reads them back out of Sidebar's source, so a redrawn
    * sidebar icon fails there instead of drifting here.
@@ -67,6 +67,14 @@
         'Every chart you have, with filters for artist, charter, year and length. Pick one to ' +
         'see its difficulties and hear a preview.',
       glyph: 'M4 5h16M4 10h16M4 15h10M4 20h7'
+    },
+    {
+      title: 'Discover',
+      view: 'discover',
+      body:
+        'For when you want something new and have no song in mind. Pick a genre, how hard and ' +
+        'how long, or start from a ready-made list.',
+      glyph: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm3.6 5.4-2.1 5.1-5.1 2.1 2.1-5.1z'
     },
     {
       title: 'Explore',
@@ -243,7 +251,7 @@
         <!-- The door lives in the footer's button row, first, so leaving reads apart from moving
              on. The same 28px button as Back, so the footer keeps one height with a third button
              in the row. Named as the sidebar names the view, which is where the user lands.
-             scripts/measure-first-run.mjs walks all six screens with the door in the row and
+             scripts/measure-first-run.mjs walks all seven screens with the door in the row and
              fails if the card changes size between any two of them. -->
         {#if door}
           <button class="btn" onclick={open}>Open {screen.title}</button>

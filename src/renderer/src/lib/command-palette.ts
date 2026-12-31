@@ -161,6 +161,7 @@ const needsFolder = (context: PaletteContext): Availability =>
  */
 const VIEW_KEYWORDS: Record<ShortcutView, readonly string[]> = {
   home: ['dashboard', 'overview'],
+  discover: ['recommendations', 'mood', 'genre', 'what to play', 'lists'],
   browse: ['browse', 'chorus', 'download', 'search'],
   library: ['installed', 'songs', 'charts'],
   setlists: ['playlists', 'lists'],
@@ -264,7 +265,7 @@ export const COMMANDS: readonly PaletteCommand[] = [
     run: { kind: 'action', action: 'openLibraryFolder' },
     blocked: needsFolder
   },
-  // The nine destinations, in sidebar order, which is the order their digits follow.
+  // The ten destinations, in sidebar order, which is the order their digits follow.
   ...SHORTCUT_VIEWS.map((view): PaletteCommand => ({
     id: `go:${view}`,
     title: `Go to ${SHORTCUT_VIEW_LABELS[view]}`,

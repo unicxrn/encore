@@ -90,6 +90,7 @@ fs.writeFileSync(
   preloadPath,
   `const settings = {
   libraryFolders: ['/nonexistent'],
+  waitingArtists: [],
   downloadFormat: 'sng',
   downloadConcurrency: 3,
   downloadVideos: false,

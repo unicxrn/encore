@@ -2769,3 +2769,31 @@ describe('Explore selection against a list that moves', () => {
     await waitFor(() => expect(screen.queryByText('1 selected')).toBeNull())
   })
 })
+
+describe('Explore when nobody has charted what was typed', () => {
+  afterEach(async () => {
+    settings.set(defaultSettings())
+    globalQuery.set('')
+    await new Promise((r) => setTimeout(r, 350))
+  })
+
+  it('offers to wait for the artist, once, however the name is spelled', async () => {
+    searchCharts.mockResolvedValue({ found: 0, out_of: 0, page: 1, data: [] })
+    vi.stubGlobal('encore', {
+      existsByMeta: async (batch: unknown[]) => batch.map(() => false),
+      settingsSet: async () => undefined
+    })
+    settings.set(defaultSettings())
+    globalQuery.set('no-such band')
+    render(Browse, { props: { onSelectChart: vi.fn() } })
+
+    await fireEvent.click(
+      await screen.findByRole('button', { name: 'Tell me when this artist is charted' })
+    )
+    await waitFor(() => expect(get(settings).waitingArtists).toEqual(['no-such band']))
+    expect(await screen.findByText(/will look for this artist each time it starts/)).toBeTruthy()
+
+    settings.set({ ...defaultSettings(), waitingArtists: ['No Such Band'] })
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Tell me when/ })).toBeNull())
+  })
+})

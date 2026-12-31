@@ -77,7 +77,7 @@ describe('SettingsSchema: appearance', () => {
     expect(EXPLORE_LAYOUTS).toContain(SETTINGS_DEFAULTS.exploreLayout)
   })
 
-  it('loads a 0.4.1 settings file whole, and gives it the defaults for the fields 0.5 added', () => {
+  it('loads a 0.4.1 settings file whole, and gives it the defaults for the fields added since', () => {
     expect(SettingsSchema.parse(FROM_0_4_1)).toEqual({
       ...FROM_0_4_1,
       // Not about appearance, and here because this is the one test that holds a whole 0.4.1
@@ -85,7 +85,10 @@ describe('SettingsSchema: appearance', () => {
       yargPath: '',
       theme: 'violet',
       interfaceSize: 'default',
-      exploreLayout: 'list'
+      exploreLayout: 'list',
+      playedPart: 'guitar',
+      waitingArtists: [],
+      savedMixes: []
     })
   })
 
@@ -115,6 +118,14 @@ describe('SettingsSchema: appearance', () => {
     expect(parsed.theme).toBe('violet')
     expect(parsed.interfaceSize).toBe('default')
     expect(parsed.exploreLayout).toBe('list')
+    const later = SettingsSchema.parse({
+      ...FROM_0_4_1,
+      playedPart: 'triangle',
+      waitingArtists: 'Rush',
+      savedMixes: [{ genre: 7 }]
+    })
+    expect([later.playedPart, later.waitingArtists, later.savedMixes]).toEqual(['guitar', [], []])
+    expect(later.libraryFolders).toEqual(FROM_0_4_1.libraryFolders)
     expect(parsed.libraryFolders).toEqual(FROM_0_4_1.libraryFolders)
     expect(parsed.gamePath).toBe(FROM_0_4_1.gamePath)
   })
