@@ -1,4 +1,4 @@
-import { stripRichText } from '../../../shared/format'
+import { looseName, songKey } from '../../../shared/song-key'
 import { LEVELS, LEVEL_EDGES, levelRange, type Level, type Part } from '../../../shared/levels'
 import { emptyAdvanced, type AdvancedQuery } from './api/advanced'
 import type { ChartData, SearchParams } from './api/enchor'
@@ -361,17 +361,6 @@ export function planList(
       : new Date(now - list.days * 86_400_000).toISOString().slice(0, 10)
   return [{ ask: askFor(part, { ...list.mix, level, since }), take: DRAW_COUNT, perArtist: 1 }]
 }
-
-/** A name with everything but its letters and digits gone, so "blink 182" is "blink-182". */
-export const looseName = (name: string): string =>
-  stripRichText(name)
-    .toLowerCase()
-    .replace(/^the\s+/, '')
-    .replace(/[^\p{L}\p{N}]/gu, '')
-
-/** Two charters' versions of one song are one song to somebody picking what to play. */
-export const songKey = (chart: Pick<ChartData, 'artist' | 'name'>): string =>
-  `${looseName(chart.artist)}|${looseName(chart.name)}`
 
 /** The first `take` of `charts` that are new songs, with no artist over `perArtist`. */
 export function pickSongs(

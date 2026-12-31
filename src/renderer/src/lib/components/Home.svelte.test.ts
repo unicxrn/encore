@@ -221,6 +221,7 @@ function renderHome(over: Record<string, unknown> = {}, folders = true): World {
     existsByMeta: vi.fn((charts: { name: string }[]) =>
       Promise.resolve(charts.map((c) => c.name === 'Already On The Shelf'))
     ),
+    ownsSongs: vi.fn((songs: unknown[]) => Promise.resolve(songs.map(() => false))),
     downloadAdd: vi.fn(reply('downloadAdd', undefined)),
     catalogScan: vi.fn(() => Promise.resolve()),
     catalogScanCancel: vi.fn(() => Promise.resolve())

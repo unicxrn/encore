@@ -11,6 +11,7 @@ import {
 import { stripRichText } from '../../shared/format'
 import { BLANK_FIELD_NAMES, EDITABLE_INI_KEYS } from '../../shared/metadata-fields'
 import { chartKey, namesAChart } from '../../shared/chart-key'
+import { songKey } from '../../shared/song-key'
 import { DAY_MS, resolveAddedAt, type AddedContext } from './added'
 import {
   identityColumn,
@@ -869,6 +870,24 @@ export function chartsExistByMeta(
     if (!namesAChart(key)) return false
     return stmt.get(key.name, key.artist, key.charter) !== undefined
   })
+}
+
+/**
+ * For each song (in input order), whether the library has it from any charter.
+ *
+ * What Discover, Home's new songs and Surprise me ask, where `chartsExistByMeta` is the wrong
+ * question: a song the player has from one charter is not new because another charted it too.
+ *
+ * Reads every title, because the comparison is looser than any index here can answer.
+ */
+export function songsOwned(db: CatalogDb, songs: { name: string; artist: string }[]): boolean[] {
+  const rows = db
+    .prepare(
+      'SELECT DISTINCT name, artist FROM charts WHERE name IS NOT NULL AND artist IS NOT NULL'
+    )
+    .all() as { name: string; artist: string }[]
+  const held = new Set(rows.map(songKey))
+  return songs.map((song) => held.has(songKey(song)))
 }
 
 /**

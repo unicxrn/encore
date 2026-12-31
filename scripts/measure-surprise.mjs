@@ -132,7 +132,7 @@ const answers = {
   playLifetime: () => ({ available: false, reason: 'noFile', entries: [] }),
   // The three states this script is about, expressed where the feature reads ownership:
   // nothing owned, everything owned, and a catalog that will not answer at all.
-  existsByMeta: (keys) => {
+  ownsSongs: (keys) => {
     if (STATE === 'unowned') return Promise.reject(new Error('catalog is closed'))
     if (!Array.isArray(keys)) return []
     return keys.map(() => STATE === 'empty')

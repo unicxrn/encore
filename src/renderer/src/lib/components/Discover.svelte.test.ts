@@ -53,7 +53,7 @@ beforeEach(() => {
   })
   vi.stubGlobal('encore', {
     platform: 'linux',
-    existsByMeta: async (keys: unknown[]) => keys.map(() => false),
+    ownsSongs: async (keys: unknown[]) => keys.map(() => false),
     settingsSet: async () => undefined,
     downloadAdd,
     playStats: async () => ({ topCharts: [], byInstrument: [] }),

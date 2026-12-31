@@ -72,16 +72,16 @@ function pagesAsked(): number[] {
     .map((params) => params.page ?? 1)
 }
 
-let existsByMeta: ReturnType<typeof vi.fn>
+let ownsSongs: ReturnType<typeof vi.fn>
 
 beforeEach(() => {
   searchCharts.mockReset()
-  existsByMeta = vi
+  ownsSongs = vi
     .fn()
     .mockImplementation((keys: unknown[]) => Promise.resolve(keys.map(() => false)))
   // A store test, so it runs in the node project, where there is no window for the preload bridge
   // to hang off. `encore()` reads `window.encore`, so the window is what has to be stubbed.
-  vi.stubGlobal('window', { encore: { existsByMeta, platform: 'linux' } })
+  vi.stubGlobal('window', { encore: { ownsSongs, platform: 'linux' } })
   // The catalog size the store borrows from Home's row. Pinned here so most tests spend no
   // request on it; the one test that is about an unknown total clears it.
   latestCharts.set({ charts: [], total: CATALOG, loading: false, error: null })
@@ -143,8 +143,8 @@ describe('Surprise me: the happy path', () => {
     expect(get(list.presented)).toContain('95,299')
     // One page request, and one ownership call over the whole page rather than one per chart.
     expect(pagesAsked()).toHaveLength(1)
-    expect(existsByMeta).toHaveBeenCalledTimes(1)
-    expect((existsByMeta.mock.calls[0][0] as unknown[]).length).toBe(100)
+    expect(ownsSongs).toHaveBeenCalledTimes(1)
+    expect((ownsSongs.mock.calls[0][0] as unknown[]).length).toBe(100)
   })
 
   it('asks for a page of a hundred out of the whole catalog', async () => {
@@ -237,7 +237,7 @@ describe('Surprise me: the unhappy cases', () => {
 
   it('says so when the user already has everything it drew, rather than showing nothing', async () => {
     searchCharts.mockResolvedValue(page(4))
-    existsByMeta.mockImplementation((keys: unknown[]) => Promise.resolve(keys.map(() => true)))
+    ownsSongs.mockImplementation((keys: unknown[]) => Promise.resolve(keys.map(() => true)))
     const { store, list } = roll(fixed([0.1, 0.4, 0.7, 0.2, 0.3]))
     await store.roll()
     expect(get(list.results)).toEqual([])
@@ -257,7 +257,7 @@ describe('Surprise me: the unhappy cases', () => {
 
   it('still offers five when the library could not be read, and admits the check did not happen', async () => {
     searchCharts.mockResolvedValue(page(100))
-    existsByMeta.mockRejectedValue(new Error('catalog is closed'))
+    ownsSongs.mockRejectedValue(new Error('catalog is closed'))
     const { store, list } = roll(fixed([0.5, 0.1, 0.2, 0.3, 0.4, 0.6]))
     await store.roll()
     expect(get(list.results)).toHaveLength(SURPRISE_COUNT)
@@ -273,13 +273,13 @@ describe('Surprise me: the unhappy cases', () => {
       chart(3, { folderIssues: [{ folderIssue: 'noAudio', description: 'No audio' }] })
     ]
     searchCharts.mockResolvedValue({ ...page(0), data: unplayable })
-    existsByMeta.mockImplementation((keys: unknown[]) => Promise.resolve(keys.map(() => true)))
+    ownsSongs.mockImplementation((keys: unknown[]) => Promise.resolve(keys.map(() => true)))
     const { store, list } = roll(fixed([0.1, 0.4, 0.7, 0.2, 0.3]))
     await store.roll()
     expect(get(list.results)).toEqual([])
     // None of the three was ever weighed for ownership, so the count of playable charts is zero
     // and the sentence is about the service rather than about the library.
-    expect(existsByMeta).not.toHaveBeenCalled()
+    expect(ownsSongs).not.toHaveBeenCalled()
     expect(get(list.presented)).toContain('no playable charts to offer')
   })
 

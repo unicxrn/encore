@@ -49,7 +49,8 @@ import {
   chartsExistByMeta,
   countCharts,
   getChartByPath,
-  queryCharts
+  queryCharts,
+  songsOwned
 } from './catalog/queries'
 import { ScanRunner } from './catalog/scan-runner'
 import { cancelLibraryScan, scanChart, scanLibrary, type ScanSummary } from './catalog/scanner'
@@ -793,6 +794,7 @@ function wireIpc(): {
     queryCharts: (f) => queryCharts(db, f),
     countCharts: (f) => countCharts(db, f),
     chartsExistByMeta: (keys) => chartsExistByMeta(db, keys),
+    songsOwned: (songs) => songsOwned(db, songs),
     chartFacets: () => chartFacets(db),
     tidyPlan: (keepFolders) => tidy.plan(keepFolders),
     tidyRun: (id) => tidy.run(id),

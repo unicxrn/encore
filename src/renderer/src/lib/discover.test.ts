@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { advancedBody } from './api/advanced'
 import type { ChartData } from './api/enchor'
+import { looseName, songKey } from '../../../shared/song-key'
 import {
   ANY_MIX,
   DRAW_COUNT,
@@ -8,11 +9,9 @@ import {
   LEVELS,
   READY_LISTS,
   askFor,
-  looseName,
   mixTitle,
   pickSongs,
   planList,
-  songKey,
   suggestLevel,
   type Ask
 } from './discover'

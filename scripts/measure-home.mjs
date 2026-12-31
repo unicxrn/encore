@@ -352,6 +352,8 @@ function stubBridge(config) {
     // One chart of every answer is already in the library, so the list is seen leaving it out.
     existsByMeta: (keys) =>
       Array.isArray(keys) ? keys.map((key) => key.name === 'Already On The Shelf') : [],
+    ownsSongs: (songs) =>
+      Array.isArray(songs) ? songs.map((song) => song.name === 'Already On The Shelf') : [],
     downloadAdd: () => undefined,
     downloadList: () => [],
     favouritesList: () => [],

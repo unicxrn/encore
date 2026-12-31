@@ -1,14 +1,13 @@
 import { get, writable, type Writable } from 'svelte/store'
 import type { ChartRecord } from '../../../../shared/schemas'
+import { looseName, songKey } from '../../../../shared/song-key'
 import { searchCharts, type ChartData, type SearchResult } from '../api/enchor'
 import {
   DRAW_COUNT,
   askFor,
-  looseName,
   mixTitle,
   pickSongs,
   planList,
-  songKey,
   suggestLevel,
   type Ask,
   type Level,
@@ -20,6 +19,7 @@ import {
 import { randomPage, sampleCharts, usableChart } from '../surprise-pick'
 import { encore } from './bridge'
 import { isCatalogRowList } from './catalog-rows'
+import { scanProgress } from './scan'
 import { addSetlistEntries, createSetlist, setlists } from './setlists'
 import { patchSettings, settings } from './settings'
 
@@ -107,12 +107,11 @@ async function drawOne(
   return { charts: pickSongs(mixed, take, perArtist, shown), total, checked }
 }
 
+/** The songs the player does not have. One they have from another charter is one they have. */
 async function notInLibrary(charts: ChartData[]): Promise<{ free: ChartData[]; checked: boolean }> {
   if (charts.length === 0) return { free: [], checked: true }
   try {
-    const owned = await encore().existsByMeta(
-      charts.map(({ name, artist, charter }) => ({ name, artist, charter }))
-    )
+    const owned = await encore().ownsSongs(charts.map(({ name, artist }) => ({ name, artist })))
     return { free: charts.filter((_, i) => owned[i] !== true), checked: true }
   } catch {
     return { free: charts, checked: false }
@@ -351,6 +350,31 @@ export async function loadForYou(part: Part): Promise<void> {
   }
   if (wanted()) forYou.update((state) => ({ ...state, status: 'ready', error }))
 }
+
+/** Take the songs that have arrived in the library since out of the recommendations. */
+export async function dropOwned(): Promise<void> {
+  const mine = forYouRun
+  const offered = get(forYou).shelves.flatMap((s) => (s.kind === 'remote' ? s.charts : []))
+  const { free } = await notInLibrary(offered)
+  if (mine !== forYouRun || free.length === offered.length) return
+  const left = new Set(free)
+  const known = new Set(offered)
+  forYou.update((state) => ({
+    ...state,
+    shelves: state.shelves
+      .map((s) =>
+        s.kind === 'remote'
+          ? { ...s, charts: s.charts.filter((c) => left.has(c) || !known.has(c)) }
+          : s
+      )
+      .filter((s) => s.kind === 'local' || s.charts.length > 0)
+  }))
+}
+
+// A finished scan is when a download becomes part of the library.
+scanProgress.subscribe((progress) => {
+  if (progress?.status === 'done') void dropOwned()
+})
 
 // ── artists nobody has charted yet ─────────────────────────────────────────────────────────
 

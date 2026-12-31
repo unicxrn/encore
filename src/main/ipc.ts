@@ -88,6 +88,8 @@ export interface IpcDeps {
   queryCharts: (f: CatalogFilter) => ChartRecord[]
   countCharts: (f: CatalogFilter) => number
   chartsExistByMeta: (keys: { name: string; artist: string; charter: string }[]) => boolean[]
+  /** The same by song, whoever charted it. */
+  songsOwned: (songs: { name: string; artist: string }[]) => boolean[]
   /** Every chart the user hearted, newest first. See shared/favourites.ts on what that keys on. */
   listFavourites: () => Favourite[]
   /**
@@ -508,6 +510,7 @@ export type CompositionRequest = z.infer<typeof CompositionRequestSchema>
 const WindowActionSchema = z.enum(['minimize', 'maximize', 'close'])
 // Cap matches the renderer's realistic batch size (pages of 25); anything
 // bigger is a bug or abuse, so reject at the boundary.
+const OwnsSongsSchema = z.array(z.object({ name: z.string(), artist: z.string() })).max(250)
 const ExistsByMetaSchema = z
   .array(z.object({ name: z.string(), artist: z.string(), charter: z.string() }))
   .max(250)
@@ -739,6 +742,7 @@ export function registerIpc(ipcMain: IpcMain, deps: IpcDeps): void {
   ipcMain.handle(IPC.catalogRescanCharts, (_e, raw) =>
     deps.rescanCharts(RescanChartsSchema.parse(raw))
   )
+  ipcMain.handle(IPC.catalogOwnsSongs, (_e, raw) => deps.songsOwned(OwnsSongsSchema.parse(raw)))
   ipcMain.handle(IPC.catalogExistsByMeta, (_e, raw) =>
     deps.chartsExistByMeta(ExistsByMetaSchema.parse(raw))
   )

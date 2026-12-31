@@ -7,6 +7,7 @@ import {
   arrived,
   checkWaiting,
   downloadAsSetlist,
+  dropOwned,
   draw,
   forYou,
   loadForYou,
@@ -66,7 +67,7 @@ beforeEach(() => {
   })
   encore = {
     platform: 'linux',
-    existsByMeta: vi.fn(async (keys: unknown[]) => keys.map(() => false)),
+    ownsSongs: vi.fn(async (keys: unknown[]) => keys.map(() => false)),
     settingsSet: vi.fn().mockResolvedValue(undefined),
     downloadAdd: vi.fn().mockResolvedValue(undefined),
     playStats: vi.fn().mockResolvedValue({ topCharts: [], byInstrument: [] }),
@@ -91,7 +92,7 @@ describe('drawing songs', () => {
       found: 4,
       data: [row(1), row(2), row(3, { notesData: null }), row(4, { artist: null as never })]
     })
-    encore.existsByMeta = vi.fn(async () => [true, false])
+    encore.ownsSongs = vi.fn(async () => [true, false])
     await draw(mixOf())
     expect(get(results)?.charts.map((c) => c.chartId)).toEqual([2])
     expect(get(results)).toMatchObject({ status: 'ready', total: 4, error: null, checked: true })
@@ -154,7 +155,7 @@ describe('drawing songs', () => {
   })
 
   it('says so when the library could not be read', async () => {
-    encore.existsByMeta = vi.fn().mockRejectedValue(new Error('no'))
+    encore.ownsSongs = vi.fn().mockRejectedValue(new Error('no'))
     await draw(mixOf())
     expect(get(results)).toMatchObject({ checked: false, status: 'ready' })
     expect(get(results)?.charts).toHaveLength(3)
@@ -204,6 +205,22 @@ describe('for you', () => {
     ])
     expect(get(suggested)).toBe('medium')
     expect(asked.at(-1)).toMatchObject({ minAverageNPS: 2.5, maxAverageNPS: 4 })
+  })
+
+  it('takes a song out once the library has it, and a shelf with nothing left', async () => {
+    encore.catalogCount = vi.fn().mockResolvedValue(1)
+    encore.catalogQuery = vi.fn().mockResolvedValue([record(1)])
+    encore.catalogComposition = vi.fn().mockResolvedValue({ genres: { top: [{ value: 'Prog' }] } })
+    answer = ({ artist }) => ({ found: 2, data: artist ? rows(1, 1) : rows(2, 2) })
+    await loadForYou('guitar')
+    expect(get(forYou).shelves).toHaveLength(2)
+    encore.ownsSongs = vi.fn(async (songs: { name: string }[]) =>
+      songs.map((song) => song.name !== 'Song 3')
+    )
+    await dropOwned()
+    const left = get(forYou).shelves.flatMap((s) => (s.kind === 'remote' ? s.charts : []))
+    expect(left.map((c) => c.name)).toEqual(['Song 3'])
+    expect(get(forYou).shelves).toHaveLength(1)
   })
 
   it('suggests no level when no score can be measured against guitar', async () => {

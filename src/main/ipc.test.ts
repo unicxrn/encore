@@ -107,6 +107,7 @@ const deps = (): IpcDeps => ({
   setSettings: vi.fn(),
   queryCharts: vi.fn().mockReturnValue([]),
   countCharts: vi.fn().mockReturnValue(0),
+  songsOwned: vi.fn().mockReturnValue([true]),
   chartsExistByMeta: vi.fn().mockReturnValue([true]),
   listFavourites: vi.fn().mockReturnValue(FAVOURITES),
   setFavourite: vi.fn().mockReturnValue(FAVOURITES),

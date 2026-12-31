@@ -142,6 +142,7 @@ const answers = {
   playSummaries: () => [],
   playLifetime: () => ({ available: false, reason: 'noFile', entries: [] }),
   existsByMeta: (keys) => (Array.isArray(keys) ? keys.map(() => false) : []),
+  ownsSongs: (keys) => (Array.isArray(keys) ? keys.map(() => false) : []),
   downloadList: () => ${JSON.stringify(s.queue ?? [])},
   favouritesList: () => [],
   setlistsList: () => [],

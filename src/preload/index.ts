@@ -121,6 +121,9 @@ const api = {
   // looking at stops being a guess about how long a rescan takes. Rows for paths the catalog
   // does not know are omitted, so results are matched to the input by path, not by index.
   rescanCharts: (paths: string[]): Promise<ChartRecord[]> => call(IPC.catalogRescanCharts, paths),
+  /** Whether the library has each song, whoever charted it. */
+  ownsSongs: (songs: { name: string; artist: string }[]): Promise<boolean[]> =>
+    call(IPC.catalogOwnsSongs, songs),
   existsByMeta: (keys: { name: string; artist: string; charter: string }[]): Promise<boolean[]> =>
     call(IPC.catalogExistsByMeta, keys),
   // The distinct artists, genres, charters and years the catalog holds, so the Installed view's
