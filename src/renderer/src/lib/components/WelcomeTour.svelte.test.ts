@@ -195,7 +195,7 @@ describe('WelcomeTour contents', () => {
   it('describes Library and Explore as they are now, not as 0.3.1 had them', async () => {
     // Library's one filter box became a header of them, and an Explore row stopped opening a
     // chart page: it fills the preview beside the list instead. Both screens said otherwise.
-    expect(await bodyOf('Library')).toMatch(/filters/i)
+    expect(await bodyOf('Library')).toMatch(/by artist, genre and difficulty/i)
     const explore = await bodyOf('Explore')
     expect(explore).toMatch(/hear it before you download/i)
     expect(explore).not.toMatch(/\bopen\b/i)

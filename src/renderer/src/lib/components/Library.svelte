@@ -2531,7 +2531,7 @@
     background: var(--ground-2);
   }
   .show-one {
-    height: 26px;
+    height: 22px;
     padding: 0 10px;
     border: 0;
     border-radius: 7px;

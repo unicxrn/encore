@@ -10,10 +10,22 @@ describes the build that is running, and `scripts/release-notes.mjs` reads a ver
 write that release's notes on GitHub. See the contributing section of the README for how to cut a
 release.
 
-## [0.5.1] - 2026-12-31
+## [0.6.0] - 2026-12-31
 
 ### Added
 
+- Tidy up, in the Library, sorts song folders into Artist / Song. It lists every move before it
+  makes any, never puts a song on top of another, and can put everything back. Songs that are
+  already in a folder, such as a pack, can be left where they are.
+- The Library can be shown by artist, genre or difficulty, with a cover and a count for each. Pick
+  one to see its songs.
+- A Difficulty filter in the Library, for how hard a song is on the instrument you choose.
+- A setlist can be sent to Clone Hero or YARG and played there. YARG reads its playlists when it
+  starts, so restart it if it was open.
+- YARG scores are read next to Clone Hero's. They count in Insights, on Home and in the
+  difficulty Discover suggests. Encore only reads them.
+- Goals on Home: a few things to try next, such as a full combo you nearly had, worked out from your
+  scores in both games.
 - Discover, a page for finding songs without a name in mind. Pick a genre, how hard, how long and
   which decade, and it finds 12 songs you do not have. Ask for others, add more, or download them
   all as a setlist. A mix you like can be saved.
@@ -34,6 +46,10 @@ release.
 
 ### Changed
 
+- Home opens on what to play: what you played last, your goals, and new songs picked for you. The
+  four tiles are gone. Charts that need fixing and updates are links at the top, shown only when
+  there are any.
+- Error messages no longer start with the name of an internal call.
 - Discover is second in the sidebar, so Ctrl 2 to Ctrl 9 each open the view one row further down and
   Settings no longer has a digit.
 - Outdated charts in Health is now Updates on Chorus. It says what the list is based on, and shows
@@ -769,6 +785,7 @@ The first release.
 - The deb and the snap were inspected, not installed.
 - x86_64 only.
 
+[0.6.0]: https://github.com/unicxrn/encore/releases/tag/v0.6.0
 [0.5.0]: https://github.com/unicxrn/encore/releases/tag/v0.5.0
 [0.4.1]: https://github.com/unicxrn/encore/releases/tag/v0.4.1
 [0.4.0]: https://github.com/unicxrn/encore/releases/tag/v0.4.0

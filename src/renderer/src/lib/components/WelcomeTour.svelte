@@ -39,8 +39,7 @@
    *
    * Copy is written to be read once by someone who has never opened the app, and every body is
    * two lines at the card's one width, which scripts/measure-first-run.mjs holds it to. No screen
-   * says more than the view it describes can do; the Health claims are the ones fix.ts enforces,
-   * and the Insights screen's "only reads them" is what src/main/play/read-only.test.ts holds to.
+   * says more than the view it describes can do; the Health claims are the ones fix.ts enforces.
    *
    * Two screens were rewritten when the shell moved under them. Library gained filters and
    * Explore's rows stopped opening a page, so "a filter box" and "open a chart" had both gone
@@ -64,8 +63,8 @@
       title: 'Library',
       view: 'library',
       body:
-        'Every chart you have, with filters for artist, charter, year and length. Pick one to ' +
-        'see its difficulties and hear a preview.',
+        'Every chart you have, as a list or by artist, genre and difficulty. Pick one to hear a ' +
+        'preview. Tidy up sorts the folders for you.',
       glyph: 'M4 5h16M4 10h16M4 15h10M4 20h7'
     },
     {
@@ -104,8 +103,8 @@
       title: 'Insights',
       view: 'stats',
       body:
-        "What you have played, from Clone Hero's own score files: how much of your library, " +
-        'which charters, and what last. Encore only reads them.',
+        'How much of your library you have played in Clone Hero and YARG, which charters, and ' +
+        'what last. Encore only reads their score files.',
       glyph: 'M4 20V10m6 10V4m6 16v-7m6 7H2'
     }
   ]
