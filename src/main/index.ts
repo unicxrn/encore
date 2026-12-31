@@ -41,6 +41,7 @@ import {
   renameSetlist,
   setSetlistEntry
 } from './catalog/setlists'
+import { availableGames, gameFolders, sendSetlist, type GameFolders } from './game/setlist-files'
 import {
   chartFacets,
   chartsByMeta,
@@ -58,6 +59,7 @@ import {
   inspectScoreFolder,
   resolveScoreDataPaths,
   scoreFolderOverride,
+  scoreStatsCandidates,
   scoreStatsPath
 } from './play/location'
 import { chartPlaySummaries, countPlays, playInsights, playStats, recordPlay } from './play/store'
@@ -505,6 +507,15 @@ function wireIpc(): {
     onPlay: () => send(IPC.evPlayRecorded, undefined)
   })
 
+  // Asked again on every call: a game installed while Encore is open is then found without a
+  // restart, and it costs a handful of existence checks.
+  const findGameFolders = (): GameFolders =>
+    gameFolders(
+      scoreStatsCandidates(homedir(), process.platform, app.getPath('documents')),
+      homedir(),
+      process.platform
+    )
+
   /**
    * Clone Hero's own score files, in Unity's data directory rather than the game's own.
    *
@@ -782,6 +793,12 @@ function wireIpc(): {
     setlistCharts: (req) => {
       const list = listSetlists(db).find((l) => l.id === req.id)
       return list === undefined ? [] : chartsByMeta(db, list.entries)
+    },
+    setlistGames: () => availableGames(findGameFolders()),
+    sendSetlist: async (req) => {
+      const list = listSetlists(db).find((l) => l.id === req.id)
+      if (list === undefined) throw new Error('That setlist no longer exists.')
+      return sendSetlist(db, findGameFolders(), req.game, list, chartsByMeta(db, list.entries))
     },
     // Rows that are no real copy are taken out and sizes added on top of the query rather than inside it: the report
     // itself never touches the filesystem. See removable-copies.ts and chart-size.ts.

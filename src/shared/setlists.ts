@@ -1,35 +1,20 @@
 import { chartKey, chartKeyId, namesAChart, type ChartKey } from './chart-key'
 
 /**
- * What a setlist is, and the one thing it is not.
+ * What a setlist is, and how it relates to the two games.
  *
- * **Clone Hero has no setlist Encore could write to.** That was checked rather than assumed, and
- * the check is worth recording because a user who builds a setlist here and then cannot find it in
- * the game will reasonably call it broken:
+ * A setlist is Encore's own list. It names charts rather than files, so it survives a moved
+ * folder, a newer download and a rebuilt catalog, and it can hold a song that has not been
+ * downloaded yet. Neither game could keep that: both store a setlist as checksums of chart files
+ * that are on the disk.
  *
- * - scan-chart reads the whole `[Song]` section of `song.ini`, and the only key in it that touches
- *   grouping is `playlist_track`. That is an ORDINAL and nothing else: it says a chart is fourth in
- *   its setlist and never says which setlist, so it cannot name one and cannot create one. Encore
- *   stores it (`charts.playlistTrack`) and the chart page prints it.
- * - There is no setlist file in the format. The one `setlist.ini` in this repository is an
- *   arbitrary extra file in a `.sng` packing fixture, there to prove unrelated bytes survive a
- *   repack.
- * - Nothing in Clone Hero's own data folder holds one either. Encore reads `scoredata.bin`,
- *   `scoresext.bin`, `scorestats.json`, `settings.ini` and `songcache.bin`, and none of the five
- *   is a playlist.
- * - `packName` is a Chorus Encore API field, not a chart's. It was null across a 100-chart sample
- *   (see `badgesFor` in Browse.svelte), so it names nothing on the user's disk.
- *
- * What the game actually groups by is the folder tree, and the only way to make it see a setlist
- * would be to move or copy chart files into a folder per setlist. Encore will not: the catalog is
- * keyed on `charts.path`, so moving files rewrites every row that names one, and copying duplicates
- * gigabytes to say something a list of names already says. So a setlist is Encore's own thing, and
- * `SETLISTS_ARE_ENCORES` below is the app saying so, once, on the screen that holds them.
+ * So the two are connected by a copy, made when the user asks (`main/game/setlist-files.ts`). An
+ * earlier version of this comment said Clone Hero had no setlist file at all. That was true of
+ * v1.0 and stopped being true in v1.1, which keeps one file per setlist in its data folder.
  */
-export const SETLISTS_ARE_ENCORES =
-  'Setlists live in Encore. Clone Hero groups charts by the folders they sit in and has no ' +
-  'setlist of its own to write to, so nothing here moves a file, renames a folder or reaches ' +
-  'the game. What a setlist is for is reading: the order you meant to play in, and how long it runs.'
+export const SETLISTS_IN_GAMES =
+  'Encore writes a small list into the setlist folder of the game. No song is moved, renamed or ' +
+  'changed. Send it again after you change the setlist here.'
 
 /**
  * Which chart a setlist entry names: the song, the artist and the charter, as a reader sees them.

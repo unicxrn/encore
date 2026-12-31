@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChartRecord } from '../../../../shared/schemas'
-import { SETLISTS_ARE_ENCORES, type Setlist, type SetlistEntry } from '../../../../shared/setlists'
+import { SETLISTS_IN_GAMES, type Setlist, type SetlistEntry } from '../../../../shared/setlists'
 import { get } from 'svelte/store'
 import { noPaste, pasteDraft } from '../stores/paste-draft'
 import { setlists } from '../stores/setlists'
@@ -54,6 +54,7 @@ function stubBridge(over: Record<string, unknown> = {}): Record<string, ReturnTy
     // read would wipe the fixture out from under the assertions.
     setlistsList: vi.fn().mockImplementation(async () => get(setlists)),
     setlistsCharts: vi.fn().mockResolvedValue([]),
+    setlistsGames: vi.fn().mockResolvedValue({ cloneHero: false, yarg: false }),
     ...over
   }
   // `encore` and not `window`: replacing the whole of `window` takes `document` with it, and
@@ -83,42 +84,63 @@ afterEach(() => {
   pasteDraft.set(noPaste())
 })
 
-describe('Setlists: what the screen says a setlist is', () => {
-  it('says in one line that Clone Hero does not read it, with the whole account on the hover', async () => {
-    stubBridge()
-    render(Setlists)
-    const line = await screen.findByText('Kept in Encore, not read by Clone Hero')
-    expect(line.getAttribute('title')).toBe(SETLISTS_ARE_ENCORES)
-    expect(line.getAttribute('title')).toContain('nothing here moves a file')
-  })
-
-  it('says it once, not on every card and row', async () => {
-    setlists.set([list('a', 'Friday night', ['Everlong', 'Painkiller']), list('b', 'Encores')])
-    stubBridge()
-    render(Setlists)
-    await waitFor(() => expect(rows()).toHaveLength(2))
-    expect(screen.getAllByText(/not read by Clone Hero/)).toHaveLength(1)
-  })
-
-  // The 0.4 screen opened with the whole paragraph. It is on the hover now, and a regression
-  // that prints it again is the unfinished look this view was rebuilt to lose.
-  it('does not print the paragraph', async () => {
+describe('Setlists: sending one to a game', () => {
+  const both = { cloneHero: true, yarg: true }
+  const withOne = (over: Record<string, unknown> = {}): ReturnType<typeof stubBridge> => {
     setlists.set([list('a', 'Friday night', ['Everlong'])])
-    stubBridge()
+    return stubBridge({
+      setlistsGames: vi.fn().mockResolvedValue(both),
+      setlistsCharts: chartsBy({ a: [record('/x', 1000)] }),
+      ...over
+    })
+  }
+
+  it('offers each game that is on this computer, and says no song is touched', async () => {
+    withOne({ setlistsGames: vi.fn().mockResolvedValue({ cloneHero: true, yarg: false }) })
     render(Setlists)
+    const button = await screen.findByRole('button', { name: 'Send to Clone Hero' })
+    expect(screen.queryByRole('button', { name: 'Send to YARG' })).toBeNull()
+    expect(button.closest('.send')?.getAttribute('title')).toBe(SETLISTS_IN_GAMES)
+  })
+
+  it('offers nothing when the library holds none of the songs', async () => {
+    const api = withOne({ setlistsCharts: chartsBy({ a: [null] }) })
+    render(Setlists)
+    await waitFor(() => expect(api.setlistsGames).toHaveBeenCalled())
     await waitFor(() => expect(rows()).toHaveLength(1))
-    expect(document.body.textContent).not.toContain('Clone Hero groups charts by the folders')
+    expect(document.querySelector('.send')).toBeNull()
+  })
+
+  it('sends the open setlist and says where to find it in the game', async () => {
+    const api = withOne({
+      setlistsSend: vi
+        .fn()
+        .mockResolvedValue({ game: 'cloneHero', name: 'Friday night', songs: 1, left: 2 })
+    })
+    render(Setlists)
+    await fireEvent.click(await screen.findByRole('button', { name: 'Send to Clone Hero' }))
+    expect(api.setlistsSend).toHaveBeenCalledWith({ id: 'a', game: 'cloneHero' })
+    const said = await screen.findByText(/is in Clone Hero with 1 song/)
+    expect(said.textContent).toContain('2 left out, because they are not in your library')
+    expect(said.textContent).toContain('Load Setlist')
+  })
+
+  it('names the game when a send fails', async () => {
+    withOne({ setlistsSend: vi.fn().mockRejectedValue(new Error('The disk is full')) })
+    render(Setlists)
+    await fireEvent.click(await screen.findByRole('button', { name: 'Send to YARG' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('YARG: The disk is full')
   })
 })
 
 describe('Setlists: with none', () => {
-  it('says what a setlist is, that nothing on disk moves, and offers to make one', async () => {
+  it('says what a setlist is for, and offers to make one', async () => {
     stubBridge()
     render(Setlists)
     expect(await screen.findByRole('heading', { name: 'No setlists yet' })).toBeTruthy()
     const card = document.querySelector('.blank')
-    expect(card?.textContent).toContain('in the order you mean to play them')
-    expect(card?.textContent).toContain('Clone Hero does not read it and nothing on disk moves')
+    expect(card?.textContent).toContain('in the order you want to play them')
+    expect(card?.textContent?.replace(/\s+/g, ' ')).toContain('send it to Clone Hero or YARG')
     // One offer, in the card. A second in the corner would be the same button twice.
     expect(screen.getAllByRole('button', { name: 'New setlist' })).toHaveLength(1)
     expect(card?.contains(screen.getByRole('button', { name: 'New setlist' }))).toBe(true)
@@ -784,7 +806,12 @@ describe('Setlists: putting one in order', () => {
       expect.objectContaining({ id: 'a', name: 'Everlong', member: false })
     )
     // Nothing that removes, trashes or reveals a chart is ever asked for.
-    expect(Object.keys(api).sort()).toEqual(['setlistsCharts', 'setlistsList', 'setlistsSetEntry'])
+    expect(Object.keys(api).sort()).toEqual([
+      'setlistsCharts',
+      'setlistsGames',
+      'setlistsList',
+      'setlistsSetEntry'
+    ])
   })
 
   it('leaves focus on the row that took the place of the one taken out', async () => {
@@ -1121,7 +1148,7 @@ describe('Setlists: pasting a list', () => {
       Object.keys(api)
         .filter((name) => api[name].mock.calls.length > 0)
         .sort()
-    ).toEqual(['catalogQuery', 'setlistsList'])
+    ).toEqual(['catalogQuery', 'setlistsGames', 'setlistsList'])
   })
 
   it('shows each line beside the chart it matched', async () => {

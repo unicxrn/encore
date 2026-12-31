@@ -39,10 +39,9 @@ export const IPC = {
   // stops the renderer having to guess what main stored.
   favouritesList: 'favourites:list',
   favouritesSet: 'favourites:set',
-  // The setlists the user built, and the five writes that change them. Encore's own thing: Clone
-  // Hero has no setlist format to write to, and shared/setlists.ts records what was checked before
-  // that was believed. Entries are keyed by the chart through the same functions a favourite is,
-  // so a setlist and a heart can never disagree about which chart they mean.
+  // The setlists the user built, and the five writes that change them. Entries are
+  // keyed by the chart through the same functions a favourite is, so a setlist and a heart can
+  // never disagree about which chart they mean.
   //
   // Every one of the six answers with the whole list, entries included, for the reason the
   // favourites pair does: it is a name and a few short strings per chart on a list a person is
@@ -58,6 +57,10 @@ export const IPC = {
   // part that depends on what is currently on disk: the list is the user's, this is the library's
   // answer about it, and it is asked once when a setlist is opened rather than per launch.
   setlistsCharts: 'setlists:charts',
+  // Which games are on this computer to send a setlist to, and the send itself. See
+  // main/game/setlist-files.ts for the file each game reads.
+  setlistsGames: 'setlists:games',
+  setlistsSend: 'setlists:send',
   downloadAdd: 'download:add',
   downloadCancel: 'download:cancel',
   downloadRetry: 'download:retry',

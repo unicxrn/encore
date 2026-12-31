@@ -29,7 +29,7 @@ Encore reads the chart folders you already have, in both shapes Clone Hero uses:
 | **Discover**     | Songs by genre, difficulty, length and decade, ready-made lists, and a watch for artists nobody has charted yet.  |
 | **Explore**      | Search the Chorus Encore catalogue as a grid or a list, filter it, tick several charts and download them.         |
 | **Library**      | Your charts as a sortable table with saved views. Tick some to play, add to a setlist, repair or remove.          |
-| **Setlists**     | Charts in the order you mean to play them, with a running time. Kept in Encore, not read by the game.             |
+| **Setlists**     | Songs in the order you want to play them, with a running time. Send one to Clone Hero or YARG and play it there.  |
 | **Insights**     | What the library is made of, and what Encore has recorded of your playing.                                        |
 | **Health**       | Broken charts, repairs Encore can make and undo, duplicates, updates on Chorus and missing details.               |
 | **Asset Studio** | Add missing album art, video, backgrounds and synced lyrics, one chart at a time or as a batch.                   |

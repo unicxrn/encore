@@ -15,6 +15,7 @@ import {
 import type { ChartRemoval } from '../shared/chart-removal'
 import type { Favourite } from '../shared/favourites'
 import { SETLIST_NAME_MAX, type Setlist } from '../shared/setlists'
+import type { SetlistGames, SetlistSent } from '../shared/setlist-send'
 import { EDITABLE_INI_KEYS } from '../shared/metadata-fields'
 import type {
   ChartMetadataRead,
@@ -121,6 +122,10 @@ export interface IpcDeps {
    * as many rows as it has and no more.
    */
   setlistCharts: (req: SetlistIdRequest) => (ChartRecord | null)[]
+  /** Which games have a folder here that a setlist can be written to. */
+  setlistGames: () => SetlistGames
+  /** Copy a setlist into a game's own setlist folder. Rejects when no song of it could go in. */
+  sendSetlist: (req: SetlistSendRequest) => Promise<SetlistSent>
   /** Distinct values for the Installed view's filter pickers. Takes no arguments by design:
    * the lists describe the whole catalog, so narrowing them by the filter currently applied
    * would take options away as soon as they were used. */
@@ -526,6 +531,8 @@ const SetlistNameSchema = z.object({ name: SETLIST_TEXT })
 export type SetlistNameRequest = z.infer<typeof SetlistNameSchema>
 const SetlistIdSchema = z.object({ id: SETLIST_ID })
 export type SetlistIdRequest = z.infer<typeof SetlistIdSchema>
+const SetlistSendSchema = z.object({ id: SETLIST_ID, game: z.enum(['cloneHero', 'yarg']) })
+export type SetlistSendRequest = z.infer<typeof SetlistSendSchema>
 const SetlistRenameSchema = z.object({ id: SETLIST_ID, name: SETLIST_TEXT })
 export type SetlistRenameRequest = z.infer<typeof SetlistRenameSchema>
 /**
@@ -738,6 +745,8 @@ export function registerIpc(ipcMain: IpcMain, deps: IpcDeps): void {
     deps.moveSetlistEntry(SetlistMoveSchema.parse(raw))
   )
   ipcMain.handle(IPC.setlistsCharts, (_e, raw) => deps.setlistCharts(SetlistIdSchema.parse(raw)))
+  ipcMain.handle(IPC.setlistsGames, () => deps.setlistGames())
+  ipcMain.handle(IPC.setlistsSend, (_e, raw) => deps.sendSetlist(SetlistSendSchema.parse(raw)))
   // No payload: the report describes the whole catalog. There is nothing here for the renderer
   // to name and so nothing to validate.
   ipcMain.handle(IPC.catalogDuplicates, () => deps.duplicateCharts())

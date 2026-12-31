@@ -86,10 +86,8 @@ export const SCAN_VERSION = 7
  *    values that were already correct and learn nothing new about a single chart.
  *
  * 9: `setlists` and `setlist_entries`. No SCAN_VERSION bump, and this one is not even a close
- *    call. Clone Hero has no setlist format (shared/setlists.ts lays out what was checked), so
- *    there is not only no chart on disk a rescan could read one out of, there is no file in the
- *    format that could ever hold one. A bump would re-read every user's whole library to learn
- *    nothing at all.
+ *    call. A setlist is something the user made here and no chart file mentions one, so a bump
+ *    would re-read every user's whole library to learn nothing at all.
  *
  * 10: `charts_meta`, the index over the identity expression. No SCAN_VERSION bump, and this one is
  *     the clearest of the four: an index is not a column, it holds nothing a chart's files say, and
@@ -674,8 +672,8 @@ export function openCatalog(filePath: string, options: CatalogOptions = {}): Cat
 			addedAt TEXT NOT NULL,
 			PRIMARY KEY (name, artist, charter)
 		);
-		-- The setlists the user built. Encore's own: Clone Hero has no setlist format to write to,
-		-- and shared/setlists.ts records what was checked before that was believed.
+		-- The setlists the user built. Encore's own rows; a game gets a copy when the user sends
+		-- one (game/setlist-files.ts).
 		--
 		-- The id is opaque and generated in main rather than being the name, because renaming a
 		-- setlist must not detach its entries and two setlists are two setlists while both are still

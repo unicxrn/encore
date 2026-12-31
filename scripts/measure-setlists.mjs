@@ -316,6 +316,7 @@ const answers = {
   favouritesList: () => [],
   existsByMeta: (keys) => (Array.isArray(keys) ? keys.map(() => false) : []),
   setlistsList: () => copy(),
+  setlistsGames: () => ({ cloneHero: true, yarg: true }),
   setlistsCharts: ({ id }) => {
     const list = setlists.find((l) => l.id === id)
     if (!list) return []

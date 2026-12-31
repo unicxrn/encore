@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { favouriteId, favouriteKey } from './favourites'
 import {
-  SETLISTS_ARE_ENCORES,
+  SETLISTS_IN_GAMES,
   SETLIST_NAME_MAX,
   canJoinASetlist,
   isValidSetlistName,
@@ -93,16 +93,12 @@ describe('setlistsHolding', () => {
   })
 })
 
-describe('what the app says a setlist is', () => {
-  // The claim is checked in the module comment against scan-chart, the .sng fixture and the score
-  // folder. This pins that the app still SAYS it: a sentence that quietly loses the part about the
-  // game is the defect the whole check exists to prevent.
-  it('says the game will not see it, and that nothing on disk moves', () => {
-    expect(SETLISTS_ARE_ENCORES).toMatch(/Clone Hero/)
-    expect(SETLISTS_ARE_ENCORES).toMatch(/folders/)
-    expect(SETLISTS_ARE_ENCORES).toMatch(/nothing here moves a file/)
+describe('what the app says about sending a setlist to a game', () => {
+  it('says that no song is touched, and that a later change needs another send', () => {
+    expect(SETLISTS_IN_GAMES).toMatch(/No song is moved, renamed or changed/)
+    expect(SETLISTS_IN_GAMES).toMatch(/Send it again/)
   })
   it('carries none of the punctuation this codebase strips', () => {
-    expect(SETLISTS_ARE_ENCORES).not.toMatch(/[—–“”‘’]/)
+    expect(SETLISTS_IN_GAMES).not.toMatch(/[\u2013\u2014\u2018\u2019\u201c\u201d]/)
   })
 })

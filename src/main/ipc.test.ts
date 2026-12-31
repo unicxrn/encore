@@ -35,6 +35,7 @@ const FAVOURITES = [
   }
 ]
 
+const SENT = { game: 'yarg' as const, name: 'Friday night', songs: 2, left: 0 }
 const SETLISTS = [
   {
     id: 'sl-1',
@@ -116,6 +117,8 @@ const deps = (): IpcDeps => ({
   setSetlistEntry: vi.fn().mockReturnValue(SETLISTS),
   moveSetlistEntry: vi.fn().mockReturnValue(SETLISTS),
   setlistCharts: vi.fn().mockReturnValue([null]),
+  setlistGames: vi.fn().mockReturnValue({ cloneHero: true, yarg: false }),
+  sendSetlist: vi.fn().mockResolvedValue(SENT),
   chartFacets: vi.fn().mockReturnValue({ artists: [], genres: [], charters: [], years: [] }),
   duplicateCharts: vi.fn().mockReturnValue({
     identical: [],
@@ -731,6 +734,15 @@ describe('registerIpc', () => {
     registerIpc(ipc as never, d)
     expect(await ipc.invoke(IPC.setlistsCharts, { id: 'sl-1' })).toEqual([null])
     expect(d.setlistCharts).toHaveBeenCalledWith({ id: 'sl-1' })
+  })
+  it('routes the two channels that put a setlist in a game', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    expect(await ipc.invoke(IPC.setlistsGames)).toEqual({ cloneHero: true, yarg: false })
+    expect(await ipc.invoke(IPC.setlistsSend, { id: 'sl-1', game: 'yarg' })).toEqual(SENT)
+    expect(d.sendSetlist).toHaveBeenCalledWith({ id: 'sl-1', game: 'yarg' })
+    await expect(ipc.invoke(IPC.setlistsSend, { id: 'sl-1', game: 'other' })).rejects.toThrow()
   })
   it('rejects a setlist write that names no setlist at the boundary', async () => {
     const ipc = fakeIpc()
