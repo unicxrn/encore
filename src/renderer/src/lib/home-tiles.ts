@@ -147,7 +147,7 @@ export function healthTile(
 
 /** What "outdated" is a claim about, for the hover. shared/updates.ts has the long form. */
 export const OUTDATED_MEANS =
-  'Outdated means Chorus Encore no longer serves these notes and serves others by the same charter under the same title. Nothing in its index says which is newer.'
+  'Chorus no longer has the exact version you have of these charts, and has a different one by the same charter. It does not say which is newer.'
 
 /**
  * Updates: the charts the library-wide check calls outdated, and when it last ran.
@@ -207,8 +207,8 @@ export function updatesTile(
     ...figure,
     line:
       status.lastRunAt !== null
-        ? `outdated · checked ${addedLabel(status.lastRunAt, now)}`
-        : `outdated of ${count(status.checked)} checked`,
+        ? `different on Chorus · checked ${addedLabel(status.lastRunAt, now)}`
+        : `different on Chorus, of ${count(status.checked)} checked`,
     title: `${OUTDATED_MEANS}${partial}${cutShort}`
   })
 }

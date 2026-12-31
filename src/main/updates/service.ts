@@ -52,6 +52,11 @@ export class UpdateService {
     return this.last
   }
 
+  /** Put an answer reached some other way among the session's, in place of the one it settles. */
+  record(verdict: ChartVerdict): void {
+    this.last = [...this.last.filter((v) => v.local.path !== verdict.local.path), verdict]
+  }
+
   running(): boolean {
     return this.controller !== null
   }

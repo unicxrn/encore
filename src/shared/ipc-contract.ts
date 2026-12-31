@@ -241,13 +241,18 @@ export const IPC = {
   // how many charts are outdated, and the run in flight. `updatesLibraryCheck` starts a run the
   // user asked for and resolves with the status it ended on; it does not reject, since a run
   // that was stopped or rate-limited is a state to draw. `updatesOutdated` lists the outdated
-  // charts with what is on offer for each and what queueing it would do, and `updatesMarks`
-  // answers for one page of rows. shared/updates.ts has every shape.
+  // charts with what is on offer for each, and `updatesMarks` answers for one page of rows.
+  // `updatesApply` queues one of the offers, in place of the chart or beside it. `updatesIgnore`
+  // stops listing what is on offer for one chart, and `updatesUnignore` lists them all again.
+  // shared/updates.ts has every shape.
   updatesLibraryStatus: 'updates:library-status',
   updatesLibraryCheck: 'updates:library-check',
   updatesLibraryCancel: 'updates:library-cancel',
   updatesOutdated: 'updates:outdated',
   updatesMarks: 'updates:marks',
+  updatesApply: 'updates:apply',
+  updatesIgnore: 'updates:ignore',
+  updatesUnignore: 'updates:unignore',
   // Every change to the issue check or to the stored report: a check starting, its progress at
   // most once per percent, its end, and a repair or a removal changing what is stored. Carries
   // the check running now (or null) and whether the report itself changed, which is the signal

@@ -132,4 +132,35 @@ describe('DownloadManager', () => {
     resolveSlow('/lib/slow')
     await mgr.idle()
   })
+
+  it('addAgain queues over a finished or failed entry, and refuses one still on its way', async () => {
+    let fail = true
+    let release = (): void => {}
+    const m = new DownloadManager({
+      concurrency: 1,
+      runner: async () => {
+        if (fail) throw new Error('boom')
+        await new Promise<void>((resolve) => (release = resolve))
+        return '/x'
+      }
+    })
+    const input = { md5: 'a'.repeat(32), url: 'u', folderName: 'f' }
+    m.addAgain(input)
+    await m.idle()
+    expect(m.list()[0].status).toBe('error')
+
+    fail = false
+    m.addAgain(input)
+    expect(m.list().map((item) => item.status)).toEqual(['running'])
+    expect(() => m.addAgain(input)).toThrow('already downloading')
+    await Promise.resolve()
+    release()
+    await m.idle()
+    expect(m.list()[0].status).toBe('done')
+    m.addAgain(input)
+    expect(m.list()[0].status).toBe('running')
+    await Promise.resolve()
+    release()
+    await m.idle()
+  })
 })

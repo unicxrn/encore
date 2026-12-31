@@ -125,6 +125,7 @@ const updates = (fields: Partial<UpdateLibraryStatus> = {}): UpdateLibraryStatus
   checkable: 4000,
   checked: 4000,
   outdated: 7,
+  ignored: 0,
   due: 0,
   running: null,
   nextAutoAt: null,
@@ -417,7 +418,7 @@ describe("Home's four tiles", () => {
 
     expect(tileText('library')).toEqual(['Library', '4,000', '262 h of music · 143 charters'])
     expect(tileText('health')).toEqual(['Health', '12', 'broken of 4,000 checked'])
-    expect(tileText('updates')).toEqual(['Updates', '7', 'outdated · checked 5 h ago'])
+    expect(tileText('updates')).toEqual(['Updates', '7', 'different on Chorus · checked 5 h ago'])
     expect(tileText('storage')).toEqual(['Storage', '137 GB', '93 GB of it is video'])
     expect(document.querySelectorAll('.tile')).toHaveLength(4)
     expect(document.querySelector('.lede')?.textContent).toMatch(/4,000\s+charts ready/)

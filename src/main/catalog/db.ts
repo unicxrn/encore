@@ -108,8 +108,11 @@ export const SCAN_VERSION = 7
  *     the library scan reads. The issue report is filled by its own check, which runs after a
  *     scan and has its own version (`ISSUE_CHECK_VERSION` in catalog/health.ts), and the update
  *     verdicts are answers from a remote service that no reading of a chart could produce.
+ *
+ * 13: `update_ignores`, the versions on Chorus the user has said they do not want. No
+ *     SCAN_VERSION bump: it is something the user did, and no chart file says it.
  */
-export const SCHEMA_VERSION = 12
+export const SCHEMA_VERSION = 13
 
 /**
  * The text columns stored twice: once as the chart says it, once as a reader sees it.
@@ -825,6 +828,15 @@ export function openCatalog(filePath: string, options: CatalogOptions = {}): Cat
 			verdict TEXT NOT NULL,
 			checkedAt INTEGER NOT NULL,
 			alternates TEXT NOT NULL DEFAULT '[]'
+		) WITHOUT ROWID;
+		-- Versions on Chorus the user chose to ignore. Keyed by the two sets of notes and not by
+		-- the path, so it survives a move, and stops applying by itself when either the chart or
+		-- what Chorus offers for it becomes something the user has not judged.
+		CREATE TABLE IF NOT EXISTS update_ignores (
+			localHash TEXT NOT NULL,
+			remoteHash TEXT NOT NULL,
+			ignoredAt INTEGER NOT NULL,
+			PRIMARY KEY (localHash, remoteHash)
 		) WITHOUT ROWID;
 		-- A handful of single values that describe the catalog as a whole: when the issue check
 		-- and the update check last finished, and which grading rules the stored findings were

@@ -15,6 +15,7 @@ import {
 } from './client'
 import {
   expireVerdicts,
+  ignoredCount,
   localCharts,
   outdatedCount,
   readRunRecord,
@@ -253,6 +254,7 @@ export class LibraryUpdateCheck {
       checkable,
       checked,
       outdated: outdatedCount(db),
+      ignored: ignoredCount(db),
       due,
       running: this.progress,
       nextAutoAt: nextAutoAt !== null && nextAutoAt > now ? nextAutoAt : null
@@ -627,6 +629,7 @@ function closedStatus(outcome: UpdateRunOutcome): UpdateLibraryStatus {
     checkable: 0,
     checked: 0,
     outdated: 0,
+    ignored: 0,
     due: 0,
     running: null,
     nextAutoAt: null

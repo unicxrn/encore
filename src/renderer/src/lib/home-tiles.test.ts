@@ -55,6 +55,7 @@ const status = (fields: Partial<UpdateLibraryStatus> = {}): UpdateLibraryStatus 
   checkable: 1204,
   checked: 1204,
   outdated: 7,
+  ignored: 0,
   due: 0,
   running: null,
   nextAutoAt: null,
@@ -243,7 +244,7 @@ describe('the Updates tile', () => {
       value: '7',
       words: false,
       tone: 'accent',
-      line: 'outdated · checked 5 h ago'
+      line: 'different on Chorus · checked 5 h ago'
     })
     expect(tile.title).toContain(OUTDATED_MEANS)
   })
@@ -262,7 +263,7 @@ describe('the Updates tile', () => {
       null,
       NOW
     )
-    expect(tile).toMatchObject({ value: '2', line: 'outdated of 300 checked' })
+    expect(tile).toMatchObject({ value: '2', line: 'different on Chorus, of 300 checked' })
     expect(tile.title).toContain('300 of 1,204 charts have an answer so far.')
   })
 

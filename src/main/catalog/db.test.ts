@@ -243,7 +243,7 @@ describe('openCatalog', () => {
    * place, so nothing in `migrate` has an ALTER to do, and the report tables have to arrive
    * anyway. Rebuilt here by taking them back out of a current catalog.
    */
-  it('brings a schema 11 catalog to 12, keeping its charts, favourites and dates', () => {
+  it('brings a schema 11 catalog up to date, keeping its charts, favourites and dates', () => {
     const file = tmpDb()
     const before = openCatalog(file)
     before
@@ -264,7 +264,7 @@ describe('openCatalog', () => {
     before.close()
 
     const db = openCatalog(file)
-    expect(db.pragma('user_version', { simple: true })).toBe(12)
+    expect(db.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION)
     expect(db.prepare('SELECT path, name, addedAt FROM charts').all()).toEqual([
       { path: '/lib/a', name: 'Everlong', addedAt: 123 }
     ])
@@ -557,7 +557,7 @@ describe('stripped name migration', () => {
  *
  * `test/fixtures/catalog-schemas/` holds `sqlite_master` as each published revision's own
  * `openCatalog` wrote it, so these open the real thing at every version from 0.1.0's 4 to the
- * 10 that 0.4.1 shipped, and not a shape rebuilt from this revision's memory of it.
+ * 12 that 0.5.0 shipped, and not a shape rebuilt from this revision's memory of it.
  */
 describe('a catalog left behind by every published schema version', () => {
   const NOW = Date.UTC(2026, 11, 29, 12)

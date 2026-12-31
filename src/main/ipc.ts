@@ -64,6 +64,9 @@ import {
 import {
   UpdateLibraryCheckRequestSchema,
   UpdateMarksRequestSchema,
+  UpdateApplyRequestSchema,
+  UpdateIgnoreRequestSchema,
+  type UpdateApplyRequest,
   type OutdatedChart,
   type UpdateLibraryCheckRequest,
   type UpdateLibraryStatus,
@@ -458,12 +461,19 @@ export interface IpcDeps {
    *
    * `outdatedCharts` and `updateMarks` read what the check has stored. Neither asks Chorus
    * anything.
+   *
+   * `applyUpdate` queues one of the stored offers and throws when there is no such offer any
+   * more. What becomes of it is reported by the download queue. The two ignore calls answer
+   * with the status, whose counts they have just changed.
    */
   updateLibraryStatus: () => UpdateLibraryStatus
   checkLibraryUpdates: (req: UpdateLibraryCheckRequest) => Promise<UpdateLibraryStatus>
   cancelLibraryUpdateCheck: () => void
   outdatedCharts: () => OutdatedChart[]
   updateMarks: (paths: string[]) => UpdateMark[]
+  applyUpdate: (req: UpdateApplyRequest) => void
+  ignoreUpdate: (path: string) => UpdateLibraryStatus
+  unignoreUpdates: () => UpdateLibraryStatus
 }
 
 /**
@@ -926,4 +936,12 @@ export function registerIpc(ipcMain: IpcMain, deps: IpcDeps): void {
   ipcMain.handle(IPC.updatesMarks, (_e, raw) =>
     deps.updateMarks(UpdateMarksRequestSchema.parse(raw).paths)
   )
+  ipcMain.handle(IPC.updatesApply, (_e, raw) =>
+    deps.applyUpdate(UpdateApplyRequestSchema.parse(raw))
+  )
+  ipcMain.handle(IPC.updatesIgnore, (_e, raw) =>
+    deps.ignoreUpdate(UpdateIgnoreRequestSchema.parse(raw).path)
+  )
+  // No payload: it lists every ignored version again.
+  ipcMain.handle(IPC.updatesUnignore, () => deps.unignoreUpdates())
 }

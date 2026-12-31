@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { HealthBreakdown, HealthRow, HealthSummary } from '../../../shared/health'
 import { fixForRow, type FixActionCode } from '../../../shared/issue-fixes'
-import type { UpdateLibraryStatus, UpdateOffer } from '../../../shared/updates'
+import type { UpdateLibraryStatus } from '../../../shared/updates'
 import {
   actionTitle,
   agoLabel,
@@ -9,8 +9,6 @@ import {
   CODES_OF_ACTION,
   countOf,
   healthFace,
-  offerLine,
-  offerRoom,
   playableShare,
   repairGroups,
   sameFinding,
@@ -285,6 +283,7 @@ const status = (fields: Partial<UpdateLibraryStatus> = {}): UpdateLibraryStatus 
   checkable: 100,
   checked: 100,
   outdated: 0,
+  ignored: 0,
   due: 0,
   running: null,
   nextAutoAt: null,
@@ -346,58 +345,5 @@ describe('how the last update check ended', () => {
     expect(
       updateRunLine(status({ running: { ...running, waitingUntil: 1_800_000_000_000 } }))
     ).toMatch(/^Waiting for the rate limit until \S+/)
-  })
-})
-
-const offer = (fields: Partial<UpdateOffer>): UpdateOffer =>
-  ({
-    remote: {},
-    download: {},
-    destination: '/library/New.sng',
-    destinationTaken: false,
-    destinationIsThisChart: false,
-    ...fields
-  }) as UpdateOffer
-
-describe('where an update would go', () => {
-  it('is free only when there is a destination and nothing is at it', () => {
-    expect(offerRoom(offer({}))).toBe('free')
-    expect(offerRoom(offer({ destinationTaken: true }))).toBe('taken-other')
-    expect(offerRoom(offer({ destinationTaken: true, destinationIsThisChart: true }))).toBe(
-      'taken-self'
-    )
-    expect(offerRoom(offer({ destination: null }))).toBe('nowhere')
-    // No destination wins over whatever else the offer claims about it.
-    expect(offerRoom(offer({ destination: null, destinationTaken: true }))).toBe('nowhere')
-    // "This chart" without "taken" is not a reason to refuse: nothing is in the way.
-    expect(offerRoom(offer({ destinationIsThisChart: true }))).toBe('free')
-  })
-
-  it('promises the old copy stays only where that is what happens', () => {
-    expect(offerLine(offer({}))).toBe(
-      'Saves to /library/New.sng. The copy you have stays where it is.'
-    )
-    for (const taken of [
-      offer({ destinationTaken: true }),
-      offer({ destinationTaken: true, destinationIsThisChart: true }),
-      offer({ destination: null })
-    ]) {
-      expect(offerLine(taken)).not.toMatch(/Saves to|stays where it is/)
-    }
-    expect(offerLine(offer({ destinationTaken: true, destinationIsThisChart: true }))).toMatch(
-      /^The copy you have is at \/library\/New\.sng, and a download never writes over a chart\./
-    )
-    expect(offerLine(offer({ destinationTaken: true }))).toMatch(/^Another chart is at /)
-  })
-
-  it('never says a download replaces, overwrites or removes anything', () => {
-    for (const each of [
-      offer({}),
-      offer({ destinationTaken: true }),
-      offer({ destinationTaken: true, destinationIsThisChart: true }),
-      offer({ destination: null })
-    ]) {
-      expect(offerLine(each)).not.toMatch(/replac|will be removed|deleted/i)
-    }
   })
 })

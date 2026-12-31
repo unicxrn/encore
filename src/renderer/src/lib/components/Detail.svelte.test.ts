@@ -630,10 +630,11 @@ describe('Detail: Chorus version check', () => {
     noteCounts: [{ instrument: 'guitar', difficulty: 'expert', count: 1408 }]
   })
 
-  function renderWithBridge(updatesCheck: () => Promise<unknown>): void {
+  function renderWithBridge(updatesCheck: () => Promise<unknown>, more: object = {}): void {
     vi.stubGlobal('encore', {
       existsByMeta: (): Promise<boolean[]> => Promise.resolve([false]),
-      updatesCheck
+      updatesCheck,
+      ...more
     })
     render(Detail, {
       props: { target: { kind: 'local', record }, onBack: () => {}, onNavigate: () => {} }
@@ -689,21 +690,30 @@ describe('Detail: Chorus version check', () => {
   it('offers an alternate as a different version, not a newer one', async () => {
     renderWithBridge(() => Promise.resolve(alternate))
     ;(await screen.findByText('Check')).click()
-    const note = await screen.findByText(/different version of this chart/)
-    expect(note.textContent).not.toMatch(/newer|out of date|outdated/i)
+    // The alternate branch's phrase. The idle copy also says "different version of this chart".
+    const note = await screen.findByText(/different version of this chart by the same charter/)
+    expect(note.textContent).toMatch(/does\s+not say which is newer/)
+    expect(note.textContent).not.toMatch(/out of date|outdated/i)
   })
 
-  it('shows the alternate note count and date to judge it by', async () => {
+  it('shows both note counts and the date to judge it by', async () => {
     renderWithBridge(() => Promise.resolve(alternate))
     ;(await screen.findByText('Check')).click()
-    expect(await screen.findByText('12374 notes')).toBeTruthy()
-    expect(screen.getByText('2026-05-16')).toBeTruthy()
+    expect(await screen.findByText(/^12,374 notes · dated .*2026/)).toBeTruthy()
+    expect(screen.getByText('1,408 notes')).toBeTruthy()
+    expect(screen.getByText('10,966 notes more than yours')).toBeTruthy()
   })
 
-  it('promises the existing chart and its added assets are left alone', async () => {
-    renderWithBridge(() => Promise.resolve(alternate))
-    ;(await screen.findByText('Check')).click()
-    expect(await screen.findByText(/left untouched/)).toBeTruthy()
+  it('takes a version for the chart on screen', async () => {
+    const updatesApply = vi.fn().mockResolvedValue(undefined)
+    verdicts.set(new Map([[record.path, alternateVerdict]]))
+    renderWithBridge(() => Promise.resolve(alternate), { updatesApply })
+    ;(await screen.findByRole('button', { name: /^Keep both: YYZ/ })).click()
+    expect(updatesApply).toHaveBeenCalledExactlyOnceWith({
+      path: record.path,
+      md5: 'a'.repeat(32),
+      how: 'keep'
+    })
   })
 
   it('explains an unknown chart without implying anything is wrong with it', async () => {
@@ -738,7 +748,7 @@ describe('Detail: Chorus version check', () => {
     expect(
       await screen.findByText(/different version of this chart by the same charter/)
     ).toBeTruthy()
-    expect(screen.getByText('12374 notes')).toBeTruthy()
+    expect(screen.getByText(/^12,374 notes/)).toBeTruthy()
     expect(screen.getByText('Check')).toBeTruthy()
     expect(updatesCheck).not.toHaveBeenCalled()
   })

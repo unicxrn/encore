@@ -98,6 +98,7 @@ describe('the first run over a library', () => {
       checkable: 5,
       checked: 5,
       outdated: 0,
+      ignored: 0,
       due: 0,
       running: null
     })
@@ -277,9 +278,9 @@ describe('the verdicts it stores', () => {
     const status = await r.check.check({ auto: false })
 
     expect(status.outdated).toBe(1)
-    const [chart] = outdatedCharts(r.db, null, () => false)
+    const [chart] = outdatedCharts(r.db)
     expect(chart.path).toBe('/lib/old.sng')
-    expect(chart.offers.map((offer) => offer.remote.md5)).toEqual([revised.md5])
+    expect(chart.offers.map((offer) => offer.md5)).toEqual([revised.md5])
   })
 
   /**
@@ -341,9 +342,9 @@ describe('the verdicts it stores', () => {
 
     await r.check.check({ auto: false })
 
-    const [chart] = outdatedCharts(r.db, null, () => false)
+    const [chart] = outdatedCharts(r.db)
     // Most notes first, the order the chart page lists them in.
-    expect(chart.offers.map((offer) => offer.remote.chartHash)).toEqual(['newer', 'new'])
+    expect(chart.offers.map((offer) => offer.chartHash)).toEqual(['newer', 'new'])
     expect(updateMarks(r.db, ['/lib/old.sng'])[0].offers).toBe(2)
   })
 })
@@ -417,9 +418,7 @@ describe('the daily run of a library that has been checked', () => {
     ])
     expect(r.spent()).toBe(2)
     expect(status.outdated).toBe(1)
-    expect(outdatedCharts(r.db, null, () => false)[0].path).toBe(
-      paths.find((p) => p.includes('Charter 4 - Song 1'))
-    )
+    expect(outdatedCharts(r.db)[0].path).toBe(paths.find((p) => p.includes('Charter 4 - Song 1')))
   })
 
   it('leaves a chart current when the change is a second upload beside notes still served', async () => {
@@ -976,6 +975,7 @@ describe('the status', () => {
       checkable: 1,
       checked: 0,
       outdated: 0,
+      ignored: 0,
       due: 1,
       running: null,
       nextAutoAt: null

@@ -17,7 +17,7 @@ import {
   setlistName,
   SETLIST_NAME_MAX
 } from '../shared/setlists'
-import type { ChartRecord } from '../shared/schemas'
+import type { ChartRecord, DownloadInput, VersionTarget } from '../shared/schemas'
 import { isUnderLibrary } from './assets/library-guard'
 import { sweepOrphanArt } from './catalog/art-cache'
 import { readChartFiles } from './catalog/chart-files'
@@ -87,7 +87,15 @@ import { AppUpdateService } from './app-update/service'
 import { detectUpdateTarget } from './app-update/target'
 import { UpdateService } from './updates/service'
 import { LibraryUpdateCheck } from './updates/library'
-import { outdatedCharts, updateMarks } from './updates/library-store'
+import { applyVersion, recordVersion } from './updates/apply'
+import {
+  forgetIgnoredOffers,
+  ignoreOffers,
+  outdatedCharts,
+  storedOffer,
+  updateMarks,
+  writeVerdicts
+} from './updates/library-store'
 import { loadSettings, saveSettings } from './settings'
 import { windowAppearance } from './window-appearance'
 import type { JobProgress } from './shared-types'
@@ -123,6 +131,15 @@ function ffmpegUnavailableReason(location: FfmpegLocation): string | null {
   return location.reason === 'missing-encoders'
     ? 'The ffmpeg on this system cannot encode VP8 or Vorbis, which Clone Hero needs. Encore can install its own copy, which can.'
     : 'Converting a video needs ffmpeg, which is not installed. Encore can download and verify its own copy.'
+}
+
+/** Where Chorus serves an upload, without its video when Settings says not to fetch those. */
+function chartFileUrl(
+  upload: { md5: string; hasVideoBackground: boolean },
+  withVideo: boolean
+): string {
+  const variant = upload.hasVideoBackground && !withVideo ? '_novideo' : ''
+  return `${ENCHOR_FILES_URL}/${upload.md5}${variant}.sng`
 }
 
 /**
@@ -393,6 +410,8 @@ function wireIpc(): {
   const manager = new DownloadManager({
     concurrency: loadSettings(settingsPath).downloadConcurrency,
     runner: (input, onProgress, signal) => {
+      const { version } = input
+      if (version !== undefined) return takeVersion({ ...input, version }, onProgress, signal)
       const settings = loadSettings(settingsPath)
       const dest = settings.libraryFolders.find((f) => f.isDefault) ?? settings.libraryFolders[0]
       if (!dest) return Promise.reject(new Error('No library folder configured'))
@@ -412,6 +431,58 @@ function wireIpc(): {
     }
   })
   manager.onUpdate((items) => send(IPC.evDownloadUpdate, items))
+
+  /**
+   * The names downloads in flight will land on. A download decides its destination when it
+   * starts and renames over it when it finishes, so anything else that took the same name in
+   * between would be replaced without a word.
+   */
+  const namesInFlight = (exceptMd5?: string): string[] => {
+    const format = loadSettings(settingsPath).downloadFormat
+    return manager
+      .list()
+      .filter((item) => item.status === 'queued' || item.status === 'running')
+      .filter((item) => item.md5 !== exceptMd5)
+      .map((item) => {
+        const shape = item.version?.chartType ?? format
+        return `${item.folderName}${shape === 'sng' ? '.sng' : ''}`
+      })
+  }
+
+  /**
+   * Take a version of a chart from Chorus and bring everything that describes the chart along.
+   *
+   * What follows the move must not undo its success: by then the chart is on disk and verified,
+   * and the watcher's scan will index it whatever happens here.
+   */
+  const takeVersion = async (
+    input: DownloadInput & { version: VersionTarget },
+    onProgress: (p: JobProgress) => void,
+    signal: AbortSignal
+  ): Promise<string> => {
+    const before = getChartByPath(db, input.version.path)
+    const landed = await applyVersion(
+      input,
+      {
+        libraryFolders: loadSettings(settingsPath).libraryFolders,
+        trash: (target) => shell.trashItem(target),
+        reserved: new Set(namesInFlight(input.md5).map((name) => name.toLowerCase()))
+      },
+      onProgress,
+      signal
+    )
+    try {
+      const art = { dir: artDir, encode: encodeAlbumArt }
+      const verdict = await recordVersion(db, input.version, before, landed, art, Date.now())
+      if (verdict !== null) updateService.record(verdict)
+      // What the report says about this path is about the copy in the Trash.
+      if (input.version.how === 'replace') health.forgetChart(input.version.path)
+    } catch (err) {
+      console.error(`Indexing the new version at ${landed} failed:`, err)
+    }
+    send(IPC.evUpdatesLibrary, libraryUpdates.status())
+    return landed
+  }
 
   const watcher = new LibraryWatcher({ onChange: runScan })
 
@@ -786,9 +857,7 @@ function wireIpc(): {
       const settings = loadSettings(settingsPath)
       return manager.add({
         md5: r.md5,
-        url: `${ENCHOR_FILES_URL}/${r.md5}${
-          r.hasVideoBackground && !settings.downloadVideos ? '_novideo' : ''
-        }.sng`,
+        url: chartFileUrl(r, settings.downloadVideos),
         folderName: resolveChartFolderName(settings.chartFolderName, r.meta)
       })
     },
@@ -979,7 +1048,19 @@ function wireIpc(): {
     // Update checking. Rows come from the catalog at call time so a rescan since the last sweep
     // is picked up, and an empty `paths` means the whole library, the same "no payload means
     // everything" shape the issue scan uses.
-    checkUpdates: (paths) => updateService.check(paths),
+    // What Chorus answered is stored as well as returned, because the chart page offers to take
+    // a version and `applyUpdate` only takes one the store holds. `unknown` is not stored: it is
+    // also what a lookup that failed comes back as.
+    checkUpdates: async (paths) => {
+      const summary = await updateService.check(paths)
+      writeVerdicts(
+        db,
+        summary.verdicts.filter((v) => v.kind !== 'unknown'),
+        Date.now()
+      )
+      send(IPC.evUpdatesLibrary, libraryUpdates.status())
+      return summary
+    },
     lastUpdates: () => updateService.lastResults(),
     cancelUpdateCheck: () => updateService.cancel(),
     // One fix, on one chart. The invariant lives in applyFix: the chart is re-scanned afterwards
@@ -1142,16 +1223,7 @@ function wireIpc(): {
       settings: () => loadSettings(settingsPath),
       art: { dir: artDir, encode: encodeAlbumArt },
       onUpdate: (snapshot) => send(IPC.evImportUpdate, snapshot),
-      // The names downloads in flight will land on. A download decides its destination when it
-      // starts and renames over it when it finishes, so an import that took the same name in
-      // between would be replaced without a word.
-      reservedNames: () => {
-        const extension = loadSettings(settingsPath).downloadFormat === 'sng' ? '.sng' : ''
-        return manager
-          .list()
-          .filter((item) => item.status === 'queued' || item.status === 'running')
-          .map((item) => `${item.folderName}${extension}`)
-      },
+      reservedNames: () => namesInFlight(),
       // Two dialogs, because only macOS has one that offers files and folders together. Both
       // allow several at once, and both attach to the calling window as pickFolder's does.
       showPicker: async (kind, sender) => {
@@ -1184,26 +1256,37 @@ function wireIpc(): {
     updateLibraryStatus: () => libraryUpdates.status(),
     checkLibraryUpdates: ({ full }) => libraryUpdates.check({ auto: false, full }),
     cancelLibraryUpdateCheck: () => libraryUpdates.cancel(),
-    // Settings are read per call, because every offer says where the download path would put
-    // it and whether that place is taken, and all three inputs to that are settings the user
-    // can change: the default library folder, the folder-name pattern and the format. The rule
-    // itself is `offerFor`, written beside the store so it can be tested without Electron.
-    outdatedCharts: () => {
+    outdatedCharts: () => outdatedCharts(db),
+    updateMarks: (paths) => updateMarks(db, paths),
+    applyUpdate: ({ path, md5, how }) => {
+      const offer = storedOffer(db, path, md5)
+      if (offer === null) {
+        throw new Error('That version is no longer on offer for this chart. Check again.')
+      }
+      const { local, remote } = offer
       const settings = loadSettings(settingsPath)
-      const dest = settings.libraryFolders.find((f) => f.isDefault) ?? settings.libraryFolders[0]
-      return outdatedCharts(
-        db,
-        dest === undefined
-          ? null
-          : {
-              destDir: dest.path,
-              format: settings.downloadFormat,
-              folderName: settings.chartFolderName
-            },
-        existsSync
-      )
+      const { name, artist, charter } = remote
+      manager.addAgain({
+        md5: remote.md5,
+        url: chartFileUrl(remote, settings.downloadVideos),
+        folderName: resolveChartFolderName(settings.chartFolderName, { name, artist, charter }),
+        version: {
+          path: local.path,
+          chartType: local.chartType,
+          how,
+          localHash: local.chartHash,
+          remoteHash: remote.chartHash
+        }
+      })
     },
-    updateMarks: (paths) => updateMarks(db, paths)
+    ignoreUpdate: (path) => {
+      ignoreOffers(db, path, Date.now())
+      return libraryUpdates.status()
+    },
+    unignoreUpdates: () => {
+      forgetIgnoredOffers(db)
+      return libraryUpdates.status()
+    }
   })
 
   return { db, watcher, plays, scoreFiles, appUpdates, health, libraryUpdates }

@@ -95,6 +95,7 @@ const UPDATE_STATUS = {
   checkable: 3,
   checked: 0,
   outdated: 0,
+  ignored: 0,
   due: 3,
   running: null,
   nextAutoAt: null
@@ -319,6 +320,9 @@ const deps = (): IpcDeps => ({
   checkLibraryUpdates: vi.fn().mockResolvedValue(UPDATE_STATUS),
   cancelLibraryUpdateCheck: vi.fn(),
   outdatedCharts: vi.fn().mockReturnValue([]),
+  applyUpdate: vi.fn(),
+  ignoreUpdate: vi.fn().mockReturnValue(UPDATE_STATUS),
+  unignoreUpdates: vi.fn().mockReturnValue(UPDATE_STATUS),
   updateMarks: vi.fn().mockReturnValue([])
 })
 
@@ -1723,6 +1727,30 @@ describe('registerIpc', () => {
     expect(d.checkLibraryUpdates).toHaveBeenLastCalledWith({ full: true })
     await expect(ipc.invoke(IPC.updatesLibraryCheck, { full: 'yes' })).rejects.toThrow()
     expect(d.checkLibraryUpdates).toHaveBeenCalledTimes(2)
+  })
+
+  it('takes a version by chart and upload alone, and refuses anything it cannot name', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    const req = { path: '/lib/a.sng', md5: 'a'.repeat(32), how: 'replace' }
+    // A url sent along is dropped: main works out what to fetch from what the check stored.
+    await ipc.invoke(IPC.updatesApply, { ...req, url: 'https://elsewhere.example/x.sng' })
+    expect(d.applyUpdate).toHaveBeenCalledExactlyOnceWith(req)
+    await expect(ipc.invoke(IPC.updatesApply, { ...req, md5: '../../x' })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.updatesApply, { ...req, how: 'delete' })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.updatesApply, { ...req, path: '' })).rejects.toThrow()
+    expect(d.applyUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('answers both ignore calls with the status they changed', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    expect(await ipc.invoke(IPC.updatesIgnore, { path: '/lib/a.sng' })).toEqual(UPDATE_STATUS)
+    expect(d.ignoreUpdate).toHaveBeenCalledExactlyOnceWith('/lib/a.sng')
+    await expect(ipc.invoke(IPC.updatesIgnore, {})).rejects.toThrow()
+    expect(await ipc.invoke(IPC.updatesUnignore)).toEqual(UPDATE_STATUS)
   })
 
   it('routes updates:marks with the paths of one page, and caps how many', async () => {

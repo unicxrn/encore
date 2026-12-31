@@ -23,6 +23,7 @@ const status = (fields: Partial<UpdateLibraryStatus> = {}): UpdateLibraryStatus 
   checkable: 1204,
   checked: 1204,
   outdated: 1,
+  ignored: 0,
   due: 0,
   running: null,
   nextAutoAt: 1_798_086_400_000,
@@ -37,28 +38,20 @@ const chart = (path: string): OutdatedChart => ({
   charter: 'Wagsii',
   albumArtMd5: null,
   checkedAt: 1_798_000_000_000,
+  noteCount: 1204,
+  hasVideo: false,
   offers: [
     {
-      remote: {
-        chartId: 802_000,
-        name: 'Hypa Hypa',
-        artist: 'Electric Callboy',
-        charter: 'Wagsii',
-        chartHash: 'new',
-        md5: 'a'.repeat(32),
-        modifiedTime: '2026-12-12T00:00:00.000Z',
-        tempoMapHash: null,
-        noteCount: 1200,
-        hasVideoBackground: false
-      },
-      download: {
-        md5: 'a'.repeat(32),
-        hasVideoBackground: false,
-        meta: { name: 'Hypa Hypa', artist: 'Electric Callboy', charter: 'Wagsii' }
-      },
-      destination: '/lib/Electric Callboy - Hypa Hypa (Wagsii).sng',
-      destinationTaken: true,
-      destinationIsThisChart: true
+      chartId: 802_000,
+      name: 'Hypa Hypa',
+      artist: 'Electric Callboy',
+      charter: 'Wagsii',
+      chartHash: 'new',
+      md5: 'a'.repeat(32),
+      modifiedTime: '2026-12-12T00:00:00.000Z',
+      tempoMapHash: null,
+      noteCount: 1200,
+      hasVideoBackground: false
     }
   ]
 })
@@ -239,6 +232,29 @@ describe('a status that is not one', () => {
 })
 
 describe('listening to main', () => {
+  /**
+   * A version taken from the chart page changes what that page and the Library badge should
+   * say, and the only word of it the renderer gets is the status main sends afterwards.
+   */
+  it("reads the session's verdicts again for a status outside a run, and not during one", async () => {
+    const updatesLast = vi.fn(() => Promise.resolve([]))
+    stub({ updatesLibraryStatus: vi.fn(() => Promise.resolve(status())), updatesLast })
+    const off = initLibraryUpdates()
+    await settle()
+    const running = {
+      phase: 'sweep' as const,
+      requests: 1,
+      chartsDone: 1,
+      chartsTotal: 9,
+      waitingUntil: null
+    }
+    emit?.(status({ running }))
+    expect(updatesLast).not.toHaveBeenCalled()
+    emit?.(status())
+    expect(updatesLast).toHaveBeenCalledTimes(1)
+    off()
+  })
+
   it('reads once when it starts and takes every status main sends after', async () => {
     const bridge = stub({ updatesLibraryStatus: vi.fn(() => Promise.resolve(status())) })
     const off = initLibraryUpdates()
@@ -297,7 +313,7 @@ describe('the outdated list', () => {
     stub({ updatesOutdated: vi.fn(() => Promise.resolve([chart('/lib/a.sng')])) })
     await loadOutdated()
 
-    expect(get(outdated)?.[0].offers[0].destinationTaken).toBe(true)
+    expect(get(outdated)?.[0].offers[0].noteCount).toBe(1200)
     expect(get(outdatedError)).toBeNull()
   })
 
@@ -387,19 +403,9 @@ describe('the outdated list', () => {
       ['a chart with no path', [{ ...one, path: undefined }]],
       ['a chart of no type', [{ ...one, chartType: 'zip' }]],
       ['offers that are not a list', [{ ...one, offers: null }]],
-      ['an offer with no upload', [{ ...one, offers: [{ ...one.offers[0], remote: null }] }]],
-      [
-        'an offer with no download',
-        [{ ...one, offers: [{ ...one.offers[0], download: undefined }] }]
-      ],
-      [
-        'an offer whose upload has no md5',
-        [{ ...one, offers: [{ ...one.offers[0], remote: { ...one.offers[0].remote, md5: 7 } }] }]
-      ],
-      [
-        'an offer that does not say whether its destination is taken',
-        [{ ...one, offers: [{ ...one.offers[0], destinationTaken: 'yes' }] }]
-      ]
+      ['an offer that is nothing', [{ ...one, offers: [null] }]],
+      ['an offer with no md5 to ask for', [{ ...one, offers: [{ ...one.offers[0], md5: 7 }] }]],
+      ['a chart that does not say how many notes it has', [{ ...one, noteCount: undefined }]]
     ]
     for (const [what, answer] of bad) {
       it(`reports ${what} as a failed read and leaves the last list alone`, async () => {
@@ -411,10 +417,7 @@ describe('the outdated list', () => {
           if (list === null) return
           seen.push(
             list.reduce(
-              (n, c) =>
-                n +
-                c.path.length +
-                c.offers.reduce((m, o) => m + o.remote.md5.length + o.download.md5.length, 0),
+              (n, c) => n + c.path.length + c.offers.reduce((m, o) => m + o.md5.length, 0),
               0
             )
           )

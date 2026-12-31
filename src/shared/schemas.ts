@@ -320,10 +320,26 @@ export const DownloadRequestSchema = z.object({
 })
 export type DownloadRequest = z.infer<typeof DownloadRequestSchema>
 
+/**
+ * What a download is for when it is another version of a chart the library already holds.
+ *
+ * `path` is that chart. `localHash` is the notes it held when the user chose, and `remoteHash`
+ * the notes Chorus listed for this upload: main checks both before it moves anything.
+ */
+export interface VersionTarget {
+  path: string
+  chartType: 'folder' | 'sng'
+  /** `replace` takes the chart's place and sends it to the Trash. `keep` lands beside it. */
+  how: 'replace' | 'keep'
+  localHash: string
+  remoteHash: string
+}
+
 export interface QueuedDownload {
   md5: string
   url: string
   folderName: string
+  version?: VersionTarget
   status: 'queued' | 'running' | 'done' | 'error' | 'canceled'
   percent: number | null
   message: string | null
@@ -334,6 +350,7 @@ export interface DownloadInput {
   md5: string
   url: string
   folderName: string
+  version?: VersionTarget
 }
 
 /**

@@ -17,7 +17,7 @@ import { stripRichText } from '../../src/shared/format'
  * `SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid` without the
  * `charts_fts_*` shadow tables, and add the number here.
  */
-export const SHIPPED_SCHEMA_VERSIONS = [4, 5, 6, 7, 8, 9, 10] as const
+export const SHIPPED_SCHEMA_VERSIONS = [4, 5, 6, 7, 8, 9, 10, 12] as const
 export type ShippedSchemaVersion = (typeof SHIPPED_SCHEMA_VERSIONS)[number]
 
 const SCHEMA_DIR = join(fileURLToPath(new URL('.', import.meta.url)), '../fixtures/catalog-schemas')

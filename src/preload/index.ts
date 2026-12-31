@@ -32,7 +32,8 @@ import type {
   OutdatedChart,
   UpdateCheckSummary,
   UpdateLibraryStatus,
-  UpdateMark
+  UpdateMark,
+  UpdateApplyRequest
 } from '../shared/updates'
 import type {
   HealthBreakdown,
@@ -483,6 +484,14 @@ const api = {
   // chart that has not been checked against the notes it holds now is left out.
   updatesMarks: (paths: string[]): Promise<UpdateMark[]> =>
     ipcRenderer.invoke(IPC.updatesMarks, { paths }),
+  /** Queue one version on offer for a chart, in its place or beside it. Rejects a stale offer. */
+  updatesApply: (req: UpdateApplyRequest): Promise<void> =>
+    ipcRenderer.invoke(IPC.updatesApply, req),
+  /** Stop listing what is on offer for one chart. */
+  updatesIgnore: (path: string): Promise<UpdateLibraryStatus> =>
+    ipcRenderer.invoke(IPC.updatesIgnore, { path }),
+  /** List every ignored version again. */
+  updatesUnignore: (): Promise<UpdateLibraryStatus> => ipcRenderer.invoke(IPC.updatesUnignore),
   // Fires when the issue check starts, moves or ends, and when the stored report changes. The
   // payload is `{ check, changed }`: the check running now or null, and whether to read
   // `healthSummary` again. See shared/health.ts.
