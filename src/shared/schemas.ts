@@ -1,3 +1,5 @@
+import { GROUP_KINDS } from './catalog-groups'
+import { LEVEL_IDS, PART_IDS } from './levels'
 import { z } from 'zod'
 import {
   EXPLORE_LAYOUTS,
@@ -317,6 +319,12 @@ export const CatalogFilterSchema = z.object({
    */
   addedWithinDays: z.number().int().min(1).max(3650).optional(),
   /**
+   * Keep only charts of one level on one part's Expert track. See shared/levels.ts.
+   *
+   * A chart without that track, or without a length to divide its notes by, matches no level.
+   */
+  level: z.object({ part: z.enum(PART_IDS), level: z.enum(LEVEL_IDS) }).optional(),
+  /**
    * Which column orders the page, and which way.
    *
    * Omitted means the existing default and is not the same order in both query shapes: a search
@@ -331,6 +339,14 @@ export const CatalogFilterSchema = z.object({
   direction: SortDirectionSchema.optional()
 })
 export type CatalogFilter = z.infer<typeof CatalogFilterSchema>
+
+/** What to gather the library by, over the charts `filter` keeps. `part` is only read for levels. */
+export const CatalogGroupsSchema = z.object({
+  by: z.enum(GROUP_KINDS),
+  part: z.enum(PART_IDS).default('guitar'),
+  filter: CatalogFilterSchema
+})
+export type CatalogGroupsRequest = z.infer<typeof CatalogGroupsSchema>
 
 export const DownloadRequestSchema = z.object({
   md5: z.string().regex(/^[a-f0-9]{32}$/i),

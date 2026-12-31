@@ -15,6 +15,8 @@
     PlayDataStatus
   } from '../../../../shared/play'
   import { artUrl } from '../../../../shared/art'
+  import type { CatalogGroups, GroupKind } from '../../../../shared/catalog-groups'
+  import { LEVELS, type Level, type Part } from '../../../../shared/levels'
   import {
     PLAY_HISTORY_PROMISE,
     TRASH_PROMISE,
@@ -37,7 +39,7 @@
   } from '../../../../shared/format'
   import { cancelScan, scanProgress, startScan } from '../stores/scan'
   import { encore } from '../stores/bridge'
-  import { settings } from '../stores/settings'
+  import { patchSettings, settings } from '../stores/settings'
   import { favourites } from '../stores/favourites'
   import { loadStorage, storage } from '../stores/library-storage'
   import {
@@ -54,6 +56,7 @@
     clearedFilters,
     effectiveSort,
     filterChips,
+    groupPatch,
     libraryFilter,
     nextSort,
     tabCountFilter,
@@ -91,6 +94,7 @@
     refreshHealthMarks
   } from '../stores/health'
   import Icon from './Icon.svelte'
+  import LibraryGroups from './LibraryGroups.svelte'
   import DiffPips from './DiffPips.svelte'
   import type { ChartTarget } from './Home.svelte'
 
@@ -1092,11 +1096,28 @@
    * slower answer could land last and draw one view's rows under another view's tab.
    */
   let loadSeq = 0
+  let scroller = $state<HTMLElement | null>(null)
+
+  /** The groups on screen, or null while songs are, or while the first answer is on its way. */
+  let groups = $state<CatalogGroups | null>(null)
 
   async function load(append = false): Promise<void> {
     const seq = ++loadSeq
     const state = get(libraryFilter)
     try {
+      if (state.view !== 'songs') {
+        const filter = toCatalogFilter(state, { offset: 0, limit: PAGE })
+        const [found, count] = await Promise.all([
+          encore().catalogGroups({ by: state.view, part: state.levelPart, filter }),
+          encore().catalogCount(filter)
+        ])
+        if (seq !== loadSeq) return
+        groups = found
+        charts = []
+        total = count
+        loadError = null
+        return
+      }
       if (state.tab === 'attention') {
         await loadAttention(state, append, seq)
         return
@@ -1110,6 +1131,7 @@
         encore().catalogCount(filter)
       ])
       if (seq !== loadSeq) return
+      groups = null
       charts = append ? [...charts, ...rows] : rows
       total = count
       loadError = null
@@ -1148,6 +1170,7 @@
       for (const path of broken) brokenPaths.add(path)
       attentionAll = every.filter((chart) => brokenPaths.has(chart.path))
     }
+    groups = null
     const rows = attentionAll.slice(append ? charts.length : 0, (append ? charts.length : 0) + PAGE)
     charts = append ? [...charts, ...rows] : rows
     total = attentionAll.length
@@ -1207,9 +1230,58 @@
     if (get(libraryFilter).tab === tab) return
     setFilter({
       tab,
+      // The report is not in the catalog, so what needs attention cannot be gathered into groups.
+      ...(tab === 'attention' ? { view: 'songs' as const, from: null } : {}),
       ...(tab === 'favourites' ? { favouritesOnly: false } : {}),
       ...(tab === 'unplayed' ? { neverPlayed: false } : {})
     })
+  }
+
+  const VIEWS: { id: 'songs' | GroupKind; label: string }[] = [
+    { id: 'songs', label: 'Songs' },
+    { id: 'artist', label: 'Artists' },
+    { id: 'genre', label: 'Genres' },
+    { id: 'level', label: 'Difficulty' }
+  ]
+
+  const BACK: Record<GroupKind, string> = {
+    artist: 'All artists',
+    genre: 'All genres',
+    level: 'All levels'
+  }
+
+  /**
+   * Show songs, or the groups they fall into.
+   *
+   * Going to the artists takes off the artist that was open: the list would otherwise be that
+   * one artist again. Every other filter stays, so the artists of the favourites can be seen.
+   */
+  function setView(view: 'songs' | GroupKind): void {
+    const state = get(libraryFilter)
+    if (state.view === view && state.from === null) return
+    groups = null
+    setFilter({
+      view,
+      from: null,
+      ...(view === 'songs' ? {} : groupPatch(view, '')),
+      ...(view === 'level' ? { levelPart: get(settings).playedPart } : {}),
+      ...(view !== 'songs' && state.tab === 'attention' ? { tab: 'all' as const } : {})
+    })
+  }
+
+  function openGroup(value: string): void {
+    const kind = get(libraryFilter).view
+    if (kind === 'songs') return
+    setFilter({ view: 'songs', from: kind, ...groupPatch(kind, value) })
+    if (scroller) scroller.scrollTop = 0
+  }
+
+  /** The part Discover asks about too, so the choice made here is the one made there. */
+  function setPart(part: Part): void {
+    void patchSettings({ playedPart: part }).catch(() => {
+      // The groups still show the part that was picked. Only remembering it failed.
+    })
+    setFilter({ levelPart: part })
   }
 
   function clearFilters(): void {
@@ -1449,6 +1521,16 @@
           {countLabel}
         </span>
       </div>
+      <!-- Toggle buttons like the saved views under them, and for the same reason. -->
+      <div class="show" role="group" aria-label="Show">
+        {#each VIEWS as view (view.id)}
+          <button
+            class="show-one"
+            aria-pressed={$libraryFilter.view === view.id}
+            onclick={() => setView(view.id)}>{view.label}</button
+          >
+        {/each}
+      </div>
       <div class="head-tools">
         <button
           class="btn scan"
@@ -1602,6 +1684,24 @@
               {/each}
             </select>
           </label>
+          <label class="field">
+            <span class="field-name">Difficulty</span>
+            <select
+              class="pick-one"
+              aria-label="Filter by difficulty"
+              value={$libraryFilter.level}
+              onchange={(e) =>
+                setFilter({
+                  level: e.currentTarget.value as Level | '',
+                  levelPart: $settings.playedPart
+                })}
+            >
+              <option value="">Any difficulty</option>
+              {#each LEVELS as level (level.id)}
+                <option value={level.id}>{level.label}</option>
+              {/each}
+            </select>
+          </label>
           <!-- Year is a range of pickers rather than one exact year: picking 1994 answers a
              question almost nobody has, and "the eighties" is the one people ask. -->
           <div class="field">
@@ -1732,6 +1832,13 @@
       {/if}
     </div>
 
+    {#if $libraryFilter.from !== null && $libraryFilter.view === 'songs'}
+      {@const from = $libraryFilter.from}
+      <button class="back" onclick={() => setView(from)}>
+        <Icon name="chevron-left" size={13} />
+        {BACK[from]}
+      </button>
+    {/if}
     {#if activeFilters > 0 || sortChip}
       <!-- What is narrowing the list, each one also the control that stops it. This row is the
          reason the pickers can live behind a button: it only exists while something is set, so
@@ -1856,7 +1963,16 @@
       <p class="notice" role="status">{notice}</p>
     {/if}
 
-    <div class="table selectable">
+    <div class="table selectable" bind:this={scroller}>
+      {#if $libraryFilter.view !== 'songs' && groups !== null && total > 0}
+        <LibraryGroups
+          by={$libraryFilter.view}
+          part={$libraryFilter.levelPart}
+          data={groups}
+          onOpen={openGroup}
+          onPart={setPart}
+        />
+      {/if}
       {#if charts.length > 0}
         <!-- A real table, so a screen reader announces each cell under its column and each row by
            the chart in it. `aria-rowcount` says how many the view matches, since the rows in the
@@ -2047,7 +2163,7 @@
           </tbody>
         </table>
       {/if}
-      {#if charts.length < total}
+      {#if $libraryFilter.view === 'songs' && charts.length < total}
         <button class="more" onclick={() => void load(true)}>Load more</button>
       {/if}
       {#if total === 0 && loadError === null}
@@ -2390,6 +2506,51 @@
      One wrapping line: the five tabs want about 615px, so at the narrower columns the search
      box and Filter go to a second line together rather than the tabs losing their counts.
      `position: relative` is for the filter panel, which hangs from this row's bottom edge. */
+  .show {
+    display: flex;
+    gap: 2px;
+    margin: 0 auto 0 8px;
+    padding: 2px;
+    border: 1px solid var(--border-1);
+    border-radius: 9px;
+    background: var(--ground-2);
+  }
+  .show-one {
+    height: 26px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text-2);
+    font-family: var(--font-ui);
+    font-size: var(--fs-secondary);
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .show-one:hover {
+    color: var(--text-1);
+  }
+  .show-one[aria-pressed='true'] {
+    background: var(--ground-5);
+    color: var(--text-1);
+  }
+  .back {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-bottom: 8px;
+    padding: 4px 6px 4px 0;
+    border: 0;
+    background: none;
+    color: var(--accent-text);
+    font-family: var(--font-ui);
+    font-size: var(--fs-secondary);
+    cursor: pointer;
+  }
+  .back:hover {
+    text-decoration: underline;
+  }
   .views {
     position: relative;
     display: flex;

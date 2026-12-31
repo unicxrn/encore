@@ -43,6 +43,7 @@ import {
 } from './catalog/setlists'
 import { availableGames, gameFolders, sendSetlist, type GameFolders } from './game/setlist-files'
 import {
+  catalogGroups,
   chartFacets,
   chartsByMeta,
   chartsExistByMeta,
@@ -773,6 +774,7 @@ function wireIpc(): {
     countCharts: (f) => countCharts(db, f),
     chartsExistByMeta: (keys) => chartsExistByMeta(db, keys),
     chartFacets: () => chartFacets(db),
+    catalogGroups: (request) => catalogGroups(db, request),
     listFavourites: () => listFavourites(db),
     // Normalised here rather than in the renderer, so the row stored is the same row whichever
     // screen the heart was pressed on: Explore hands over the raw `song.ini` text a chart from

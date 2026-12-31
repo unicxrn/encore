@@ -14,6 +14,7 @@ export const IPC = {
   // The distinct artists, genres, charters and years the catalog holds, for the Installed view's
   // filter pickers. Read on mount and again after a scan, never per keystroke.
   catalogFacets: 'catalog:facets',
+  catalogGroups: 'catalog:groups',
   // What the library holds more than one copy of, grouped in SQL. Read from the catalog, not
   // from disk, so unlike the issue scan there is nothing to start and nothing to cancel: it is
   // one query and it answers immediately. It reports what is duplicated and where each copy is,

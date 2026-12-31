@@ -1,3 +1,5 @@
+import type { GroupKind } from '../../../../shared/catalog-groups'
+import { LEVELS, PARTS, type Level, type Part } from '../../../../shared/levels'
 import { writable, type Writable } from 'svelte/store'
 import type { CatalogFilter, CatalogSortField, SortDirection } from '../../../../shared/schemas'
 
@@ -39,12 +41,22 @@ export const RECENT_DAYS = 7
 export interface LibraryFilterState {
   /** Which saved view is open. See LIBRARY_TABS. */
   tab: LibraryTab
+  /**
+   * What the list is made of: songs, or the artists, genres or levels they fall into.
+   * Opening one of those sets the matching filter and goes back to songs.
+   */
+  view: 'songs' | GroupKind
+  /** The view the open group was picked from, which is where the way back leads. */
+  from: GroupKind | null
   /** The free-text box, which is the FTS search over name, artist, album and charter. */
   search: string
   /** Exact values, picked from what the catalog holds. Empty string means "any". */
   artist: string
   genre: string
   charter: string
+  /** How hard, and on which part. Empty is any. See shared/levels.ts. */
+  level: Level | ''
+  levelPart: Part
   /** A substring, typed. See CatalogFilterSchema on why album is the one text field here. */
   album: string
   /** Years, as the picker posts them: '' or a four-digit string. */
@@ -64,10 +76,14 @@ export interface LibraryFilterState {
 
 export const EMPTY_LIBRARY_FILTER: LibraryFilterState = {
   tab: 'all',
+  view: 'songs',
+  from: null,
   search: '',
   artist: '',
   genre: '',
   charter: '',
+  level: '',
+  levelPart: 'guitar',
   album: '',
   yearMin: '',
   yearMax: '',
@@ -174,6 +190,7 @@ export function toCatalogFilter(
     ...(state.artist ? { artist: state.artist } : {}),
     ...(state.genre ? { genre: state.genre } : {}),
     ...(state.charter ? { charter: state.charter } : {}),
+    ...(state.level ? { level: { part: state.levelPart, level: state.level } } : {}),
     ...(state.album.trim() ? { album: state.album.trim() } : {}),
     ...(toNumber(state.yearMin) !== undefined ? { yearMin: toNumber(state.yearMin) } : {}),
     ...(toNumber(state.yearMax) !== undefined ? { yearMax: toNumber(state.yearMax) } : {}),
@@ -210,6 +227,7 @@ export function activeFilterCount(state: LibraryFilterState): number {
     state.artist,
     state.genre,
     state.charter,
+    state.level,
     state.album.trim(),
     state.yearMin,
     state.yearMax,
@@ -224,6 +242,7 @@ export function clearedFilters(state: LibraryFilterState): LibraryFilterState {
   return {
     ...EMPTY_LIBRARY_FILTER,
     tab: state.tab,
+    view: state.view,
     sort: state.sort,
     direction: state.direction
   }
@@ -270,6 +289,15 @@ export function filterChips(
   if (state.charter) {
     chips.push({ id: 'charter', label: `Charter: ${name(state.charter)}`, clear: { charter: '' } })
   }
+  if (state.level) {
+    const level = LEVELS.find((entry) => entry.id === state.level)?.label ?? state.level
+    const part = PARTS.find((entry) => entry.id === state.levelPart)?.label ?? state.levelPart
+    chips.push({
+      id: 'level',
+      label: `Difficulty: ${level} on ${part.toLowerCase()}`,
+      clear: { level: '' }
+    })
+  }
   if (state.yearMin || state.yearMax) {
     chips.push({
       id: 'year',
@@ -293,6 +321,11 @@ export function filterChips(
     chips.push({ id: 'favouritesOnly', label: 'Favourites', clear: { favouritesOnly: false } })
   }
   return chips
+}
+
+/** The filter that opening a group sets, or that going back to the groups takes off. */
+export function groupPatch(kind: GroupKind, value: string): Partial<LibraryFilterState> {
+  return kind === 'level' ? { level: value as Level | '' } : { [kind]: value }
 }
 
 /** A range with either end open, in words: "1980 to 1989", "from 1980", "up to 1989". */

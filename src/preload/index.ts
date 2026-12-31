@@ -10,6 +10,8 @@ import type {
 } from '../shared/schemas'
 import type { ChartRemoval } from '../shared/chart-removal'
 import type { Favourite } from '../shared/favourites'
+import type { CatalogGroups, GroupKind } from '../shared/catalog-groups'
+import type { Part } from '../shared/levels'
 import type { PlayGoals } from '../shared/goals'
 import { readableRefusal } from '../shared/ipc-error'
 import type { Setlist } from '../shared/setlists'
@@ -125,6 +127,11 @@ const api = {
   // current filter: narrowing the lists as filters are applied would take options away the moment
   // they were used.
   catalogFacets: (): Promise<CatalogFacets> => call(IPC.catalogFacets),
+  catalogGroups: (request: {
+    by: GroupKind
+    part?: Part
+    filter: Partial<CatalogFilter>
+  }): Promise<CatalogGroups> => call(IPC.catalogGroups, request),
   // Every chart the user hearted. Read once on mount and kept as a set, because the rail asks
   // about whatever chart is in front of it on every navigation and a call per chart would be a
   // round trip to answer a question the renderer already has the data for.

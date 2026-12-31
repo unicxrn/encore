@@ -9,6 +9,7 @@ import {
   deleteChartByPath,
   getChartByPath,
   chartsExistByMeta,
+  catalogGroups,
   chartFacets
 } from './queries'
 import { tmpDir } from '../../../test/helpers/tmp'
@@ -866,6 +867,108 @@ describe('chartFacets', () => {
  * term every styled chart in the library shared. Sorting had the same root: a title opening with
  * a tag files under `<`.
  */
+describe('catalogGroups', () => {
+  let db: CatalogDb
+  const ALL: CatalogFilter = { search: '', offset: 0, limit: 100 }
+  const add = (n: number, fields: Partial<ChartRecord>): void =>
+    upsertChart(db, { ...record(`/lib/${n}`, `Song ${n}`, 'Nobody'), ...fields })
+  /** A chart with `perSecond` Expert notes a second on `instrument` over a hundred seconds. */
+  const speed = (perSecond: number, instrument = 'guitar'): Partial<ChartRecord> => ({
+    songLength: 100_000,
+    noteCounts: [
+      { instrument, difficulty: 'easy', count: 1 },
+      { instrument, difficulty: 'expert', count: perSecond * 100 }
+    ]
+  })
+  beforeEach(() => {
+    db = openCatalog(join(tmpDir('groups'), 'catalog.db'))
+  })
+
+  it('counts each artist once however it is typed, biggest first, with a cover', () => {
+    add(1, { artist: 'rush', albumArtMd5: 'a'.repeat(32) })
+    add(2, { artist: 'Rush' })
+    add(3, { artist: '<color=red>Rush</color>' })
+    add(4, { artist: 'Yes' })
+    add(5, { artist: null })
+    const found = catalogGroups(db, { by: 'artist', part: 'guitar', filter: ALL })
+    expect(found.groups.map((g) => [g.value.toLowerCase(), g.count, g.art?.length])).toEqual([
+      ['rush', 3, 32],
+      ['yes', 1, undefined]
+    ])
+    expect(found.ungrouped).toBe(1)
+  })
+
+  it('opens on as many charts as each group says, for every kind', () => {
+    add(1, { artist: 'Rush', genre: 'Prog', charter: 'A', ...speed(2) })
+    add(2, { artist: 'RUSH', genre: 'prog', charter: 'B', ...speed(2.5) })
+    add(3, { artist: 'Yes', genre: 'Rock', charter: 'A', ...speed(5.99) })
+    add(4, { artist: 'Yes', genre: 'Prog', charter: 'A', ...speed(6) })
+    for (const by of ['artist', 'genre', 'level'] as const) {
+      for (const group of catalogGroups(db, { by, part: 'guitar', filter: ALL }).groups) {
+        const filter = {
+          ...ALL,
+          ...(by === 'level'
+            ? { level: { part: 'guitar' as const, level: group.value as 'hard' } }
+            : { [by]: group.value })
+        }
+        expect(countCharts(db, filter), `${by} ${group.value}`).toBe(group.count)
+        expect(queryCharts(db, filter)).toHaveLength(group.count)
+      }
+    }
+  })
+
+  it('answers all four levels in order, and leaves out what has no Expert notes to go by', () => {
+    add(1, speed(1))
+    add(2, speed(2.5))
+    add(3, speed(8))
+    add(4, speed(8, 'drums'))
+    add(5, { ...speed(8), songLength: null })
+    add(6, {
+      songLength: 100_000,
+      noteCounts: [{ instrument: 'guitar', difficulty: 'hard', count: 9 }]
+    })
+    const levels = (part: 'guitar' | 'drums'): unknown =>
+      catalogGroups(db, { by: 'level', part, filter: ALL }).groups.map((g) => [g.value, g.count])
+    expect(levels('guitar')).toEqual([
+      ['relaxed', 1],
+      ['medium', 1],
+      ['hard', 0],
+      ['intense', 1]
+    ])
+    expect(levels('drums')).toEqual([
+      ['relaxed', 0],
+      ['medium', 0],
+      ['hard', 1],
+      ['intense', 0]
+    ])
+    expect(catalogGroups(db, { by: 'level', part: 'guitar', filter: ALL }).ungrouped).toBe(3)
+  })
+
+  it('gathers only what the other filters and the search keep', () => {
+    add(1, { name: 'Limelight', artist: 'Rush', year: 1981 })
+    add(2, { name: 'Tom Sawyer', artist: 'Rush', year: 1981 })
+    add(3, { name: 'Limelight', artist: 'Cover Band', year: 2020 })
+    const artists = (filter: Partial<CatalogFilter>): unknown =>
+      catalogGroups(db, {
+        by: 'artist',
+        part: 'guitar',
+        filter: { ...ALL, ...filter }
+      }).groups.map((g) => [g.value, g.count])
+    expect(artists({ search: 'limelight' })).toEqual([
+      ['Cover Band', 1],
+      ['Rush', 1]
+    ])
+    expect(artists({ yearMax: 1990 })).toEqual([['Rush', 2]])
+    add(4, { name: 'Limelight fast', artist: 'Rush', ...speed(8) })
+    const level = catalogGroups(db, {
+      by: 'level',
+      part: 'guitar',
+      filter: { ...ALL, search: 'limelight', artist: 'Rush' }
+    })
+    expect([level.groups[3].count, level.ungrouped]).toEqual([1, 1])
+  })
+})
+
 describe('names written in Clone Hero markup', () => {
   let db: CatalogDb
 

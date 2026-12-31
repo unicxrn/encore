@@ -119,6 +119,7 @@ const deps = (): IpcDeps => ({
   setlistCharts: vi.fn().mockReturnValue([null]),
   setlistGames: vi.fn().mockReturnValue({ cloneHero: true, yarg: false }),
   sendSetlist: vi.fn().mockResolvedValue(SENT),
+  catalogGroups: vi.fn().mockReturnValue({ groups: [], ungrouped: 0 }),
   chartFacets: vi.fn().mockReturnValue({ artists: [], genres: [], charters: [], years: [] }),
   duplicateCharts: vi.fn().mockReturnValue({
     identical: [],
@@ -389,6 +390,22 @@ describe('registerIpc', () => {
       years: []
     })
     expect(d.chartFacets).toHaveBeenCalledTimes(1)
+  })
+
+  it('gathers the library by a known kind and refuses any other', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.catalogGroups, { by: 'level', part: 'drums', filter: { search: 'x' } })
+    expect(d.catalogGroups).toHaveBeenCalledWith({
+      by: 'level',
+      part: 'drums',
+      filter: { search: 'x', offset: 0, limit: 100 }
+    })
+    await expect(ipc.invoke(IPC.catalogGroups, { by: 'path', filter: {} })).rejects.toThrow()
+    await expect(
+      ipc.invoke(IPC.catalogGroups, { by: 'level', part: 'guitar', filter: { level: 'hard' } })
+    ).rejects.toThrow()
   })
 
   it('routes catalog:duplicates to deps', async () => {

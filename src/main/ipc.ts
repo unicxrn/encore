@@ -5,6 +5,8 @@ import {
   CatalogFacets,
   CatalogFilter,
   CatalogFilterSchema,
+  CatalogGroupsSchema,
+  type CatalogGroupsRequest,
   ChartRecord,
   DownloadRequest,
   DownloadRequestSchema,
@@ -15,6 +17,7 @@ import {
 import type { ChartRemoval } from '../shared/chart-removal'
 import type { Favourite } from '../shared/favourites'
 import { SETLIST_NAME_MAX, type Setlist } from '../shared/setlists'
+import type { CatalogGroups } from '../shared/catalog-groups'
 import type { PlayGoals } from '../shared/goals'
 import type { SetlistGames, SetlistSent } from '../shared/setlist-send'
 import { EDITABLE_INI_KEYS } from '../shared/metadata-fields'
@@ -131,6 +134,8 @@ export interface IpcDeps {
    * the lists describe the whole catalog, so narrowing them by the filter currently applied
    * would take options away as soon as they were used. */
   chartFacets: () => CatalogFacets
+  /** The library gathered by artist, genre or level, over what a filter keeps. */
+  catalogGroups: (request: CatalogGroupsRequest) => CatalogGroups
   /**
    * What the library holds more than one copy of, in three separate relationships that are not
    * equally interesting (see shared/duplicates.ts). Synchronous: it is two grouped queries over
@@ -731,6 +736,7 @@ export function registerIpc(ipcMain: IpcMain, deps: IpcDeps): void {
     deps.chartsExistByMeta(ExistsByMetaSchema.parse(raw))
   )
   ipcMain.handle(IPC.catalogFacets, () => deps.chartFacets())
+  ipcMain.handle(IPC.catalogGroups, (_e, raw) => deps.catalogGroups(CatalogGroupsSchema.parse(raw)))
   // No payload: the list describes the whole table, and a renderer holding it as a set has
   // nothing to narrow it by.
   ipcMain.handle(IPC.favouritesList, () => deps.listFavourites())
