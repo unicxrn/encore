@@ -307,6 +307,7 @@ const answers = {
     firstPlayedAt: '2026-03-03T18:04:11.1234567Z',
     lastPlayedAt: '2026-09-01T20:00:00.0000000Z',
     byInstrument: [{ key: 'guitar', plays: 400 }],
+    byGame: [{ key: 'cloneHero', plays: 400 }],
     byDifficulty: [{ key: 'expert', plays: 400 }],
     topCharts: Array.from({ length: 10 }, (_, i) => ({
       checksum: String(i).repeat(32).slice(0, 32),

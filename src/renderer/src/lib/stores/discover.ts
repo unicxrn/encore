@@ -15,8 +15,7 @@ import {
   type Mix,
   type Part,
   type PlannedAsk,
-  type ReadyList,
-  type ScoredChart
+  type ReadyList
 } from '../discover'
 import { randomPage, sampleCharts, usableChart } from '../surprise-pick'
 import { encore } from './bridge'
@@ -263,32 +262,10 @@ async function libraryPage(
   return isCatalogRowList(rows) ? rows : []
 }
 
-/**
- * Work out the level from the scores Clone Hero keeps.
- *
- * Only for somebody whose recorded plays are mostly guitar. The game's score table numbers its
- * instruments in a way nobody has confirmed (see shared/play.ts), so a drummer's scores would be
- * measured against guitar notes.
- */
-async function readLevel(topInstrument: unknown): Promise<Level | null> {
-  if (typeof topInstrument !== 'string' || !/guitar/i.test(topInstrument)) return null
-  const scores = await encore().playLifetime()
-  const percents = new Map<string, number>()
-  for (const { checksum, best } of scores.charts) {
-    if (best?.difficultyName?.toLowerCase() === 'expert') percents.set(checksum, best.percent)
-  }
-  if (percents.size === 0) return null
-  const rows: unknown = await encore().catalogQuery({ offset: 0, limit: 500 })
-  const scored: ScoredChart[] = []
-  for (const row of isCatalogRowList(rows) ? rows : []) {
-    const percent = percents.get(row.cloneHeroChecksum ?? '')
-    const notes = row.noteCounts?.find(
-      (n) => n.instrument === 'guitar' && n.difficulty === 'expert'
-    )
-    if (percent === undefined || !notes || !row.songLength) continue
-    scored.push({ percent, notesPerSecond: notes.count / (row.songLength / 1000) })
-  }
-  return suggestLevel(scored)
+/** The level the scores of both games point at. Main sends none for somebody who plays drums. */
+async function readLevel(): Promise<Level | null> {
+  const { levelScores } = await encore().playGoals()
+  return levelScores.length === 0 ? null : suggestLevel(levelScores)
 }
 
 let forYouRun = 0
@@ -320,7 +297,7 @@ export async function loadForYou(part: Part): Promise<void> {
 
   const stats = await quietly(() => encore().playStats(), null)
   const played = distinct(names(stats?.topCharts, 'artistName'))
-  const level = await quietly(() => readLevel(stats?.byInstrument?.[0]?.key), null)
+  const level = await quietly(readLevel, null)
   if (!wanted()) return
   suggested.set(level)
 

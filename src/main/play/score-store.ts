@@ -248,8 +248,9 @@ export function lifetimeTotals(db: CatalogDb): LifetimeTotals {
 					AS chartsWithUnconfirmedRows,
 				-- Kept null on an empty table: "nothing recorded" is not a score of 0.
 				(SELECT max(score) FROM score_bests WHERE variant = @confirmed) AS bestScore,
-				(SELECT count(*) FROM plays) AS observedPlays,
-				(SELECT count(DISTINCT checksum) FROM plays) AS observedCharts`
+				(SELECT count(*) FROM plays WHERE game = 'cloneHero') AS observedPlays,
+				(SELECT count(DISTINCT checksum) FROM plays WHERE game = 'cloneHero')
+					AS observedCharts`
     )
     .get({ confirmed: CONFIRMED_VARIANT }) as TotalsRow
 
@@ -309,7 +310,8 @@ export function chartLifetimes(db: CatalogDb, checksums?: string[]): ChartLifeti
 				s.checksum AS checksum,
 				s.playCount AS lifetimePlays,
 				s.rowCount AS rowCount,
-				(SELECT count(*) FROM plays p WHERE p.checksum = s.checksum) AS observedPlays,
+				(SELECT count(*) FROM plays p WHERE p.checksum = s.checksum AND p.game = 'cloneHero')
+					AS observedPlays,
 				(SELECT count(*) FROM score_bests b WHERE b.checksum = s.checksum
 					AND b.variant <> ${CONFIRMED_VARIANT}) AS unconfirmedRows,
 				best.variant, best.difficulty, best.percent, best.isFullCombo, best.playbackSpeed,

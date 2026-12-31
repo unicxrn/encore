@@ -54,6 +54,7 @@ const stats = (over: Partial<PlayStats> = {}): PlayStats => ({
   lastPlayedAt: null,
   byInstrument: [],
   byDifficulty: [],
+  byGame: [],
   topCharts: [],
   ...over
 })
@@ -416,6 +417,7 @@ const populated = stats({
     { key: 'Drums', plays: 12 }
   ],
   byDifficulty: [{ key: 'Expert', plays: 42 }],
+  byGame: [{ key: 'cloneHero', plays: 42 }],
   topCharts: [
     {
       checksum: 'a'.repeat(32),

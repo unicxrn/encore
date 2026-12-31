@@ -6,7 +6,7 @@
  *     SIZES=960x800,1120x800,1280x800,1440x900,1600x900,1920x1080 MODE=small ...
  *
  * Run it under xvfb, like every harness here. The jsdom tests cannot answer any of this: they
- * apply no CSS and compute no layout, so every tile is zero pixels wide, nothing wraps and
+ * apply no CSS and compute no layout, so every card is zero pixels wide, nothing wraps and
  * nothing is cut off. This runs the built renderer in an offscreen window, which is never shown
  * on any desktop but keeps producing frames, and reads the geometry back out.
  *
@@ -18,10 +18,10 @@
  *   outside   Anything on the page whose box reaches past the page's own edges.
  *   clipped   Content cut off by a box that does not declare an ellipsis. A title that ends in
  *             three dots is a decision; a figure sliced by `overflow: hidden` is a bug.
- *   tiles     The four figures on one row where the page is wide enough for them and two by two
- *             where it is not, every tile in a row the same height, and no figure or line
- *             wider than its tile.
+ *   picks     The new songs on one row, six, four or three by the width of the page, and every
+ *             card the same height.
  *   jumps     The Jump back in cards in whole rows, all one height.
+ *   goals     The same for the goals, and no goal's line cut short.
  *   lists     The two list cards side by side or stacked, and rows of one height: a list whose
  *             rows disagree by a few pixels is a list the eye stumbles down.
  *   ways      The first-run screen's three ways forward, on one row or stacked, one height.
@@ -40,7 +40,7 @@
  *     MODE=small    a library of four charts
  *     MODE=fresh    a library nothing has been asked about yet: no health check, no update
  *                   check, sizes still being measured, no plays, and Chorus not answering.
- *                   Every tile and section in its "not known" wording at once.
+ *                   Every section in its "not known" wording at once.
  *     MODE=empty    a library folder configured and a catalog with nothing in it
  *     MODE=scan     the same, with a scan running, which is what Home shows for the whole of a
  *                   first scan
@@ -57,8 +57,8 @@
  *
  * What it touches: a throwaway user-data directory, and nothing else. Not the catalog, not the
  * library, not settings, and not the network. The preload it writes answers every bridge call
- * from memory, `fetch` is answered from memory and counted, so the one request Home may send to
- * Chorus Encore is seen to be one, and every cover is drawn by this file: the art scheme is
+ * from memory, `fetch` is answered from memory and counted, so what Home asks
+ * Chorus Encore is seen, and every cover is drawn by this file: the art scheme is
  * handled here and a request to the Chorus CDN is redirected to it.
  */
 import { app, BrowserWindow, protocol, session } from 'electron'
@@ -285,18 +285,11 @@ function stubBridge(config) {
     checkable: Math.max(0, LIBRARY - (LIBRARY === 4 ? 0 : 38)),
     checked: MODE === 'fresh' ? 0 : Math.max(0, LIBRARY - (LIBRARY === 4 ? 0 : 38)),
     outdated: MODE === 'fresh' || LIBRARY === 4 ? 0 : 7,
+    ignored: 0,
     due: 0,
     running: null,
     nextAutoAt: null
   }
-  const GB = 1024 * 1024 * 1024
-  const storage = {
-    chartCount: LIBRARY,
-    measuredCharts: LIBRARY,
-    totalBytes: LIBRARY === 4 ? 0.31 * GB : 137.4 * GB,
-    videoBytes: LIBRARY === 4 ? 0 : 93 * GB
-  }
-
   // Eight plays over five charts, newest first, which is what main sends: the same chart twice
   // in a row is the ordinary case, and the row draws it once.
   const PLAYED = [0, 0, 3, 1, 3, 4, 6, 1]
@@ -331,9 +324,6 @@ function stubBridge(config) {
     },
     catalogCount: () => LIBRARY,
     catalogComposition: () => composition,
-    // Never answered in 'fresh', which is what the first read after an upgrade looks like while
-    // main is still measuring every chart.
-    catalogStorage: () => (MODE === 'fresh' ? new Promise(() => {}) : storage),
     healthSummary: () => health,
     updatesLibraryStatus: () => updates,
     catalogScan: () => undefined,
@@ -348,6 +338,11 @@ function stubBridge(config) {
       plays.length === 0
         ? { available: false, reason: 'noFile', path: null, playCount: 0 }
         : { available: true, reason: 'ok', path: '/scores/scorestats.json', playCount: 31 },
+    playStats: () => ({ topCharts: plays.map((p) => ({ artistName: p.artistName })) }),
+    playGoals: () => ({
+      goals: MODE === 'full' ? goals : [],
+      levelScores: []
+    }),
     playInsights: () => ({
       days: [],
       coverage: { inLibrary: LIBRARY, identified: LIBRARY, withPlay: 5, playsOffLibrary: 0 },
@@ -363,6 +358,30 @@ function stubBridge(config) {
     setlistsList: () => [],
     appUpdateStatus: () => ({ state: 'idle' })
   }
+
+  // One of each kind, with the longest line each can come to.
+  const goal = (kind, i, fields) => ({
+    kind,
+    chart: records[i],
+    percent: null,
+    difficulty: null,
+    next: null,
+    timesPlayed: 0,
+    lastPlayedAt: null,
+    ...fields
+  })
+  const goals =
+    MODE !== 'full'
+      ? []
+      : [
+          goal('almost', 3, { percent: 98, difficulty: 'Expert' }),
+          goal('stepUp', 5, { percent: 94, difficulty: 'Medium', next: 'Expert' }),
+          goal('harder', 6, {}),
+          goal('again', 7, {
+            timesPlayed: 12,
+            lastPlayedAt: new Date(now - 200 * DAY).toISOString()
+          })
+        ]
 
   // The scan store subscribes to this on startup, and a progress event is the only way Home is
   // told a scan is running. Held so MODE=scan can deliver one.
@@ -394,8 +413,8 @@ function stubBridge(config) {
       status: 'running'
     })
 
-  // Chorus Encore, answered from memory and counted. Home may send one request per visit, and
-  // `chorusRequests` is how this file sees that it did. The answer is the asked charter's
+  // Chorus Encore, answered from memory and counted. Home asks for the uploads and then for the
+  // new songs, and `chorusRequests` is how this file sees what it sent. The answer is the asked charter's
   // newest uploads, so the rows on screen are by the charter the library named.
   const UPLOADS = [
     'Cinder And Salt',
@@ -434,7 +453,10 @@ function stubBridge(config) {
       diff_keys: null,
       diff_vocals: null,
       modifiedTime: new Date(now - (i * 2 + 1) * 11 * HOUR).toISOString(),
-      notesData: { instruments: ['guitar', 'bass', 'drums'] }
+      notesData: {
+        instruments: ['guitar', 'bass', 'drums'],
+        noteCounts: [{ instrument: 'guitar', difficulty: 'expert', count: 900 }]
+      }
     }))
     // A real Response, not a shape that looks like one: searchCharts tells an answer from a
     // thrown error with an instanceof check.
@@ -509,7 +531,7 @@ const HOME = `(() => {
   const all = (sel) => [...home.querySelectorAll(sel)]
   const tally = (list) => [...new Set(list)].map((v) => v + ' x' + list.filter((x) => x === v).length)
   const grid = (sel) => {
-    const els = all(sel)
+    const els = all(sel).filter((el) => el.offsetParent !== null)
     const boxes = els.map((el) => el.getBoundingClientRect())
     const tops = [...new Set(boxes.map((b) => round(b.top)))]
     return {
@@ -547,12 +569,10 @@ const HOME = `(() => {
       clipped.push(cls + ' by ' + over + 'px')
     }
   }
-  // A tile's figure and its line are not allowed an ellipsis: a figure that ends in dots is not
-  // a figure. They are checked against the tile they sit in.
-  const tileText = all('.t-value, .t-line')
-    .filter((el) => el.scrollWidth - el.clientWidth > 1 || el.getBoundingClientRect().right > el.closest('.tile').getBoundingClientRect().right)
+  // What a goal asks for is a sentence, and half of one is no goal.
+  const goalText = all('.g-line')
+    .filter((el) => el.scrollWidth - el.clientWidth > 1 || el.getBoundingClientRect().right > el.closest('.goal').getBoundingClientRect().right)
     .map((el) => (el.textContent || '').trim())
-  const lineHeights = tally(all('.t-line').map((el) => round(el.getBoundingClientRect().height)))
 
   const firstRun = home.querySelector('.first-run')
   const rows = all('.row')
@@ -564,11 +584,12 @@ const HOME = `(() => {
     // What the stylesheet's container queries are asked about: the page inside its padding.
     innerWidth: round(home.clientWidth - parseFloat(getComputedStyle(home).paddingLeft) - parseFloat(getComputedStyle(home).paddingRight)),
     lede: (home.querySelector('.lede')?.textContent || '').replace(/\\s+/g, ' ').trim(),
-    tiles: grid('.tile'),
-    tileSays: all('.tile').map((el) => [...el.querySelectorAll('.t-label, .t-value, .t-line')].map((s) => s.textContent.trim()).join(' | ')),
-    tileText,
-    lineHeights,
-    jumps: grid('.jump'),
+    picks: grid('.picks > *:nth-child(-n + 6)'),
+    picksWaiting: all('.pick-wait').length,
+    goals: grid('.goal'),
+    goalSays: all('.goal').map((el) => [...el.querySelectorAll('.g-kind, .j-name, .g-line')].map((s) => s.textContent.trim()).join(' | ')),
+    goalText,
+    jumps: grid('.jump:not(.goal)'),
     strip: (home.querySelector('.strip')?.textContent || '').replace(/\\s+/g, ' ').trim() || null,
     cards: grid('.card'),
     notes: all('.card .note').map((el) => (el.textContent || '').replace(/\\s+/g, ' ').trim()),
@@ -736,25 +757,40 @@ function report(shape, label) {
           : uneven(shape.ways)
     )
     judge(
-      'tiles',
-      `${shape.tiles.count} drawn`,
-      shape.tiles.count === 0 ? null : 'tiles on an empty library'
+      'picks',
+      `${shape.picks.count} drawn`,
+      shape.picks.count === 0 ? null : 'new songs on an empty library'
     )
   } else {
-    const perRow = JSON.stringify(shape.tiles.perRow)
-    // 720px inside the padding is where the stylesheet folds the tiles. Written here as well
-    // as there because this is the check that the rule did what it says.
-    const expected = shape.innerWidth >= 720 ? '[4]' : '[2,2]'
-    judge(
-      'tiles',
-      `${shape.tiles.count} as ${perRow}, ${shape.tiles.widths?.[0]}px to ${shape.tiles.widths?.[1]}px wide, heights ${JSON.stringify(shape.tiles.heights)}, lines ${JSON.stringify(shape.lineHeights)}`,
-      perRow !== expected
-        ? `expected ${expected} at this width`
-        : shape.tileText.length > 0
-          ? `text wider than its tile: ${shape.tileText.join(' / ')}`
-          : uneven(shape.tiles)
-    )
-    for (const says of shape.tileSays) console.log(`    ${says}`)
+    if (shape.picks.count > 0) {
+      const perRow = JSON.stringify(shape.picks.perRow)
+      // The widths are the stylesheet's. Written here as well as there because this is the check
+      // that the rule did what it says.
+      const expected = shape.innerWidth >= 1160 ? '[6]' : shape.innerWidth >= 720 ? '[4]' : '[3]'
+      judge(
+        'picks',
+        `${shape.picks.count} as ${perRow}, ${shape.picks.widths[0]}px to ${shape.picks.widths[1]}px wide, heights ${JSON.stringify(shape.picks.heights)}`,
+        shape.picksWaiting > 0
+          ? 'still waiting for songs'
+          : perRow !== expected
+            ? `expected ${expected} at this width`
+            : uneven(shape.picks)
+      )
+    } else {
+      judge('picks', 'none', mode === 'fresh' ? null : 'no new songs over a library with charts')
+    }
+    if (shape.goals.count > 0) {
+      judge(
+        'goals',
+        `${shape.goals.count} as ${JSON.stringify(shape.goals.perRow)}, heights ${JSON.stringify(shape.goals.heights)}`,
+        shape.goalText.length > 0
+          ? `a goal cut short: ${shape.goalText.join(' / ')}`
+          : uneven(shape.goals)
+      )
+      for (const says of shape.goalSays) console.log(`    ${says}`)
+    } else {
+      judge('goals', 'none', mode === 'full' ? 'no goals with scores on record' : null)
+    }
     if (shape.jumps.count > 0) {
       const rows = shape.jumps.perRow
       const whole = rows.slice(0, -1).every((n) => n === rows[0])
@@ -925,14 +961,14 @@ async function measure(width, height) {
   // A running scan is a progress event, not a call: `catalog:scan` resolves once the scan has
   // STARTED, and everything Home draws about it comes from the event stream after that.
   if (mode === 'scan') await evalIn(win, `window.measureScan(42), 1`)
-  // The page is known to have settled when the thing its mode ends on is drawn: a tile's figure
+  // The page is known to have settled when the thing its mode ends on is drawn: the lists
   // for a library, the first-run heading for none.
   await waitFor(
     win,
     mode === 'empty' || mode === 'scan'
       ? `document.querySelector('.home .first-run')`
-      : `document.querySelector('.home .tile')`,
-    { what: mode === 'empty' || mode === 'scan' ? 'the first-run screen' : "Home's tiles" }
+      : `document.querySelector('.home .lists')`,
+    { what: mode === 'empty' || mode === 'scan' ? 'the first-run screen' : "Home's lists" }
   )
   // Long enough for every store to answer, the one Chorus request to land and covers to decode.
   await sleep(2500)

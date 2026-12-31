@@ -156,6 +156,8 @@ export const IPC = {
   playSummaries: 'play:summaries',
   playStats: 'play:stats',
   playInsights: 'play:insights',
+  // Songs to aim for, out of the scores of both games. See main/play/goals.ts.
+  playGoals: 'play:goals',
   // Clone Hero's OWN score files, which is a different source from the four above and covers a
   // different span of time: they hold a lifetime play count and a best score per chart, from
   // before Encore existed, and no dates at all. One channel answers with all three things a

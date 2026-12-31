@@ -15,6 +15,7 @@ import {
 import type { ChartRemoval } from '../shared/chart-removal'
 import type { Favourite } from '../shared/favourites'
 import { SETLIST_NAME_MAX, type Setlist } from '../shared/setlists'
+import type { PlayGoals } from '../shared/goals'
 import type { SetlistGames, SetlistSent } from '../shared/setlist-send'
 import { EDITABLE_INI_KEYS } from '../shared/metadata-fields'
 import type {
@@ -387,6 +388,8 @@ export interface IpcDeps {
   playSummaries: (checksums: string[]) => ChartPlaySummary[]
   playStats: () => PlayStats
   playInsights: () => PlayInsights
+  /** Songs to aim for next, and the scores Discover works its level out from. */
+  playGoals: () => PlayGoals
   /**
    * What Clone Hero's own score files say: a lifetime play count and a best score per chart, and
    * the totals over all of them. A read of the same catalog file, and equally unable to fail.
@@ -894,6 +897,7 @@ export function registerIpc(ipcMain: IpcMain, deps: IpcDeps): void {
   )
   ipcMain.handle(IPC.playStats, () => deps.playStats())
   ipcMain.handle(IPC.playInsights, () => deps.playInsights())
+  ipcMain.handle(IPC.playGoals, () => deps.playGoals())
   // Same checksum validation as play:summaries, and the same cap, for the same reason: the
   // caller with the most to name is one rendered page of chart rows. An absent payload is the
   // ordinary "give me everything" call, so undefined is parsed as an empty request rather than

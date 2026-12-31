@@ -109,8 +109,11 @@ export const SCAN_VERSION = 7
  *
  * 13: `update_ignores`, the versions on Chorus the user has said they do not want. No
  *     SCAN_VERSION bump: it is something the user did, and no chart file says it.
+ *
+ * 14: `plays.game`, which game recorded the play. No SCAN_VERSION bump: every row written before
+ *     this came from Clone Hero, so the column's default is the right answer for all of them.
  */
-export const SCHEMA_VERSION = 13
+export const SCHEMA_VERSION = 14
 
 /**
  * The text columns stored twice: once as the chart says it, once as a reader sees it.
@@ -476,6 +479,10 @@ function migrate(db: CatalogDb, options: CatalogOptions): void {
     for (const { name, ddl } of ADDED_COLUMNS) {
       if (!columns.has(name)) db.exec(`ALTER TABLE charts ADD COLUMN ${ddl}`)
     }
+    const playColumns = db.pragma('table_info(plays)') as { name: string }[]
+    if (!playColumns.some((column) => column.name === 'game')) {
+      db.exec(`ALTER TABLE plays ADD COLUMN game TEXT NOT NULL DEFAULT 'cloneHero'`)
+    }
     // After the ALTERs, never in openCatalog's CREATE block: on a database written before v5 the
     // column does not exist yet when that block runs, and CREATE INDEX would throw rather than
     // being skipped by its IF NOT EXISTS. This is the lookup every play join makes.
@@ -603,6 +610,9 @@ export function openCatalog(filePath: string, options: CatalogOptions = {}): Cat
 			isPfc INTEGER NOT NULL DEFAULT 0,
 			stars INTEGER,
 			avgMultiplier REAL,
+			-- 'cloneHero' or 'yarg'. Clone Hero's own lifetime count covers only the first, so any
+			-- comparison with score_charts has to leave the second out.
+			game TEXT NOT NULL DEFAULT 'cloneHero',
 			UNIQUE(checksum, playedAt)
 		);
 		CREATE INDEX IF NOT EXISTS plays_checksum ON plays(checksum);

@@ -70,7 +70,7 @@ beforeEach(() => {
     settingsSet: vi.fn().mockResolvedValue(undefined),
     downloadAdd: vi.fn().mockResolvedValue(undefined),
     playStats: vi.fn().mockResolvedValue({ topCharts: [], byInstrument: [] }),
-    playLifetime: vi.fn().mockResolvedValue({ charts: [] }),
+    playGoals: vi.fn().mockResolvedValue({ goals: [], levelScores: [] }),
     catalogCount: vi.fn().mockResolvedValue(0),
     catalogQuery: vi.fn().mockResolvedValue([]),
     catalogComposition: vi.fn().mockResolvedValue({ genres: { top: [] } })
@@ -187,11 +187,9 @@ describe('for you', () => {
       topCharts: [{ artistName: 'Rush' }, { artistName: 'RUSH' }, { artistName: null }],
       byInstrument: [{ key: 'guitar', plays: 9 }]
     })
-    encore.playLifetime = vi.fn().mockResolvedValue({
-      charts: [1, 2, 3, 4, 5].map((n) => ({
-        checksum: `c${n}`,
-        best: { difficultyName: 'Expert', percent: 97 }
-      }))
+    encore.playGoals = vi.fn().mockResolvedValue({
+      goals: [],
+      levelScores: [1, 2, 3, 4, 5].map(() => ({ percent: 97, notesPerSecond: 3 }))
     })
     encore.catalogCount = vi.fn().mockResolvedValue(5)
     encore.catalogQuery = vi.fn().mockResolvedValue([1, 2, 3, 4, 5].map(record))
@@ -208,12 +206,8 @@ describe('for you', () => {
     expect(asked.at(-1)).toMatchObject({ minAverageNPS: 2.5, maxAverageNPS: 4 })
   })
 
-  it('does not read guitar notes into the scores of a drummer', async () => {
-    encore.playStats = vi
-      .fn()
-      .mockResolvedValue({ topCharts: [], byInstrument: [{ key: 'drums', plays: 9 }] })
+  it('suggests no level when no score can be measured against guitar', async () => {
     await loadForYou('drums')
-    expect(encore.playLifetime).not.toHaveBeenCalled()
     expect(get(suggested)).toBeNull()
   })
 

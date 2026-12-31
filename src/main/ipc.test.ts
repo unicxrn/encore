@@ -269,8 +269,10 @@ const deps = (): IpcDeps => ({
     lastPlayedAt: '2026-09-10T22:23:37.1089500Z',
     byInstrument: [{ key: 'Guitar', plays: 3 }],
     byDifficulty: [{ key: 'Expert', plays: 3 }],
+    byGame: [{ key: 'cloneHero', plays: 3 }],
     topCharts: []
   }),
+  playGoals: vi.fn().mockReturnValue({ goals: [], levelScores: [] }),
   playInsights: vi.fn().mockReturnValue({
     days: [{ day: '2026-09-10', plays: 3 }],
     coverage: { inLibrary: 4, identified: 3, withPlay: 2, playsOffLibrary: 1 },
@@ -1394,6 +1396,7 @@ describe('registerIpc', () => {
     registerIpc(ipc as never, d)
     expect(await ipc.invoke(IPC.playStatus)).toMatchObject({ available: true, reason: 'ok' })
     expect(await ipc.invoke(IPC.playStats)).toMatchObject({ totalPlays: 3 })
+    expect(await ipc.invoke(IPC.playGoals)).toEqual({ goals: [], levelScores: [] })
     expect(await ipc.invoke(IPC.playInsights)).toMatchObject({
       coverage: { inLibrary: 4, identified: 3, withPlay: 2, playsOffLibrary: 1 }
     })

@@ -70,7 +70,9 @@ import {
   lifetimeTotals
 } from './play/score-store'
 import { ScoreFileWatcher } from './play/score-watcher'
+import { playGoals } from './play/goals'
 import { PlayWatcher } from './play/watcher'
+import { YargScoreWatcher } from './play/yarg-import'
 import { runDownload } from './downloads/download'
 import { DownloadManager } from './downloads/manager'
 import { sweepTmpDir } from './downloads/sweep'
@@ -340,6 +342,7 @@ function wireIpc(): {
   db: CatalogDb
   watcher: LibraryWatcher
   plays: PlayWatcher
+  yargScores: YargScoreWatcher
   scoreFiles: ScoreFileWatcher
   appUpdates: AppUpdateService
   health: HealthRunner
@@ -387,6 +390,8 @@ function wireIpc(): {
             // Unawaited: the scan is finished and its runner must be free to start the next
             // one. The check reads only what this scan touched, and never rejects.
             void health.afterScan(summary)
+            // A song that has just arrived may already have been played in YARG.
+            void yargScores.refresh()
           })
       )
     },
@@ -515,6 +520,12 @@ function wireIpc(): {
       homedir(),
       process.platform
     )
+
+  const yargScores = new YargScoreWatcher({
+    db,
+    builds: () => findGameFolders().yarg,
+    onImport: () => send(IPC.evPlayRecorded, undefined)
+  })
 
   /**
    * Clone Hero's own score files, in Unity's data directory rather than the game's own.
@@ -1189,6 +1200,7 @@ function wireIpc(): {
     playSummaries: (checksums) => chartPlaySummaries(db, checksums),
     playStats: () => playStats(db),
     playInsights: () => playInsights(db),
+    playGoals: () => playGoals(db),
     // The lifetime read, gated the same way and for the same reason: `available` has to mean
     // "there is something to show", so it is a count of imported charts and not the existence of
     // a file. A Clone Hero that has never recorded a score has both files and nothing in them.
@@ -1306,7 +1318,7 @@ function wireIpc(): {
     }
   })
 
-  return { db, watcher, plays, scoreFiles, appUpdates, health, libraryUpdates }
+  return { db, watcher, plays, yargScores, scoreFiles, appUpdates, health, libraryUpdates }
 }
 
 function bootstrap(): void {
@@ -1337,7 +1349,8 @@ function bootstrap(): void {
     // failures for the covers on its first paint, and nothing retries them.
     registerArtProtocol(artCacheDir())
 
-    const { db, watcher, plays, scoreFiles, appUpdates, health, libraryUpdates } = wireIpc()
+    const { db, watcher, plays, yargScores, scoreFiles, appUpdates, health, libraryUpdates } =
+      wireIpc()
     // Start the library watcher with the current folder paths.
     const initialFolders = loadSettings(
       join(app.getPath('userData'), 'settings.json')
@@ -1359,6 +1372,9 @@ function bootstrap(): void {
     void scoreFiles.start().catch((err: unknown) => {
       console.error('ScoreFileWatcher start failed:', err)
     })
+    void yargScores.start().catch((err: unknown) => {
+      console.error('YargScoreWatcher start failed:', err)
+    })
     // Close on clean exit so WAL checkpoints back into the main db file.
     app.on('will-quit', () => {
       clearTimeout(healthAtLaunch)
@@ -1368,6 +1384,8 @@ function bootstrap(): void {
       // makes stopping them here safe: the next launch picks up the charts they did not reach.
       health.cancel()
       libraryUpdates.cancel()
+      // Before the database closes, so an import between two songs does not write into it after.
+      void yargScores.stop()
       db.close()
       void watcher.stop()
       void plays.stop()

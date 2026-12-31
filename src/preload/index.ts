@@ -10,6 +10,7 @@ import type {
 } from '../shared/schemas'
 import type { ChartRemoval } from '../shared/chart-removal'
 import type { Favourite } from '../shared/favourites'
+import type { PlayGoals } from '../shared/goals'
 import { readableRefusal } from '../shared/ipc-error'
 import type { Setlist } from '../shared/setlists'
 import type { SetlistGame, SetlistGames, SetlistSent } from '../shared/setlist-send'
@@ -380,6 +381,7 @@ const api = {
   // on record, the charters behind those plays, and the last few plays. Behind the same gate as
   // the other three, and the only one that also reads the catalog.
   playInsights: (): Promise<PlayInsights> => call(IPC.playInsights),
+  playGoals: (): Promise<PlayGoals> => call(IPC.playGoals),
   // What Clone Hero's own score files hold: a lifetime play count and a best score per chart,
   // from before Encore was installed, plus the totals. A different source from the four above and
   // a different span of time, so it carries its own status rather than sitting behind playStatus.

@@ -402,6 +402,7 @@ const answers = {
           { key: 'Drums', plays: 80 },
           { key: 'Bass', plays: 32 }
         ],
+    byGame: [{ key: 'cloneHero', plays: 400 }],
     byDifficulty: awkward
       ? [
           { key: 'Expert', plays: 400 },
