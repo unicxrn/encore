@@ -10,6 +10,29 @@ describes the build that is running, and `scripts/release-notes.mjs` reads a ver
 write that release's notes on GitHub. See the contributing section of the README for how to cut a
 release.
 
+## [0.5.1] - 2026-12-31
+
+### Added
+
+- An update can take the place of the chart you have. Replace mine downloads the version on Chorus,
+  checks that it is the one Chorus listed, moves your copy to the Trash and puts the new one in the
+  same place. It asks first, and says what happens to your scores.
+- Keep both saves the version on Chorus beside yours.
+- Ignore stops listing a chart until Chorus has another version of it. Ignored charts can be listed
+  again.
+- The chart page has the same Replace mine and Keep both buttons when it finds a different version.
+
+### Changed
+
+- Outdated charts in Health is now Updates on Chorus. It says what the list is based on, and shows
+  your note count beside the one on Chorus.
+- A version you already have somewhere in your library is no longer listed as an update.
+
+### Fixed
+
+- A chart downloaded with Encore could not be updated. The new version wanted the same file name,
+  so Health said to move or remove your copy first and had no Update button.
+
 ## [0.5.0] - 2026-12-30
 
 ### Added
