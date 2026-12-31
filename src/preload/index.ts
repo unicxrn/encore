@@ -12,6 +12,7 @@ import type { ChartRemoval } from '../shared/chart-removal'
 import type { Favourite } from '../shared/favourites'
 import type { CatalogGroups, GroupKind } from '../shared/catalog-groups'
 import type { Part } from '../shared/levels'
+import type { TidyPlan, TidyResult } from '../shared/tidy'
 import type { PlayGoals } from '../shared/goals'
 import { readableRefusal } from '../shared/ipc-error'
 import type { Setlist } from '../shared/setlists'
@@ -127,6 +128,11 @@ const api = {
   // current filter: narrowing the lists as filters are applied would take options away the moment
   // they were used.
   catalogFacets: (): Promise<CatalogFacets> => call(IPC.catalogFacets),
+  tidyPlan: (keepFolders: boolean): Promise<TidyPlan> => call(IPC.tidyPlan, keepFolders),
+  tidyRun: (id: number): Promise<TidyResult> => call(IPC.tidyRun, id),
+  tidyUndo: (): Promise<TidyResult> => call(IPC.tidyUndo),
+  tidyStop: (): Promise<void> => call(IPC.tidyStop),
+  onTidy: subscribe(IPC.evTidy),
   catalogGroups: (request: {
     by: GroupKind
     part?: Part

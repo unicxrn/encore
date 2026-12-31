@@ -18,6 +18,7 @@ import type { ChartRemoval } from '../shared/chart-removal'
 import type { Favourite } from '../shared/favourites'
 import { SETLIST_NAME_MAX, type Setlist } from '../shared/setlists'
 import type { CatalogGroups } from '../shared/catalog-groups'
+import type { TidyPlan, TidyResult } from '../shared/tidy'
 import type { PlayGoals } from '../shared/goals'
 import type { SetlistGames, SetlistSent } from '../shared/setlist-send'
 import { EDITABLE_INI_KEYS } from '../shared/metadata-fields'
@@ -134,6 +135,12 @@ export interface IpcDeps {
    * the lists describe the whole catalog, so narrowing them by the filter currently applied
    * would take options away as soon as they were used. */
   chartFacets: () => CatalogFacets
+  /** `keepFolders` leaves songs that are already in a folder, such as a pack. */
+  tidyPlan: (keepFolders: boolean) => TidyPlan
+  /** `id` is the plan's, so what is moved is what was shown. */
+  tidyRun: (id: number) => Promise<TidyResult>
+  tidyUndo: () => Promise<TidyResult>
+  tidyStop: () => void
   /** The library gathered by artist, genre or level, over what a filter keeps. */
   catalogGroups: (request: CatalogGroupsRequest) => CatalogGroups
   /**
@@ -736,6 +743,10 @@ export function registerIpc(ipcMain: IpcMain, deps: IpcDeps): void {
     deps.chartsExistByMeta(ExistsByMetaSchema.parse(raw))
   )
   ipcMain.handle(IPC.catalogFacets, () => deps.chartFacets())
+  ipcMain.handle(IPC.tidyPlan, (_e, raw) => deps.tidyPlan(z.boolean().parse(raw)))
+  ipcMain.handle(IPC.tidyRun, (_e, raw) => deps.tidyRun(z.number().int().positive().parse(raw)))
+  ipcMain.handle(IPC.tidyUndo, () => deps.tidyUndo())
+  ipcMain.handle(IPC.tidyStop, () => deps.tidyStop())
   ipcMain.handle(IPC.catalogGroups, (_e, raw) => deps.catalogGroups(CatalogGroupsSchema.parse(raw)))
   // No payload: the list describes the whole table, and a renderer holding it as a set has
   // nothing to narrow it by.

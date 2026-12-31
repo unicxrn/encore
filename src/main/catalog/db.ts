@@ -846,6 +846,14 @@ export function openCatalog(filePath: string, options: CatalogOptions = {}): Cat
 			ignoredAt INTEGER NOT NULL,
 			PRIMARY KEY (localHash, remoteHash)
 		) WITHOUT ROWID;
+		-- The moves of the last tidy up, so it can be undone. A line is written before its move is
+		-- made and goes when the move is undone or did not happen. See library/tidy.ts.
+		CREATE TABLE IF NOT EXISTS tidy_moves (
+			id INTEGER PRIMARY KEY,
+			source TEXT NOT NULL,
+			destination TEXT NOT NULL,
+			type TEXT NOT NULL
+		);
 		-- A handful of single values that describe the catalog as a whole: when the issue check
 		-- and the update check last finished, and which grading rules the stored findings were
 		-- graded by. A table of its own because user_version holds one number and these are not

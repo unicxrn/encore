@@ -71,6 +71,7 @@ import {
   lifetimeTotals
 } from './play/score-store'
 import { ScoreFileWatcher } from './play/score-watcher'
+import { TidyRunner } from './library/tidy-runner'
 import { playGoals } from './play/goals'
 import { PlayWatcher } from './play/watcher'
 import { YargScoreWatcher } from './play/yarg-import'
@@ -84,7 +85,7 @@ import { GAME_PATH_KEY } from '../shared/game-launch'
 import { inspectGameExecutable } from './game/executable'
 import { launchConfiguredGame } from './game/launch'
 import { locateFfmpeg, type FfmpegLocation } from './ffmpeg/locate'
-import { backupStoreBytes, clearBackups, listBackups } from './issues/backup-store'
+import { backupMover, backupStoreBytes, clearBackups, listBackups } from './issues/backup-store'
 import { cancelFix, fixableCodes, runFix, type VideoConverter } from './issues/fix'
 import { restoreBackup } from './issues/restore'
 import { registerIpc } from './ipc'
@@ -342,6 +343,7 @@ function requireSetlistEntry(req: {
 function wireIpc(): {
   db: CatalogDb
   watcher: LibraryWatcher
+  tidy: TidyRunner
   plays: PlayWatcher
   yargScores: YargScoreWatcher
   scoreFiles: ScoreFileWatcher
@@ -493,6 +495,24 @@ function wireIpc(): {
   }
 
   const watcher = new LibraryWatcher({ onChange: runScan })
+
+  // One for the life of the app: it reads each manifest once.
+  const moveBackups = backupMover(fixBackupDir())
+  const tidy = new TidyRunner({
+    deps: () => ({ db, libraryFolders: loadSettings(settingsPath).libraryFolders, moveBackups }),
+    scanner,
+    watcher,
+    busy: () => {
+      if (manager.list().some((item) => item.status === 'queued' || item.status === 'running')) {
+        return 'Encore is still downloading songs. Try again when it is done.'
+      }
+      if (health.summary().running !== null) {
+        return 'Encore is still checking the library. Try again when it is done.'
+      }
+      return null
+    },
+    onProgress: (progress) => send(IPC.evTidy, progress)
+  })
 
   /**
    * Clone Hero's play data, watched wherever this platform keeps it.
@@ -774,6 +794,10 @@ function wireIpc(): {
     countCharts: (f) => countCharts(db, f),
     chartsExistByMeta: (keys) => chartsExistByMeta(db, keys),
     chartFacets: () => chartFacets(db),
+    tidyPlan: (keepFolders) => tidy.plan(keepFolders),
+    tidyRun: (id) => tidy.run(id),
+    tidyUndo: () => tidy.undo(),
+    tidyStop: () => tidy.stop(),
     catalogGroups: (request) => catalogGroups(db, request),
     listFavourites: () => listFavourites(db),
     // Normalised here rather than in the renderer, so the row stored is the same row whichever
@@ -1320,7 +1344,7 @@ function wireIpc(): {
     }
   })
 
-  return { db, watcher, plays, yargScores, scoreFiles, appUpdates, health, libraryUpdates }
+  return { db, watcher, plays, yargScores, scoreFiles, appUpdates, health, libraryUpdates, tidy }
 }
 
 function bootstrap(): void {
@@ -1351,7 +1375,7 @@ function bootstrap(): void {
     // failures for the covers on its first paint, and nothing retries them.
     registerArtProtocol(artCacheDir())
 
-    const { db, watcher, plays, yargScores, scoreFiles, appUpdates, health, libraryUpdates } =
+    const { db, watcher, plays, yargScores, scoreFiles, appUpdates, health, libraryUpdates, tidy } =
       wireIpc()
     // Start the library watcher with the current folder paths.
     const initialFolders = loadSettings(
@@ -1386,6 +1410,8 @@ function bootstrap(): void {
       // makes stopping them here safe: the next launch picks up the charts they did not reach.
       health.cancel()
       libraryUpdates.cancel()
+      // The song being moved is finished or put back, and none is started after it.
+      tidy.stop()
       // Before the database closes, so an import between two songs does not write into it after.
       void yargScores.stop()
       db.close()

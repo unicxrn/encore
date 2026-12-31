@@ -15,6 +15,11 @@ export const IPC = {
   // filter pickers. Read on mount and again after a scan, never per keystroke.
   catalogFacets: 'catalog:facets',
   catalogGroups: 'catalog:groups',
+  // Sorting song folders into Artist / Song: what would move, moving it, and putting it back.
+  tidyPlan: 'tidy:plan',
+  tidyRun: 'tidy:run',
+  tidyUndo: 'tidy:undo',
+  tidyStop: 'tidy:stop',
   // What the library holds more than one copy of, grouped in SQL. Read from the catalog, not
   // from disk, so unlike the issue scan there is nothing to start and nothing to cancel: it is
   // one query and it answers immediately. It reports what is duplicated and where each copy is,
@@ -263,6 +268,7 @@ export const IPC = {
   // most once per percent, its end, and a repair or a removal changing what is stored. Carries
   // the check running now (or null) and whether the report itself changed, which is the signal
   // to read `healthSummary` again.
+  evTidy: 'ev:tidy',
   evHealth: 'ev:health',
   // The library-wide update check's status, whenever it moves. The payload is the same object
   // `updatesLibraryStatus` answers with, so a store that holds one needs no second read.

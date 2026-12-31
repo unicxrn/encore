@@ -119,6 +119,10 @@ const deps = (): IpcDeps => ({
   setlistCharts: vi.fn().mockReturnValue([null]),
   setlistGames: vi.fn().mockReturnValue({ cloneHero: true, yarg: false }),
   sendSetlist: vi.fn().mockResolvedValue(SENT),
+  tidyPlan: vi.fn().mockReturnValue({ id: 1, moves: [], settled: 0, skipped: [], last: null }),
+  tidyRun: vi.fn().mockResolvedValue({ moved: 0, failed: [], stopped: false, last: null }),
+  tidyUndo: vi.fn().mockResolvedValue({ moved: 0, failed: [], stopped: false, last: null }),
+  tidyStop: vi.fn(),
   catalogGroups: vi.fn().mockReturnValue({ groups: [], ungrouped: 0 }),
   chartFacets: vi.fn().mockReturnValue({ artists: [], genres: [], charters: [], years: [] }),
   duplicateCharts: vi.fn().mockReturnValue({
@@ -390,6 +394,27 @@ describe('registerIpc', () => {
       years: []
     })
     expect(d.chartFacets).toHaveBeenCalledTimes(1)
+  })
+
+  it('plans a tidy up only when told what to do with songs in folders', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.tidyPlan, true)
+    expect(d.tidyPlan).toHaveBeenCalledWith(true)
+    await expect(ipc.invoke(IPC.tidyPlan, 'yes')).rejects.toThrow()
+  })
+
+  it('starts a tidy up by the id of its plan and nothing else', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.tidyRun, 3)
+    expect(d.tidyRun).toHaveBeenCalledWith(3)
+    for (const id of ['3', 0, 1.5, { moves: [] }]) {
+      await expect(ipc.invoke(IPC.tidyRun, id)).rejects.toThrow()
+    }
+    expect(d.tidyRun).toHaveBeenCalledTimes(1)
   })
 
   it('gathers the library by a known kind and refuses any other', async () => {

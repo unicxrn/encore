@@ -95,8 +95,12 @@
   } from '../stores/health'
   import Icon from './Icon.svelte'
   import LibraryGroups from './LibraryGroups.svelte'
+  import TidyDialog from './TidyDialog.svelte'
   import DiffPips from './DiffPips.svelte'
   import type { ChartTarget } from './Home.svelte'
+
+  /** Whether the Tidy up dialog is open. */
+  let tidying = $state(false)
 
   /**
    * What a row and the action bar hand back to the shell.
@@ -1437,7 +1441,7 @@
    */
   const countLabel = $derived.by(() => {
     if (narrowed) return `${total.toLocaleString()} of ${countOf(libraryTotal)}`
-    return sizeLabel === null ? countOf(total) : `${countOf(total)} \u00b7 ${sizeLabel}`
+    return countOf(total)
   })
 
   // A scan that has stopped is the only thing that changes the catalog under this view.
@@ -1512,13 +1516,19 @@
 
 <svelte:window onpointerdown={pressOutside} />
 
+{#if tidying}
+  <TidyDialog onclose={() => (tidying = false)} />
+{/if}
+
 <div class="library">
   <div class="page">
     <header class="head">
       <div class="titles">
         <h1>Library</h1>
         <span class="count">
-          {countLabel}
+          {countLabel}{#if !narrowed && sizeLabel !== null}<span class="size"
+              >{` \u00b7 ${sizeLabel}`}</span
+            >{/if}
         </span>
       </div>
       <!-- Toggle buttons like the saved views under them, and for the same reason. -->
@@ -1549,6 +1559,11 @@
         {#if $scanProgress?.status === 'running'}
           <button class="btn cancel" onclick={() => void cancelScan()}>Cancel</button>
         {/if}
+        <button
+          class="btn"
+          title="Sort song folders into Artist / Song"
+          onclick={() => (tidying = true)}>Tidy up</button
+        >
         <!-- Drawn only once the shell hands this view an importer. The concept also draws a dashed
            strip under the tabs saying files can be dropped on the window. It is left out: a
            permanent 40px line advertising a feature is clutter after the first time it is read,
@@ -3148,6 +3163,10 @@
     }
   }
   @container results (max-width: 769px) {
+    /* Room for the buttons beside it. Insights has the size too. */
+    .size {
+      display: none;
+    }
     .page {
       padding-left: 16px;
       padding-right: 16px;

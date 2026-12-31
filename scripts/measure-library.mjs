@@ -169,6 +169,18 @@ const answers = {
   settingsGet: () => settings,
   catalogQuery: (f = {}) => matching(f).slice(f.offset || 0, (f.offset || 0) + (f.limit || 100)),
   catalogCount: (f) => matching(f).length,
+  // Every song in the library would move, one of them by a name as long as a disk allows.
+  tidyPlan: () => ({
+    id: 1,
+    moves: records.map((r, i) => ({
+      from: i === 1 ? 'a pack/' + 'long '.repeat(44) : r.path.slice(1),
+      to: r.artist + '/' + r.name + ' (' + r.charter + ')'
+    })),
+    settled: 12,
+    skipped: [{ path: 'a pack/untitled', why: 'noTitle' }],
+    last: { songs: 298, at: Date.now() - 24 * HOUR }
+  }),
+  tidyRun: () => new Promise(() => {}),
   // The library's groups, off the same rows: 'level' is four fixed steps, dealt out in turn.
   catalogGroups: ({ by: kind, filter }) => {
     const rows = matching(filter)
@@ -493,6 +505,22 @@ const GROUPS = `(() => {
   }
 })()`
 
+/** The Tidy up dialog against the window it is in. */
+const TIDY = `(() => {
+  const card = document.querySelector('.tidy .card').getBoundingClientRect()
+  const list = document.querySelector('.tidy .scroll')
+  return {
+    height: Math.round(card.height),
+    inside: card.top >= 0 && card.left >= 0 && card.bottom <= innerHeight && card.right <= innerWidth,
+    sidewaysBy: list.scrollWidth - list.clientWidth,
+    scrolls: list.scrollHeight > list.clientHeight,
+    buttonsCut: [...document.querySelectorAll('.tidy .foot button')].some(
+      (b) => b.scrollWidth > b.clientWidth + 1 || b.getBoundingClientRect().bottom > card.bottom
+    ),
+    headHeight: Math.round(document.querySelector('.library .head').getBoundingClientRect().height)
+  }
+})()`
+
 const ROWS = `document.querySelectorAll('.library tbody .row').length > 0`
 
 let failed = false
@@ -549,6 +577,27 @@ app.whenReady().then(async () => {
       }
       await shoot(`groups-${name}-${width}`)
     }
+  }
+
+  // Tidy up: the whole dialog inside the window however long the list, with its buttons in view.
+  for (const [width, height] of sizes) {
+    await open(width, height)
+    await evalIn(
+      win,
+      `[...document.querySelectorAll('.library .head-tools .btn')].find(b => b.textContent.trim() === 'Tidy up').click(), 1`
+    )
+    await waitFor(win, `document.querySelector('.tidy .moves li')`, { what: 'the moves' })
+    await sleep(400)
+    const seen = await evalIn(win, TIDY)
+    console.log(`window ${width}x${height}, tidy up: ${JSON.stringify(seen)}`)
+    if (!seen.inside || seen.sidewaysBy > 0 || !seen.scrolls || seen.buttonsCut) {
+      console.log('  FAIL  the dialog does not fit the window')
+      failed = true
+    }
+    await shoot(`tidy-${width}`)
+    await evalIn(win, `document.querySelector('.tidy .primary').click(), 1`)
+    await sleep(300)
+    await shoot(`tidy-moving-${width}`)
   }
   if (process.env.ONLY === 'groups') return app.exit(failed ? 1 : 0)
 
