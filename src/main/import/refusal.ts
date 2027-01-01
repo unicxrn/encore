@@ -19,6 +19,7 @@ export type RefusalCode =
   | 'too-much-to-search'
   // Archives.
   | 'not-a-zip'
+  | 'not-an-archive'
   | 'damaged'
   | 'unsafe-name'
   | 'escapes'

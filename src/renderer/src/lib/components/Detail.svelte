@@ -12,6 +12,7 @@
   import { recordVerdicts, verdicts } from '../stores/updates'
   import DiffMatrix from './DiffMatrix.svelte'
   import PreviewPane from './PreviewPane.svelte'
+  import VersionOffers from './VersionOffers.svelte'
   import type { ChartTarget } from './Home.svelte'
   import type { ViewId } from './Sidebar.svelte'
   import type { ChartRecord } from '../../../../shared/schemas'
@@ -725,22 +726,16 @@
                      uploads of a chart, so claiming one supersedes the other would be inventing a
                      fact; the note counts and dates below are what the user judges on. -->
                 <p class="version-note">
-                  Chorus Encore has a different version of this chart by the same charter. Your copy
-                  has
-                  {(record.noteCounts ?? []).reduce((sum, n) => sum + n.count, 0)} notes.
+                  Chorus Encore has a different version of this chart by the same charter. It does
+                  not say which is newer.
                 </p>
-                {#each versionVerdict.alternates as alt (alt.chartId)}
-                  <div class="version-row">
-                    <span class="mono version-notes">{alt.noteCount} notes</span>
-                    <span class="mono version-date">
-                      {alt.modifiedTime ? alt.modifiedTime.slice(0, 10) : '—'}
-                    </span>
-                  </div>
-                {/each}
-                <p class="version-note">
-                  Downloading it adds a second copy. Your current chart, and any art, video or
-                  lyrics you added to it, is left untouched.
-                </p>
+                <VersionOffers
+                  path={record.path}
+                  name={title}
+                  noteCount={(record.noteCounts ?? []).reduce((sum, n) => sum + n.count, 0)}
+                  hasVideo={record.hasVideo}
+                  offers={versionVerdict.alternates}
+                />
               {/if}
             </section>
           {/if}
@@ -1212,17 +1207,6 @@
     border-left: 2px solid var(--danger);
     color: var(--text-1);
     overflow-wrap: anywhere;
-  }
-  .version-row {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 10px;
-    font-size: var(--fs-caption);
-    color: var(--text-2);
-  }
-  .version-date {
-    color: var(--text-3);
   }
 
   /* What Chorus found */

@@ -445,6 +445,9 @@
     title?: string
   }
 
+  /** Plays read out of YARG's own scores, which Clone Hero's totals know nothing about. */
+  const yargPlays = $derived(stats?.byGame.find((row) => row.key === 'yarg')?.plays ?? 0)
+
   const tiles = $derived.by((): Tile[] => {
     if (!stats) return []
     return [
@@ -456,7 +459,9 @@
         // hover says what the label under the tiles says: it is a part of the lifetime count,
         // not a second count beside it.
         title: lifetimeTotals
-          ? 'Plays Encore watched happen. Clone Hero counted every one of them too, so these are already inside the lifetime total and are never added to it.'
+          ? yargPlays === 0
+            ? 'Plays Encore watched happen. Clone Hero counted every one of them too, so these are already inside the lifetime total and are never added to it.'
+            : `Plays Encore has on record, ${yargPlays.toLocaleString()} of them from YARG. Clone Hero counted the rest too, so those are already inside its lifetime total and are never added to it.`
           : undefined
       },
       {
@@ -508,7 +513,7 @@
         value: totals.lifetimePlays.toLocaleString(),
         note: `across ${pluralCharts(totals.charts)}`,
         title:
-          "Clone Hero's own running count for every chart it has a record of, added up. It already includes every play Encore watched, so the two counts on this page are never added together."
+          "Clone Hero's own running count for every chart it has a record of, added up. It already includes every play Encore watched there, so the two counts on this page are never added together."
       },
       {
         label: 'CHARTS PLAYED',
@@ -999,7 +1004,7 @@
     A score file is there but Encore could not read it. One caught mid-save fixes itself on the next
     song.
   {:else}
-    Encore has recorded no play yet. Finish a song in Clone Hero and your totals start here.
+    Encore has recorded no play yet. Finish a song in Clone Hero or YARG and your totals start here.
   {/if}
 {/snippet}
 
@@ -1289,12 +1294,12 @@
                 </li>
               {/each}
             </ol>
-            <!-- These names are the ones Clone Hero wrote alongside the play, not the catalog's,
+            <!-- These names are the ones the game wrote alongside the play, not the catalog's,
                  so a chart deleted since still has its row and its name here. That is on purpose:
                  it is history, and dropping it would quietly shrink the user's own record. -->
             <div class="most-foot">
               <p class="sub-note">
-                Named as Clone Hero recorded them, so a chart since deleted is still listed.
+                Named as the game recorded them, so a chart since deleted is still listed.
               </p>
               {#if topCharts.length > TOP_SHOWN}
                 <button

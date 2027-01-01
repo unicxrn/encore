@@ -1,12 +1,9 @@
-import { join } from 'node:path'
-import { resolveChartFolderName } from '../../shared/naming'
 import type {
   ChartVerdict,
   LocalChartIdentity,
   OutdatedChart,
   RemoteChart,
   UpdateMark,
-  UpdateOffer,
   UpdateRunOutcome
 } from '../../shared/updates'
 import { readableColumn, type CatalogDb } from '../catalog/db'
@@ -128,49 +125,36 @@ function parseAlternates(raw: string): RemoteChart[] {
   }
 }
 
-/** Where the existing download path would put a chart, as things stand in Settings. */
-export interface DownloadTarget {
-  /** The default library folder. */
-  destDir: string
-  format: 'sng' | 'folder'
-  /** The folder-name pattern from Settings, `{artist} - {name} ({charter})` by default. */
-  folderName: string
+/**
+ * The versions on offer for a chart, less the ones there is nothing left to decide about.
+ *
+ * Two kinds are taken out. One is a version the library already holds, under any path: a user
+ * who kept both has it, and being told about it for ever would be the reward for doing so. The
+ * other is one the user ignored for these exact notes, unless `withIgnored` asks for them.
+ *
+ * A SQL fragment over `u` (chart_updates) and not a filter in JS, because the count on the Home
+ * tile and the list in Health both need it and must not be able to disagree.
+ */
+function openOffers(withIgnored = false): string {
+  return `SELECT o.value FROM json_each(
+			CASE WHEN json_valid(u.alternates) THEN u.alternates ELSE '[]' END) o
+		WHERE json_extract(o.value, '$.chartHash') NOT IN (
+			SELECT chartHash FROM charts WHERE chartHash IS NOT NULL)
+		${
+      withIgnored
+        ? ''
+        : `AND NOT EXISTS (
+			SELECT 1 FROM update_ignores i WHERE i.localHash = u.chartHash
+				AND i.remoteHash = json_extract(o.value, '$.chartHash'))`
+    }`
 }
 
-/**
- * One upload as an offer: the request that queues it, and what would happen if it were queued.
- *
- * The destination is worked out by the same rule the download path uses (`resolveChartFolderName`
- * and the format's suffix; see `runDownload`), because the point of saying it is to predict what
- * that path will do. It refuses to write over anything, so a new version of a chart that was
- * itself downloaded by Encore, under the same pattern, has its destination taken by the very copy
- * it is meant to replace.
- */
-export function offerFor(
-  localPath: string,
-  remote: RemoteChart,
-  target: DownloadTarget | null,
-  exists: (path: string) => boolean
-): UpdateOffer {
-  const meta = { name: remote.name, artist: remote.artist, charter: remote.charter }
-  const download = { md5: remote.md5, hasVideoBackground: remote.hasVideoBackground, meta }
-  if (target === null) {
-    return {
-      remote,
-      download,
-      destination: null,
-      destinationTaken: false,
-      destinationIsThisChart: false
-    }
-  }
-  const folder = resolveChartFolderName(target.folderName, meta)
-  const destination = join(target.destDir, target.format === 'sng' ? `${folder}.sng` : folder)
-  return {
-    remote,
-    download,
-    destination,
-    destinationTaken: exists(destination),
-    destinationIsThisChart: destination === localPath
+/** Notes over every instrument and difficulty, the way `RemoteChart.noteCount` is summed. */
+function totalNotes(raw: string): number {
+  try {
+    return (JSON.parse(raw) as { count: number }[]).reduce((sum, n) => sum + n.count, 0)
+  } catch {
+    return 0
   }
 }
 
@@ -178,31 +162,74 @@ export function offerFor(
  * Every chart Chorus no longer serves the notes of, by the name on screen.
  *
  * The join on `chartHash` is what keeps an offer from outliving the notes it was made about. A
- * row whose offers do not parse is left out: an outdated chart with nothing on offer is not
- * something a screen can act on.
+ * chart with nothing left on offer is left out: it is not something a screen can act on.
  */
-export function outdatedCharts(
-  db: CatalogDb,
-  target: DownloadTarget | null,
-  exists: (path: string) => boolean
-): OutdatedChart[] {
+export function outdatedCharts(db: CatalogDb): OutdatedChart[] {
   const rows = db
     .prepare(
-      `SELECT c.path, c.chartType, c.name, c.artist, c.charter, c.albumArtMd5,
-				u.checkedAt, u.alternates
+      `SELECT c.path, c.chartType, c.name, c.artist, c.charter, c.albumArtMd5, c.noteCounts,
+				c.hasVideo, u.checkedAt, u.alternates,
+				(SELECT json_group_array(json_extract(value, '$.chartHash')) FROM (${openOffers()})) AS open
 			FROM chart_updates u JOIN charts c ON c.path = u.path AND c.chartHash = u.chartHash
 			WHERE u.verdict = 'alternate'
 			ORDER BY ${readableColumn('name', 'c.')} COLLATE NOCASE, c.path`
     )
-    .all() as (Omit<OutdatedChart, 'offers'> & { alternates: string })[]
+    .all() as (Omit<OutdatedChart, 'offers' | 'noteCount' | 'hasVideo'> & {
+    alternates: string
+    noteCounts: string
+    hasVideo: number
+    open: string
+  })[]
   const charts: OutdatedChart[] = []
-  for (const { alternates, ...chart } of rows) {
-    const offers = parseAlternates(alternates).map((remote) =>
-      offerFor(chart.path, remote, target, exists)
-    )
-    if (offers.length > 0) charts.push({ ...chart, offers })
+  for (const { alternates, noteCounts, hasVideo, open, ...chart } of rows) {
+    const listed = new Set(JSON.parse(open) as string[])
+    const offers = parseAlternates(alternates).filter((remote) => listed.has(remote.chartHash))
+    if (offers.length === 0) continue
+    charts.push({ ...chart, noteCount: totalNotes(noteCounts), hasVideo: hasVideo === 1, offers })
   }
   return charts
+}
+
+/** One stored offer, with the chart it is for as the catalog has it now. */
+export interface StoredOffer {
+  local: { path: string; chartType: 'folder' | 'sng'; chartHash: string }
+  remote: RemoteChart
+}
+
+/**
+ * The upload `md5` as an offer for the chart at `path`, or null when it is not one.
+ *
+ * Null covers a chart that has gone or changed since the check as well as an md5 nothing
+ * offered, and the caller refuses all three the same way: the screen that asked is out of date.
+ */
+export function storedOffer(db: CatalogDb, path: string, md5: string): StoredOffer | null {
+  const row = db
+    .prepare(
+      `SELECT c.path, c.chartType, c.chartHash, u.alternates
+			FROM chart_updates u JOIN charts c ON c.path = u.path AND c.chartHash = u.chartHash
+			WHERE u.path = ? AND u.verdict = 'alternate'`
+    )
+    .get(path) as (StoredOffer['local'] & { alternates: string }) | undefined
+  if (row === undefined) return null
+  const { alternates, ...local } = row
+  const remote = parseAlternates(alternates).find((r) => r.md5 === md5)
+  return remote === undefined ? null : { local, remote }
+}
+
+/** Stop listing everything on offer for the chart at `path`. */
+export function ignoreOffers(db: CatalogDb, path: string, now: number): void {
+  db.prepare(
+    `INSERT OR IGNORE INTO update_ignores (localHash, remoteHash, ignoredAt)
+			SELECT u.chartHash, json_extract(o.value, '$.chartHash'), ?
+			FROM chart_updates u JOIN charts c ON c.path = u.path AND c.chartHash = u.chartHash,
+				json_each(CASE WHEN json_valid(u.alternates) THEN u.alternates ELSE '[]' END) o
+			WHERE u.path = ? AND u.verdict = 'alternate'`
+  ).run(now, path)
+}
+
+/** List every ignored version again. */
+export function forgetIgnoredOffers(db: CatalogDb): void {
+  db.prepare('DELETE FROM update_ignores').run()
 }
 
 const placeholders = (count: number): string => new Array(count).fill('?').join(', ')
@@ -228,17 +255,25 @@ export function updateMarks(db: CatalogDb, paths: readonly string[]): UpdateMark
   }))
 }
 
-/** How many charts are outdated, counted the way `outdatedCharts` lists them. */
-export function outdatedCount(db: CatalogDb): number {
+function countWithOffers(db: CatalogDb, withIgnored: boolean): number {
   const row = db
     .prepare(
       `SELECT COUNT(*) AS n
 			FROM chart_updates u JOIN charts c ON c.path = u.path AND c.chartHash = u.chartHash
-			WHERE u.verdict = 'alternate'
-				AND CASE WHEN json_valid(u.alternates) THEN json_array_length(u.alternates) ELSE 0 END > 0`
+			WHERE u.verdict = 'alternate' AND EXISTS (${openOffers(withIgnored)})`
     )
     .get() as { n: number }
   return row.n
+}
+
+/** How many charts are outdated, counted the way `outdatedCharts` lists them. */
+export function outdatedCount(db: CatalogDb): number {
+  return countWithOffers(db, false)
+}
+
+/** How many more would be listed if nothing had been ignored. */
+export function ignoredCount(db: CatalogDb): number {
+  return countWithOffers(db, true) - countWithOffers(db, false)
 }
 
 /** What is remembered about the runs themselves. */

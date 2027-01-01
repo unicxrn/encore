@@ -5,7 +5,7 @@
   import { artUrl } from '../../../../shared/art'
   import { msToTime, fallbackChartName, stripRichText } from '../../../../shared/format'
   import {
-    SETLISTS_ARE_ENCORES,
+    SETLISTS_IN_GAMES,
     SETLIST_NAME_MAX,
     setlistEntryId,
     setlistName,
@@ -14,6 +14,12 @@
   } from '../../../../shared/setlists'
   import type { ChartRecord } from '../../../../shared/schemas'
   import Icon from './Icon.svelte'
+  import {
+    GAME_NAMES,
+    sentLine,
+    type SetlistGame,
+    type SetlistGames
+  } from '../../../../shared/setlist-send'
   import { encore } from '../stores/bridge'
   import { pasteDraft } from '../stores/paste-draft'
   import {
@@ -51,13 +57,11 @@
   /**
    * The Setlists view: where a setlist is read, played and put in order.
    *
-   * ## What a setlist is here, and the one thing it is not
+   * ## What a setlist is here, and how it reaches a game
    *
-   * Clone Hero has no setlist format. That was checked rather than assumed, and shared/setlists.ts
-   * lists what was looked at. The screen says so in one short line beside its title, with the
-   * whole account on that line's hover, and again in the card a user with no setlists meets
-   * before they build one. It is not repeated on each row or each card, because a caveat read
-   * four times is one a reader stops reading.
+   * A setlist is Encore's list of songs, and a game has it only once it is sent there. The two
+   * buttons for that sit on a line of their own under the open setlist's name, each drawn only
+   * when that game is on this computer. See shared/setlists.ts and main/game/setlist-files.ts.
    *
    * ## Why the shape is a list of setlists beside the open one
    *
@@ -426,6 +430,27 @@
   let editValue = $state('')
   /** What the last paste did. Stays until dismissed or until another setlist is opened. */
   let notice = $state<string | null>(null)
+
+  /** Which games are here to send to. Neither, until main has answered. */
+  let games = $state<SetlistGames>({ cloneHero: false, yarg: false })
+  let sending = $state<SetlistGame | null>(null)
+  const SENDS: SetlistGame[] = ['cloneHero', 'yarg']
+
+  async function send(list: Setlist, game: SetlistGame): Promise<void> {
+    if (sending !== null) return
+    sending = game
+    notice = null
+    actionError = null
+    try {
+      const sent = await encore().setlistsSend({ id: list.id, game })
+      // The user may have opened another setlist by now, and this line sits under the open one.
+      if (openId === list.id) notice = sentLine(sent)
+    } catch (err) {
+      actionError = `${GAME_NAMES[game]}: ${err instanceof Error ? err.message : String(err)}`
+    } finally {
+      sending = null
+    }
+  }
   /**
    * The lookup or the add in flight. A new object per run, so a run that was left behind can
    * tell: it holds the one it started with, and that one is marked stopped.
@@ -661,6 +686,14 @@
 
   onMount(() => {
     if (pasteStage === 'review') void recheck()
+    // Not known means not offered: a button that can only fail is worse than none.
+    void (async () => {
+      try {
+        games = await encore().setlistsGames()
+      } catch {
+        /* neither game is offered */
+      }
+    })()
   })
 
   onDestroy(() => {
@@ -778,11 +811,6 @@
         {#if $setlists.length > 0}
           <span class="count">{setlistCountLabel($setlists.length)}</span>
         {/if}
-        <!-- The one thing a setlist is not, in a line short enough to be read every visit. The
-             whole account is on the hover; see the component comment. -->
-        <span class="where" title={SETLISTS_ARE_ENCORES}
-          >Kept in Encore, not read by Clone Hero</span
-        >
       </div>
       {#if !nothingYet}
         <div class="head-tools">
@@ -806,8 +834,8 @@
           {@render mosaic([])}
           <h2 class="blank-title">No setlists yet</h2>
           <p class="blank-text">
-            A setlist is charts in the order you mean to play them, with a running time. It is kept
-            in Encore: Clone Hero does not read it and nothing on disk moves.
+            Put songs in the order you want to play them, see how long it runs, and send it to Clone
+            Hero or YARG to play it there.
           </p>
           <div class="blank-new">{@render newSetlist()}</div>
         </div>
@@ -910,6 +938,22 @@
                 </div>
               {/if}
             </header>
+
+            {#if !renaming && !pasted && playable.length > 0 && (games.cloneHero || games.yarg)}
+              <div class="send" title={SETLISTS_IN_GAMES}>
+                <span>Play it in the game</span>
+                {#each SENDS as game (game)}
+                  {#if games[game]}
+                    <button
+                      class="btn"
+                      disabled={sending !== null}
+                      onclick={() => void send(open, game)}
+                      >{sending === game ? 'Sending' : `Send to ${GAME_NAMES[game]}`}</button
+                    >
+                  {/if}
+                {/each}
+              </div>
+            {/if}
 
             {#if notice !== null}
               <p class="done">
@@ -1364,23 +1408,10 @@
     letter-spacing: var(--ls-tight);
     line-height: var(--lh-display);
   }
-  .count,
-  .where {
+  .count {
     font-size: var(--fs-secondary);
     color: var(--text-3);
     white-space: nowrap;
-  }
-  /* The line gives way before the title and the count do. Its full account is on the hover, so
-     an ellipsis here loses nothing that cannot be read. */
-  .where {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    cursor: help;
-  }
-  .count + .where::before {
-    content: '\00b7';
-    margin-right: 12px;
   }
   .head-tools {
     display: flex;
@@ -1936,6 +1967,19 @@
   }
   /* What the last paste did, said where the paste was. A line and not a toast: it carries how
      many lines were left out, which is worth reading slowly. */
+  .send {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--border-1);
+    font-size: var(--fs-secondary);
+    color: var(--text-2);
+  }
+  .send span {
+    margin-right: 4px;
+  }
   .done {
     display: flex;
     align-items: center;

@@ -136,10 +136,9 @@ export function createSurprise(config: SurpriseConfig = {}): SurpriseStore {
   /**
    * The charts of `charts` that are not already in the library, and whether that could be checked.
    *
-   * `existsByMeta` is the one ownership test this app has: Explore's Hide owned reads it, the
-   * chart page's IN LIBRARY button reads it, and it answers "this song by this charter is in your
-   * library" over the catalog's own index. A page is at most 100 keys, well under the 250 the IPC
-   * boundary caps a batch at, so a whole page costs one call.
+   * By song and not by chart, as Discover asks it: a song the user has from another charter is no
+   * surprise. A page is at most 100 songs, well under the 250 the IPC boundary caps a batch at, so
+   * a whole page costs one call.
    *
    * A failure is not fatal here, it is unproven: an unscanned or missing catalog answers every key
    * false, which is the truth for an empty library, but a catalog that throws has said nothing at
@@ -149,8 +148,8 @@ export function createSurprise(config: SurpriseConfig = {}): SurpriseStore {
   async function unowned(charts: ChartData[]): Promise<{ free: ChartData[]; checked: boolean }> {
     if (charts.length === 0) return { free: [], checked: true }
     try {
-      const flags = await encore().existsByMeta(
-        charts.map((c) => ({ name: c.name, artist: c.artist, charter: c.charter }))
+      const flags = await encore().ownsSongs(
+        charts.map((c) => ({ name: c.name, artist: c.artist }))
       )
       return { free: charts.filter((_, i) => flags[i] !== true), checked: true }
     } catch {

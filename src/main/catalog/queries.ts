@@ -1,13 +1,17 @@
+import type { CatalogGroup, CatalogGroups } from '../../shared/catalog-groups'
+import { LEVELS, LEVEL_EDGES, levelRange } from '../../shared/levels'
 import {
   ChartRecordSchema,
   type CatalogFacets,
   type CatalogFilter,
+  type CatalogGroupsRequest,
   type CatalogSortField,
   type ChartRecord
 } from '../../shared/schemas'
 import { stripRichText } from '../../shared/format'
 import { BLANK_FIELD_NAMES, EDITABLE_INI_KEYS } from '../../shared/metadata-fields'
 import { chartKey, namesAChart } from '../../shared/chart-key'
+import { songKey } from '../../shared/song-key'
 import { DAY_MS, resolveAddedAt, type AddedContext } from './added'
 import {
   identityColumn,
@@ -485,6 +489,26 @@ function addedWithinClause(filter: CatalogFilter, prefix: string, now: number): 
   }
 }
 
+/** Notes a second on a part's Expert track, or NULL without one. Takes the part as a parameter. */
+const notesPerSecond = (prefix: string): string =>
+  `(SELECT json_extract(track.value, '$.count') * 1000.0 / NULLIF(${prefix}songLength, 0)
+		FROM json_each(${prefix}noteCounts) AS track
+		WHERE json_extract(track.value, '$.instrument') = ?
+			AND json_extract(track.value, '$.difficulty') = 'expert'
+			AND json_extract(track.value, '$.count') > 0)`
+
+/** `AND` this chart is of one level. The lower end is in and the upper is not. */
+function levelClause(filter: CatalogFilter, prefix = ''): Clause {
+  if (!filter.level) return NO_CLAUSE
+  const { part, level } = filter.level
+  const [min, max] = levelRange(part, level)
+  const speed = notesPerSecond(prefix)
+  const parts: Clause[] = []
+  if (min !== null) parts.push({ sql: ` AND ${speed} >= ?`, params: [part, min] })
+  if (max !== null) parts.push({ sql: ` AND ${speed} < ?`, params: [part, max] })
+  return joinClauses(parts)
+}
+
 /**
  * Every non-search constraint, in the order they are ANDed onto a WHERE that already has a term.
  *
@@ -507,7 +531,8 @@ function constraintClause(filter: CatalogFilter, prefix = '', now: number = Date
     albumClause(filter, prefix),
     rangeClause('year', filter.yearMin, filter.yearMax, prefix),
     rangeClause('songLength', filter.lengthMinMs, filter.lengthMaxMs, prefix),
-    addedWithinClause(filter, prefix, now)
+    addedWithinClause(filter, prefix, now),
+    levelClause(filter, prefix)
   ])
 }
 
@@ -676,6 +701,56 @@ export function countCharts(
 }
 
 /**
+ * The charts a filter keeps, gathered by artist, genre or level, each with a count.
+ *
+ * Grouped on the expression the matching filter compares, so a group reading "Rock, 241" opens
+ * on 241 charts. Text groups come biggest first and levels easiest first; every level is
+ * answered, with a zero where the library has none, since four fixed steps with one missing
+ * read as a mistake.
+ */
+export function catalogGroups(
+  db: CatalogDb,
+  { by, part, filter }: CatalogGroupsRequest,
+  now: number = Date.now()
+): CatalogGroups {
+  const fts = ftsQuery(filter.search)
+  const prefix = fts ? 'charts.' : ''
+  const constraint = constraintClause(filter, prefix, now)
+  const from = fts
+    ? `charts_fts JOIN charts ON charts.id = charts_fts.rowid WHERE charts_fts MATCH ?`
+    : `charts WHERE 1 = 1`
+  const [low, middle, high] = LEVEL_EDGES[part]
+  const value =
+    by === 'level'
+      ? `(SELECT CASE WHEN speed < ? THEN 'relaxed' WHEN speed < ? THEN 'medium'
+					WHEN speed < ? THEN 'hard' WHEN speed IS NOT NULL THEN 'intense' END
+				FROM (SELECT ${notesPerSecond(prefix)} AS speed))`
+      : `NULLIF(${readableColumn(by, prefix)}, '')`
+  const rows = db
+    .prepare(
+      `SELECT value, COUNT(*) AS count, MAX(art) AS art FROM (
+				SELECT ${value} AS value, ${prefix}albumArtMd5 AS art FROM ${from}${constraint.sql}
+			) GROUP BY value COLLATE NOCASE ORDER BY count DESC, value COLLATE NOCASE`
+    )
+    .all(
+      ...(by === 'level' ? [low, middle, high, part] : []),
+      ...(fts ? [fts] : []),
+      ...constraint.params
+    ) as (Omit<CatalogGroup, 'value'> & { value: string | null })[]
+  const groups = rows.filter((row): row is CatalogGroup => row.value !== null)
+  return {
+    groups:
+      by === 'level'
+        ? LEVELS.map(
+            ({ id }) =>
+              groups.find((group) => group.value === id) ?? { value: id, count: 0, art: null }
+          )
+        : groups,
+    ungrouped: rows.find((row) => row.value === null)?.count ?? 0
+  }
+}
+
+/**
  * The distinct values behind the Installed view's pickers.
  *
  * Read from the catalog rather than from a fixed list, so a picker can only ever offer a choice
@@ -795,6 +870,24 @@ export function chartsExistByMeta(
     if (!namesAChart(key)) return false
     return stmt.get(key.name, key.artist, key.charter) !== undefined
   })
+}
+
+/**
+ * For each song (in input order), whether the library has it from any charter.
+ *
+ * What Discover, Home's new songs and Surprise me ask, where `chartsExistByMeta` is the wrong
+ * question: a song the player has from one charter is not new because another charted it too.
+ *
+ * Reads every title, because the comparison is looser than any index here can answer.
+ */
+export function songsOwned(db: CatalogDb, songs: { name: string; artist: string }[]): boolean[] {
+  const rows = db
+    .prepare(
+      'SELECT DISTINCT name, artist FROM charts WHERE name IS NOT NULL AND artist IS NOT NULL'
+    )
+    .all() as { name: string; artist: string }[]
+  const held = new Set(rows.map(songKey))
+  return songs.map((song) => held.has(songKey(song)))
 }
 
 /**

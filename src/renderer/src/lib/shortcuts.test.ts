@@ -73,7 +73,7 @@ describe('matchShortcut: not firing while the user types', () => {
 
   it('still allows a view switch from inside a field', () => {
     expect(matchShortcut(chord({ key: '2', code: 'Digit2', ctrlKey: true, target: inField }))).toBe(
-      'go:browse'
+      'go:discover'
     )
   })
 })
@@ -124,7 +124,7 @@ describe('matchShortcut: the bindings', () => {
     expect(matchShortcut(chord({ key: 'k', code: 'KeyK', ctrlKey: true, altKey: true }))).toBeNull()
   })
 
-  it('maps Mod+1…9 onto the nine destinations in sidebar order', () => {
+  it('maps Mod+1…9 onto the first nine destinations in sidebar order', () => {
     for (const [i, view] of SHORTCUT_VIEWS.slice(0, SHORTCUT_DIGITS).entries()) {
       expect(
         matchShortcut(chord({ key: String(i + 1), code: `Digit${i + 1}`, ctrlKey: true }))
@@ -133,10 +133,11 @@ describe('matchShortcut: the bindings', () => {
   })
 
   // The loop above walks whatever the list holds, so it would pass on a list that had quietly
-  // grown a tenth entry or lost its ninth. Nine destinations and nine digits, pinned as numbers.
-  it('has exactly as many destinations as digits, so none shares a key and none goes without', () => {
-    expect(SHORTCUT_VIEWS).toHaveLength(SHORTCUT_DIGITS)
-    expect(new Set(SHORTCUT_VIEWS).size).toBe(SHORTCUT_DIGITS)
+  // grown another entry or lost one. Ten destinations and nine digits, pinned as numbers.
+  it('has one destination more than there are digits, and it is Settings', () => {
+    expect(SHORTCUT_VIEWS).toHaveLength(SHORTCUT_DIGITS + 1)
+    expect(new Set(SHORTCUT_VIEWS).size).toBe(SHORTCUT_DIGITS + 1)
+    expect(SHORTCUT_VIEWS[SHORTCUT_DIGITS]).toBe('settings')
   })
 
   it('reads the digit off `code`, so AZERTY reaches the views too', () => {
@@ -149,28 +150,30 @@ describe('matchShortcut: the bindings', () => {
    * The whole table, written out. The digits are the sidebar read top to bottom: the LIBRARY
    * group, the MAINTAIN group, then Settings in the footer. Each is pinned rather than only the
    * ends, because a view that took a digit it is not drawn at would satisfy the loop above and
-   * still be wrong, and six of these nine moved when Duplicates stopped being a row.
+   * still be wrong, and eight of these nine moved when Discover took the second row.
    */
   it.each([
     [1, 'home'],
-    [2, 'browse'],
-    [3, 'library'],
-    [4, 'setlists'],
-    [5, 'stats'],
-    [6, 'tools'],
-    [7, 'assets'],
-    [8, 'metadata'],
-    [9, 'settings']
+    [2, 'discover'],
+    [3, 'browse'],
+    [4, 'library'],
+    [5, 'setlists'],
+    [6, 'stats'],
+    [7, 'tools'],
+    [8, 'assets'],
+    [9, 'metadata']
   ])('reaches the view at position %i, which is %s', (digit, view) => {
     expect(matchShortcut(chord({ key: String(digit), code: `Digit${digit}`, ctrlKey: true }))).toBe(
       `go:${view}`
     )
   })
 
-  // Settings lost its digit twice while the sidebar held ten views, and has the ninth again now
-  // that it holds nine. Said on its own because it is the one a user was told had no key.
-  it('gives Settings its digit back', () => {
-    expect(matchShortcut(chord({ key: '9', code: 'Digit9', ctrlKey: true }))).toBe('go:settings')
+  // The one row past the digits. Read off `key`, so a layout with its comma elsewhere has it too.
+  it('reaches Settings on Mod+comma, wherever the layout keeps the comma', () => {
+    for (const code of ['Comma', 'KeyM']) {
+      expect(matchShortcut(chord({ key: ',', code, ctrlKey: true }))).toBe('go:settings')
+    }
+    expect(matchShortcut(chord({ key: ',', code: 'Comma' }))).toBeNull()
   })
 
   // Duplicates is still a view. It has no row in the sidebar, so it has no place in a list that
@@ -211,7 +214,7 @@ describe('matchShortcut: the bindings', () => {
 })
 
 describe('the sheet is generated from the bindings', () => {
-  // The views a digit reaches, and only those. A sheet row for a view with no digit would print
+  // Every view, since each has a chord. A sheet row for a view with none would print
   // a shortcut with nothing to press, which is worse than leaving it off a list of shortcuts.
   it('lists every shortcut matchShortcut can return, and nothing it cannot', () => {
     const listed = new Set(SHORTCUTS.map((s) => s.id))
@@ -220,7 +223,7 @@ describe('the sheet is generated from the bindings', () => {
       'toggle-play',
       'dismiss',
       'show-shortcuts',
-      ...SHORTCUT_VIEWS.slice(0, SHORTCUT_DIGITS).map((v) => `go:${v}`)
+      ...SHORTCUT_VIEWS.map((v) => `go:${v}`)
     ])
     expect(listed).toEqual(expected)
   })
@@ -233,6 +236,7 @@ describe('the sheet is generated from the bindings', () => {
     const what = SHORTCUTS.filter((s) => s.id.startsWith('go:')).map((s) => s.what)
     expect(what).toEqual([
       'Go to Home',
+      'Go to Discover',
       'Go to Explore',
       'Go to Library',
       'Go to Setlists',

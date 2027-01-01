@@ -78,6 +78,9 @@ export type ExploreLayout = (typeof EXPLORE_LAYOUTS)[number]
  * asserts `SettingsSchema.parse({})` still equals `defaultSettings()`, so there
  * is one source of truth rather than two lists that can drift.
  */
+/** The part Discover looks for. The keys Chorus uses. */
+export const PLAYED_PARTS = ['guitar', 'bass', 'drums', 'keys'] as const
+
 export const SETTINGS_DEFAULTS = {
   downloadFormat: 'sng',
   downloadConcurrency: 3,
@@ -141,11 +144,14 @@ export const SETTINGS_DEFAULTS = {
    * It seeds the view and does not own it: switching layout in Explore itself holds for the
    * session and is not written back here.
    */
-  exploreLayout: 'list'
+  exploreLayout: 'list',
+  playedPart: 'guitar'
 } as const
 
 /** A fresh Settings object; `libraryFolders` is a new array on every call. */
 export const defaultSettings = (): Settings => ({
   libraryFolders: [],
+  waitingArtists: [],
+  savedMixes: [],
   ...SETTINGS_DEFAULTS
 })

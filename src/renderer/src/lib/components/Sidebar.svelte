@@ -1,6 +1,7 @@
 <script lang="ts" module>
   export type ViewId =
     | 'home'
+    | 'discover'
     | 'browse'
     | 'library'
     | 'setlists'
@@ -16,6 +17,7 @@
   import { onMount } from 'svelte'
   import { encore } from '../stores/bridge'
   import { appUpdate } from '../stores/app-update'
+  import { arrived } from '../stores/discover'
   import { downloads } from '../stores/downloads'
   import { issueTally } from '../stores/issue-tally'
   import { scanProgress } from '../stores/scan'
@@ -40,12 +42,12 @@
     view: ViewId
     label: string
     d: string
-    /** Which of the three figures below belongs on this row, if any. */
+    /** Which of the four figures below belongs on this row, if any. */
     count?: CountId
   }
 
   /**
-   * The three numbers a nav row can carry, and what each one costs to know.
+   * The four numbers a nav row can carry, and what each one costs to know.
    *
    * The rule they all obey: **a count is drawn only when it is greater than zero.** On every one
    * of these, a zero is at least as likely to mean "nothing has looked" as "there is none". An
@@ -67,10 +69,13 @@
    *   counts setlists and not the charts in them, because the row names the destination rather
    *   than its contents.
    *
+   * - `arrived` is how many of the artists the user is waiting for have charts now. Asked of
+   *   Chorus once a launch, and only when somebody is waiting for one.
+   *
    * The spare-copy count that sat beside Duplicates went with that row. Health's
    * Duplicates tile draws the count now.
    */
-  type CountId = 'library' | 'issues' | 'setlists'
+  type CountId = 'library' | 'issues' | 'setlists' | 'arrived'
 
   /** Charts in the catalog, or null before the count answers and after one that failed. */
   let libraryTotal = $state<number | null>(null)
@@ -78,7 +83,8 @@
   const countValues = $derived<Record<CountId, number | null>>({
     library: libraryTotal,
     issues: $issueTally?.brokenCharts ?? null,
-    setlists: $setlistCount
+    setlists: $setlistCount,
+    arrived: $arrived.size
   })
 
   /**
@@ -90,10 +96,11 @@
   const COUNT_SAYS: Record<CountId, (n: number) => string> = {
     library: (n) => `${n.toLocaleString()} ${n === 1 ? 'chart' : 'charts'}`,
     issues: (n) => `${n} ${n === 1 ? 'chart is' : 'charts are'} broken`,
-    setlists: (n) => `${n} ${n === 1 ? 'setlist' : 'setlists'}`
+    setlists: (n) => `${n} ${n === 1 ? 'setlist' : 'setlists'}`,
+    arrived: (n) => `${n} ${n === 1 ? 'artist' : 'artists'} you were waiting for`
   }
 
-  /** The Health figure is a warning and is drawn as one; the other two are quiet. */
+  /** The Health figure is a warning and is drawn as one; the others are quiet. */
   const isPill = (id: CountId): boolean => id === 'issues'
 
   function countOf(item: NavItem): { figure: string; says: string; pill: boolean } | null {
@@ -108,8 +115,8 @@
   }
 
   /**
-   * Two groups, and the ORDER inside them is what `Mod+1…8` means. Settings, in the footer under
-   * them, is the ninth.
+   * Two groups, and the ORDER inside them is what `Mod+1…9` means. Settings, in the footer under
+   * them, is the tenth and has `Mod+,`.
    *
    * SHORTCUT_VIEWS in shortcuts.ts is this list read top to bottom with Settings after it, pinned
    * against this component by its own test, so moving a row between groups is free and moving
@@ -136,6 +143,13 @@
           view: 'home',
           label: 'Home',
           d: 'M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z'
+        },
+        {
+          view: 'discover',
+          label: 'Discover',
+          // A compass: somewhere to go, and not yet which song.
+          d: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm3.6 5.4-2.1 5.1-5.1 2.1 2.1-5.1z',
+          count: 'arrived'
         },
         {
           view: 'browse',

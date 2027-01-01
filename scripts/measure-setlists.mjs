@@ -110,6 +110,7 @@ const LEG = ask.get('leg') || 'four'
 
 const settings = {
   libraryFolders: [{ path: '/library', isDefault: true }],
+  waitingArtists: [],
   downloadFormat: 'sng',
   downloadConcurrency: 3,
   downloadVideos: false,
@@ -315,6 +316,7 @@ const answers = {
   favouritesList: () => [],
   existsByMeta: (keys) => (Array.isArray(keys) ? keys.map(() => false) : []),
   setlistsList: () => copy(),
+  setlistsGames: () => ({ cloneHero: true, yarg: true }),
   setlistsCharts: ({ id }) => {
     const list = setlists.find((l) => l.id === id)
     if (!list) return []
@@ -471,9 +473,10 @@ const SHAPE = `(() => {
     h1: { ...box(h1), size: getComputedStyle(h1).fontSize, inset: Math.round(h1.getBoundingClientRect().left - pane.left) },
     padding: style.paddingTop + ' ' + style.paddingRight + ' ' + style.paddingBottom + ' ' + style.paddingLeft,
     head: box(view.querySelector('.head')),
-    where: (() => {
-      const el = view.querySelector('.where')
-      return { width: Math.round(el.getBoundingClientRect().width), cutBy: cut(el) }
+    // The row that sends the open setlist to a game. None of its buttons may be cut.
+    send: (() => {
+      const el = view.querySelector('.send')
+      return el && { width: Math.round(el.getBoundingClientRect().width), cutBy: cut(el) }
     })(),
     blank: box(view.querySelector('.blank')),
     hollow: box(view.querySelector('.hollow')),
@@ -665,9 +668,10 @@ function report(label, s, libraryH1) {
   console.log(`  ${label}: view column ${s.pane}px, cards ${s.layout}`)
   console.log(
     `    title       ${s.h1.size} at ${s.h1.inset}px in and ${s.h1.top}px down, page padding ${s.padding}; ` +
-      `head ${s.head.height}px; the Encore line ${s.where.width}px` +
-      (s.where.cutBy > 0 ? `, ellipsised by ${s.where.cutBy}px` : ', whole')
+      `head ${s.head.height}px; ` +
+      (s.send ? `the send row ${s.send.width}px` : 'no setlist to send')
   )
+  if (s.send && s.send.cutBy > 0) fault(`the send row is cut by ${s.send.cutBy}px`)
   if (
     libraryH1 &&
     (libraryH1.left !== s.h1.left || libraryH1.top !== s.h1.top || libraryH1.size !== s.h1.size)

@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * The welcome tour: six screens, one per thing Encore does, shown once on first run and again
+   * The welcome tour: seven screens, one per thing Encore does, shown once on first run and again
    * from Settings or the shortcut sheet whenever asked.
    *
    * A modal on the shortcut sheet's pattern rather than a view of its own, for one reason: on a
@@ -32,15 +32,14 @@
   }
 
   /**
-   * The five view glyphs are the sidebar's own paths, copied rather than imported: Sidebar keeps
+   * The six view glyphs are the sidebar's own paths, copied rather than imported: Sidebar keeps
    * them in a private table, and this screen must show the shape the user is about to click, not a
    * near miss. WelcomeTour.svelte.test.ts reads them back out of Sidebar's source, so a redrawn
    * sidebar icon fails there instead of drifting here.
    *
    * Copy is written to be read once by someone who has never opened the app, and every body is
    * two lines at the card's one width, which scripts/measure-first-run.mjs holds it to. No screen
-   * says more than the view it describes can do; the Health claims are the ones fix.ts enforces,
-   * and the Insights screen's "only reads them" is what src/main/play/read-only.test.ts holds to.
+   * says more than the view it describes can do; the Health claims are the ones fix.ts enforces.
    *
    * Two screens were rewritten when the shell moved under them. Library gained filters and
    * Explore's rows stopped opening a page, so "a filter box" and "open a chart" had both gone
@@ -64,9 +63,17 @@
       title: 'Library',
       view: 'library',
       body:
-        'Every chart you have, with filters for artist, charter, year and length. Pick one to ' +
-        'see its difficulties and hear a preview.',
+        'Every chart you have, as a list or by artist, genre and difficulty. Pick one to hear a ' +
+        'preview. Tidy up sorts the folders for you.',
       glyph: 'M4 5h16M4 10h16M4 15h10M4 20h7'
+    },
+    {
+      title: 'Discover',
+      view: 'discover',
+      body:
+        'For when you want something new and have no song in mind. Pick a genre, how hard and ' +
+        'how long, or start from a ready-made list.',
+      glyph: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm3.6 5.4-2.1 5.1-5.1 2.1 2.1-5.1z'
     },
     {
       title: 'Explore',
@@ -96,8 +103,8 @@
       title: 'Insights',
       view: 'stats',
       body:
-        "What you have played, from Clone Hero's own score files: how much of your library, " +
-        'which charters, and what last. Encore only reads them.',
+        'How much of your library you have played in Clone Hero and YARG, which charters, and ' +
+        'what last. Encore only reads their score files.',
       glyph: 'M4 20V10m6 10V4m6 16v-7m6 7H2'
     }
   ]
@@ -243,7 +250,7 @@
         <!-- The door lives in the footer's button row, first, so leaving reads apart from moving
              on. The same 28px button as Back, so the footer keeps one height with a third button
              in the row. Named as the sidebar names the view, which is where the user lands.
-             scripts/measure-first-run.mjs walks all six screens with the door in the row and
+             scripts/measure-first-run.mjs walks all seven screens with the door in the row and
              fails if the card changes size between any two of them. -->
         {#if door}
           <button class="btn" onclick={open}>Open {screen.title}</button>

@@ -35,6 +35,7 @@ const FAVOURITES = [
   }
 ]
 
+const SENT = { game: 'yarg' as const, name: 'Friday night', songs: 2, left: 0 }
 const SETLISTS = [
   {
     id: 'sl-1',
@@ -95,6 +96,7 @@ const UPDATE_STATUS = {
   checkable: 3,
   checked: 0,
   outdated: 0,
+  ignored: 0,
   due: 3,
   running: null,
   nextAutoAt: null
@@ -105,6 +107,7 @@ const deps = (): IpcDeps => ({
   setSettings: vi.fn(),
   queryCharts: vi.fn().mockReturnValue([]),
   countCharts: vi.fn().mockReturnValue(0),
+  songsOwned: vi.fn().mockReturnValue([true]),
   chartsExistByMeta: vi.fn().mockReturnValue([true]),
   listFavourites: vi.fn().mockReturnValue(FAVOURITES),
   setFavourite: vi.fn().mockReturnValue(FAVOURITES),
@@ -115,6 +118,13 @@ const deps = (): IpcDeps => ({
   setSetlistEntry: vi.fn().mockReturnValue(SETLISTS),
   moveSetlistEntry: vi.fn().mockReturnValue(SETLISTS),
   setlistCharts: vi.fn().mockReturnValue([null]),
+  setlistGames: vi.fn().mockReturnValue({ cloneHero: true, yarg: false }),
+  sendSetlist: vi.fn().mockResolvedValue(SENT),
+  tidyPlan: vi.fn().mockReturnValue({ id: 1, moves: [], settled: 0, skipped: [], last: null }),
+  tidyRun: vi.fn().mockResolvedValue({ moved: 0, failed: [], stopped: false, last: null }),
+  tidyUndo: vi.fn().mockResolvedValue({ moved: 0, failed: [], stopped: false, last: null }),
+  tidyStop: vi.fn(),
+  catalogGroups: vi.fn().mockReturnValue({ groups: [], ungrouped: 0 }),
   chartFacets: vi.fn().mockReturnValue({ artists: [], genres: [], charters: [], years: [] }),
   duplicateCharts: vi.fn().mockReturnValue({
     identical: [],
@@ -265,8 +275,10 @@ const deps = (): IpcDeps => ({
     lastPlayedAt: '2026-09-10T22:23:37.1089500Z',
     byInstrument: [{ key: 'Guitar', plays: 3 }],
     byDifficulty: [{ key: 'Expert', plays: 3 }],
+    byGame: [{ key: 'cloneHero', plays: 3 }],
     topCharts: []
   }),
+  playGoals: vi.fn().mockReturnValue({ goals: [], levelScores: [] }),
   playInsights: vi.fn().mockReturnValue({
     days: [{ day: '2026-09-10', plays: 3 }],
     coverage: { inLibrary: 4, identified: 3, withPlay: 2, playsOffLibrary: 1 },
@@ -319,6 +331,9 @@ const deps = (): IpcDeps => ({
   checkLibraryUpdates: vi.fn().mockResolvedValue(UPDATE_STATUS),
   cancelLibraryUpdateCheck: vi.fn(),
   outdatedCharts: vi.fn().mockReturnValue([]),
+  applyUpdate: vi.fn(),
+  ignoreUpdate: vi.fn().mockReturnValue(UPDATE_STATUS),
+  unignoreUpdates: vi.fn().mockReturnValue(UPDATE_STATUS),
   updateMarks: vi.fn().mockReturnValue([])
 })
 
@@ -380,6 +395,43 @@ describe('registerIpc', () => {
       years: []
     })
     expect(d.chartFacets).toHaveBeenCalledTimes(1)
+  })
+
+  it('plans a tidy up only when told what to do with songs in folders', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.tidyPlan, true)
+    expect(d.tidyPlan).toHaveBeenCalledWith(true)
+    await expect(ipc.invoke(IPC.tidyPlan, 'yes')).rejects.toThrow()
+  })
+
+  it('starts a tidy up by the id of its plan and nothing else', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.tidyRun, 3)
+    expect(d.tidyRun).toHaveBeenCalledWith(3)
+    for (const id of ['3', 0, 1.5, { moves: [] }]) {
+      await expect(ipc.invoke(IPC.tidyRun, id)).rejects.toThrow()
+    }
+    expect(d.tidyRun).toHaveBeenCalledTimes(1)
+  })
+
+  it('gathers the library by a known kind and refuses any other', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    await ipc.invoke(IPC.catalogGroups, { by: 'level', part: 'drums', filter: { search: 'x' } })
+    expect(d.catalogGroups).toHaveBeenCalledWith({
+      by: 'level',
+      part: 'drums',
+      filter: { search: 'x', offset: 0, limit: 100 }
+    })
+    await expect(ipc.invoke(IPC.catalogGroups, { by: 'path', filter: {} })).rejects.toThrow()
+    await expect(
+      ipc.invoke(IPC.catalogGroups, { by: 'level', part: 'guitar', filter: { level: 'hard' } })
+    ).rejects.toThrow()
   })
 
   it('routes catalog:duplicates to deps', async () => {
@@ -727,6 +779,15 @@ describe('registerIpc', () => {
     registerIpc(ipc as never, d)
     expect(await ipc.invoke(IPC.setlistsCharts, { id: 'sl-1' })).toEqual([null])
     expect(d.setlistCharts).toHaveBeenCalledWith({ id: 'sl-1' })
+  })
+  it('routes the two channels that put a setlist in a game', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    expect(await ipc.invoke(IPC.setlistsGames)).toEqual({ cloneHero: true, yarg: false })
+    expect(await ipc.invoke(IPC.setlistsSend, { id: 'sl-1', game: 'yarg' })).toEqual(SENT)
+    expect(d.sendSetlist).toHaveBeenCalledWith({ id: 'sl-1', game: 'yarg' })
+    await expect(ipc.invoke(IPC.setlistsSend, { id: 'sl-1', game: 'other' })).rejects.toThrow()
   })
   it('rejects a setlist write that names no setlist at the boundary', async () => {
     const ipc = fakeIpc()
@@ -1378,6 +1439,7 @@ describe('registerIpc', () => {
     registerIpc(ipc as never, d)
     expect(await ipc.invoke(IPC.playStatus)).toMatchObject({ available: true, reason: 'ok' })
     expect(await ipc.invoke(IPC.playStats)).toMatchObject({ totalPlays: 3 })
+    expect(await ipc.invoke(IPC.playGoals)).toEqual({ goals: [], levelScores: [] })
     expect(await ipc.invoke(IPC.playInsights)).toMatchObject({
       coverage: { inLibrary: 4, identified: 3, withPlay: 2, playsOffLibrary: 1 }
     })
@@ -1723,6 +1785,30 @@ describe('registerIpc', () => {
     expect(d.checkLibraryUpdates).toHaveBeenLastCalledWith({ full: true })
     await expect(ipc.invoke(IPC.updatesLibraryCheck, { full: 'yes' })).rejects.toThrow()
     expect(d.checkLibraryUpdates).toHaveBeenCalledTimes(2)
+  })
+
+  it('takes a version by chart and upload alone, and refuses anything it cannot name', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    const req = { path: '/lib/a.sng', md5: 'a'.repeat(32), how: 'replace' }
+    // A url sent along is dropped: main works out what to fetch from what the check stored.
+    await ipc.invoke(IPC.updatesApply, { ...req, url: 'https://elsewhere.example/x.sng' })
+    expect(d.applyUpdate).toHaveBeenCalledExactlyOnceWith(req)
+    await expect(ipc.invoke(IPC.updatesApply, { ...req, md5: '../../x' })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.updatesApply, { ...req, how: 'delete' })).rejects.toThrow()
+    await expect(ipc.invoke(IPC.updatesApply, { ...req, path: '' })).rejects.toThrow()
+    expect(d.applyUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('answers both ignore calls with the status they changed', async () => {
+    const ipc = fakeIpc()
+    const d = deps()
+    registerIpc(ipc as never, d)
+    expect(await ipc.invoke(IPC.updatesIgnore, { path: '/lib/a.sng' })).toEqual(UPDATE_STATUS)
+    expect(d.ignoreUpdate).toHaveBeenCalledExactlyOnceWith('/lib/a.sng')
+    await expect(ipc.invoke(IPC.updatesIgnore, {})).rejects.toThrow()
+    expect(await ipc.invoke(IPC.updatesUnignore)).toEqual(UPDATE_STATUS)
   })
 
   it('routes updates:marks with the paths of one page, and caps how many', async () => {

@@ -6,7 +6,7 @@ import { tmpDir } from '../../../test/helpers/tmp'
 import { TAGGED_CHARTER, TAGGED_CHARTER_TEXT } from '../../../test/helpers/marked-up-names'
 import { openCatalog, type CatalogDb } from './db'
 import { setFavourite } from './favourites'
-import { chartsByMeta, chartsExistByMeta, queryCharts, upsertChart } from './queries'
+import { chartsByMeta, chartsExistByMeta, queryCharts, songsOwned, upsertChart } from './queries'
 import { createSetlist, listSetlists, setSetlistEntry } from './setlists'
 
 /**
@@ -87,6 +87,16 @@ describe('two copies that differ only by rich text', () => {
     expect(
       chartsExistByMeta(db, [{ name: 'YYZ', artist: 'Rush', charter: 'Somebody else' }])
     ).toEqual([false])
+  })
+
+  it('is a song the player has, whoever charted the copy on offer', () => {
+    expect(
+      songsOwned(db, [
+        { name: 'YYZ (2x bass)', artist: 'RUSH' },
+        { name: 'Firestarter', artist: 'Prodigy' },
+        { name: 'YYZ', artist: 'Somebody else' }
+      ])
+    ).toEqual([true, true, false])
   })
 
   /**

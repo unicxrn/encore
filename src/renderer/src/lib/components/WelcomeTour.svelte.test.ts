@@ -7,7 +7,7 @@ import { settings, settingsLoaded } from '../stores/settings'
 import { defaultSettings } from '../../../../shared/settings-defaults'
 
 /**
- * The first-run tour: six screens, one per thing Encore does, in a modal.
+ * The first-run tour: seven screens, one per thing Encore does, in a modal.
  *
  * jsdom applies no CSS, so nothing here says how the card looks or where the buttons sit; that is
  * desktop QA. What it pins is the walk: every screen reachable forward and back, Skip on all of
@@ -16,11 +16,20 @@ import { defaultSettings } from '../../../../shared/settings-defaults'
  */
 
 /** The heading of each screen, in order. The count is derived from this, not hardcoded twice. */
-const TITLES = ['What Encore does', 'Library', 'Explore', 'Health', 'Asset Studio', 'Insights']
+const TITLES = [
+  'What Encore does',
+  'Library',
+  'Discover',
+  'Explore',
+  'Health',
+  'Asset Studio',
+  'Insights'
+]
 
 /** The view each screen from the second on describes, by the id App switches on. */
 const DOORS: readonly [title: string, view: string][] = [
   ['Library', 'library'],
+  ['Discover', 'discover'],
   ['Explore', 'browse'],
   ['Health', 'tools'],
   ['Asset Studio', 'assets'],
@@ -186,7 +195,7 @@ describe('WelcomeTour contents', () => {
   it('describes Library and Explore as they are now, not as 0.3.1 had them', async () => {
     // Library's one filter box became a header of them, and an Explore row stopped opening a
     // chart page: it fills the preview beside the list instead. Both screens said otherwise.
-    expect(await bodyOf('Library')).toMatch(/filters/i)
+    expect(await bodyOf('Library')).toMatch(/by artist, genre and difficulty/i)
     const explore = await bodyOf('Explore')
     expect(explore).toMatch(/hear it before you download/i)
     expect(explore).not.toMatch(/\bopen\b/i)

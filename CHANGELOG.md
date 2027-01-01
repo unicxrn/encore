@@ -10,6 +10,60 @@ describes the build that is running, and `scripts/release-notes.mjs` reads a ver
 write that release's notes on GitHub. See the contributing section of the README for how to cut a
 release.
 
+## [0.6.0] - 2027-01-01
+
+### Added
+
+- Tidy up, in the Library, sorts song folders into Artist / Song. It lists every move before it
+  makes any, never puts a song on top of another, and can put everything back. Songs that are
+  already in a folder, such as a pack, can be left where they are.
+- The Library can be shown by artist, genre or difficulty, with a cover and a count for each. Pick
+  one to see its songs.
+- A Difficulty filter in the Library, for how hard a song is on the instrument you choose.
+- A setlist can be sent to Clone Hero or YARG and played there. YARG reads its playlists when it
+  starts, so restart it if it was open.
+- YARG scores are read next to Clone Hero's. They count in Insights, on Home and in the
+  difficulty Discover suggests. Encore only reads them.
+- Goals on Home: a few things to try next, such as a full combo you nearly had, worked out from your
+  scores in both games.
+- Discover, a page for finding songs without a name in mind. Pick a genre, how hard, how long and
+  which decade, and it finds 12 songs you do not have. Ask for others, add more, or download them
+  all as a setlist. A mix you like can be saved.
+- Twelve ready-made lists in Discover, among them classic rock, metal, pop, the 80s, songs from the
+  games and what is new on Chorus. The songs differ each time.
+- Discover suggests a difficulty from your Expert guitar scores, and songs from what you play, what
+  you own and what you have never played.
+- When nobody has charted an artist, Encore can wait for them. It looks each time it starts and
+  marks Discover when there is a chart.
+- `.7z` and `.rar` files can be dropped on the window or picked, like a `.zip`. Ones over 1.5 GB,
+  split into parts or with a password have to be unpacked first.
+- Ctrl , (Cmd , on macOS) opens Settings.
+- An update can take the place of the chart you have. Replace mine downloads the version on Chorus,
+  checks that it is the one Chorus listed, moves your copy to the Trash and puts the new one in the
+  same place. It asks first, and says what happens to your scores.
+- Keep both saves the version on Chorus beside yours.
+- Ignore stops listing a chart until Chorus has another version of it. Ignored charts can be listed
+  again.
+- The chart page has the same Replace mine and Keep both buttons when it finds a different version.
+
+### Changed
+
+- Home opens on what to play: what you played last, your goals, and new songs picked for you. The
+  four tiles are gone. Charts that need fixing and updates are links at the top, shown only when
+  there are any.
+- Surprise me leaves out songs you already have from another charter.
+- Error messages no longer start with the name of an internal call.
+- Discover is second in the sidebar, so Ctrl 2 to Ctrl 9 each open the view one row further down and
+  Settings no longer has a digit.
+- Outdated charts in Health is now Updates on Chorus. It says what the list is based on, and shows
+  your note count beside the one on Chorus.
+- A version you already have somewhere in your library is no longer listed as an update.
+
+### Fixed
+
+- A chart downloaded with Encore could not be updated. The new version wanted the same file name,
+  so Health said to move or remove your copy first and had no Update button.
+
 ## [0.5.0] - 2026-12-30
 
 ### Added
@@ -734,6 +788,7 @@ The first release.
 - The deb and the snap were inspected, not installed.
 - x86_64 only.
 
+[0.6.0]: https://github.com/unicxrn/encore/releases/tag/v0.6.0
 [0.5.0]: https://github.com/unicxrn/encore/releases/tag/v0.5.0
 [0.4.1]: https://github.com/unicxrn/encore/releases/tag/v0.4.1
 [0.4.0]: https://github.com/unicxrn/encore/releases/tag/v0.4.0

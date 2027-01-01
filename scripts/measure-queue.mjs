@@ -154,7 +154,7 @@ ${['archivo/400.css', 'archivo/500.css', 'archivo/600.css', 'archivo/700.css', '
     { fileName: 'song.wav', data: wav.slice() }
   ]
   const answers = {
-    settingsGet: () => ({ previewVolume: 50, libraryFolders: [] }),
+    settingsGet: () => ({ previewVolume: 50, libraryFolders: [], waitingArtists: [] }),
     downloadList: () => [],
     chartReadFiles: ({ path }) => {
       if (path.endsWith('/gone')) throw new Error('The chart folder is gone')

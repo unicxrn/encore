@@ -1,9 +1,25 @@
+import { GROUP_KINDS } from './catalog-groups'
+import { LEVEL_IDS, PART_IDS } from './levels'
 import { z } from 'zod'
-import { EXPLORE_LAYOUTS, INTERFACE_SIZES, SETTINGS_DEFAULTS, THEMES } from './settings-defaults'
+import {
+  EXPLORE_LAYOUTS,
+  INTERFACE_SIZES,
+  PLAYED_PARTS,
+  SETTINGS_DEFAULTS,
+  THEMES
+} from './settings-defaults'
 
 export const LibraryFolderSchema = z.object({
   path: z.string(),
   isDefault: z.boolean()
+})
+
+/** One set of answers saved from Discover. Null is "any". */
+export const SavedMixSchema = z.object({
+  genre: z.string().nullable(),
+  level: z.string().nullable(),
+  length: z.string().nullable(),
+  era: z.string().nullable()
 })
 
 // The default values live in settings-defaults.ts so the renderer can seed its
@@ -46,7 +62,16 @@ export const SettingsSchema = z.object({
   exploreLayout: z
     .enum(EXPLORE_LAYOUTS)
     .default(SETTINGS_DEFAULTS.exploreLayout)
-    .catch(SETTINGS_DEFAULTS.exploreLayout)
+    .catch(SETTINGS_DEFAULTS.exploreLayout),
+  // Discover's three. They fall back for the same reason: none is worth losing the folders over.
+  playedPart: z
+    .enum(PLAYED_PARTS)
+    .default(SETTINGS_DEFAULTS.playedPart)
+    .catch(SETTINGS_DEFAULTS.playedPart),
+  /** Artists nobody had charted when the user looked, in the words they typed. */
+  waitingArtists: z.array(z.string()).default([]).catch([]),
+  /** Discover's saved answers. The ids are Discover's own, and it ignores one it does not know. */
+  savedMixes: z.array(SavedMixSchema).default([]).catch([])
 })
 export type Settings = z.infer<typeof SettingsSchema>
 export { defaultSettings } from './settings-defaults'
@@ -294,6 +319,12 @@ export const CatalogFilterSchema = z.object({
    */
   addedWithinDays: z.number().int().min(1).max(3650).optional(),
   /**
+   * Keep only charts of one level on one part's Expert track. See shared/levels.ts.
+   *
+   * A chart without that track, or without a length to divide its notes by, matches no level.
+   */
+  level: z.object({ part: z.enum(PART_IDS), level: z.enum(LEVEL_IDS) }).optional(),
+  /**
    * Which column orders the page, and which way.
    *
    * Omitted means the existing default and is not the same order in both query shapes: a search
@@ -309,6 +340,14 @@ export const CatalogFilterSchema = z.object({
 })
 export type CatalogFilter = z.infer<typeof CatalogFilterSchema>
 
+/** What to gather the library by, over the charts `filter` keeps. `part` is only read for levels. */
+export const CatalogGroupsSchema = z.object({
+  by: z.enum(GROUP_KINDS),
+  part: z.enum(PART_IDS).default('guitar'),
+  filter: CatalogFilterSchema
+})
+export type CatalogGroupsRequest = z.infer<typeof CatalogGroupsSchema>
+
 export const DownloadRequestSchema = z.object({
   md5: z.string().regex(/^[a-f0-9]{32}$/i),
   hasVideoBackground: z.boolean().default(false),
@@ -320,10 +359,26 @@ export const DownloadRequestSchema = z.object({
 })
 export type DownloadRequest = z.infer<typeof DownloadRequestSchema>
 
+/**
+ * What a download is for when it is another version of a chart the library already holds.
+ *
+ * `path` is that chart. `localHash` is the notes it held when the user chose, and `remoteHash`
+ * the notes Chorus listed for this upload: main checks both before it moves anything.
+ */
+export interface VersionTarget {
+  path: string
+  chartType: 'folder' | 'sng'
+  /** `replace` takes the chart's place and sends it to the Trash. `keep` lands beside it. */
+  how: 'replace' | 'keep'
+  localHash: string
+  remoteHash: string
+}
+
 export interface QueuedDownload {
   md5: string
   url: string
   folderName: string
+  version?: VersionTarget
   status: 'queued' | 'running' | 'done' | 'error' | 'canceled'
   percent: number | null
   message: string | null
@@ -334,6 +389,7 @@ export interface DownloadInput {
   md5: string
   url: string
   folderName: string
+  version?: VersionTarget
 }
 
 /**

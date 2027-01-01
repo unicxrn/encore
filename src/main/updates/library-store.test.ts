@@ -8,8 +8,11 @@ import { deleteChartByPath } from '../catalog/queries'
 import {
   expireVerdicts,
   localCharts,
-  offerFor,
+  forgetIgnoredOffers,
+  ignoredCount,
+  ignoreOffers,
   outdatedCharts,
+  storedOffer,
   outdatedCount,
   readRunRecord,
   recordAutoStart,
@@ -17,8 +20,7 @@ import {
   recordRunEnd,
   storedVerdicts,
   updateMarks,
-  writeVerdicts,
-  type DownloadTarget
+  writeVerdicts
 } from './library-store'
 
 function open(): CatalogDb {
@@ -53,13 +55,6 @@ const alternate = (path: string, alternates = [remote()]): ChartVerdict => ({
   local: local(path),
   alternates
 })
-
-const TARGET: DownloadTarget = {
-  destDir: '/lib',
-  format: 'sng',
-  folderName: '{artist} - {name} ({charter})'
-}
-const nothingThere = (): boolean => false
 
 function seed(db: CatalogDb, ...paths: string[]): void {
   for (const path of paths) {
@@ -152,7 +147,7 @@ describe('what counts as outdated', () => {
     seed(db, '/lib/a.sng')
     writeVerdicts(db, [alternate('/lib/a.sng')], 5_000)
 
-    expect(outdatedCharts(db, TARGET, nothingThere)).toEqual([
+    expect(outdatedCharts(db)).toEqual([
       {
         path: '/lib/a.sng',
         chartType: 'sng',
@@ -161,19 +156,9 @@ describe('what counts as outdated', () => {
         charter: 'Charter',
         albumArtMd5: null,
         checkedAt: 5_000,
-        offers: [
-          {
-            remote: remote(),
-            download: {
-              md5: 'a'.repeat(32),
-              hasVideoBackground: true,
-              meta: { name: 'Song', artist: 'Artist', charter: 'Charter' }
-            },
-            destination: '/lib/Artist - Song (Charter).sng',
-            destinationTaken: false,
-            destinationIsThisChart: false
-          }
-        ]
+        noteCount: 0,
+        hasVideo: false,
+        offers: [remote()]
       }
     ])
     expect(outdatedCount(db)).toBe(1)
@@ -190,7 +175,7 @@ describe('what counts as outdated', () => {
       ],
       1_000
     )
-    expect(outdatedCharts(db, TARGET, nothingThere)).toEqual([])
+    expect(outdatedCharts(db)).toEqual([])
     expect(outdatedCount(db)).toBe(0)
   })
 
@@ -209,7 +194,7 @@ describe('what counts as outdated', () => {
 
     db.prepare('UPDATE charts SET chartHash = ? WHERE path = ?').run('new-notes', '/lib/a.sng')
 
-    expect(outdatedCharts(db, TARGET, nothingThere)).toEqual([])
+    expect(outdatedCharts(db)).toEqual([])
     expect(outdatedCount(db)).toBe(0)
     expect(updateMarks(db, ['/lib/a.sng'])).toEqual([])
   })
@@ -231,7 +216,7 @@ describe('what counts as outdated', () => {
     writeVerdicts(db, [alternate('/lib/a.sng')], 1_000)
     db.prepare('UPDATE chart_updates SET alternates = ?').run('not json')
 
-    expect(outdatedCharts(db, TARGET, nothingThere)).toEqual([])
+    expect(outdatedCharts(db)).toEqual([])
     expect(outdatedCount(db)).toBe(0)
   })
 
@@ -246,66 +231,101 @@ describe('what counts as outdated', () => {
     })
     writeVerdicts(db, [of('/lib/1.sng'), of('/lib/2.sng')], 1_000)
 
-    expect(outdatedCharts(db, TARGET, nothingThere).map((c) => c.name)).toEqual(['Apple', 'zebra'])
+    expect(outdatedCharts(db).map((c) => c.name)).toEqual(['Apple', 'zebra'])
   })
 })
 
-describe('what queueing an offer would do', () => {
+describe('which versions are still on offer', () => {
+  const other = remote({ chartHash: 'other-hash', md5: 'b'.repeat(32) })
+
+  it('counts the notes on disk the way Chorus counts its own', () => {
+    const db = open()
+    seed(db, '/lib/a.sng')
+    db.prepare('UPDATE charts SET noteCounts = ?, hasVideo = 1').run(
+      JSON.stringify([
+        { instrument: 'guitar', difficulty: 'expert', count: 900 },
+        { instrument: 'bass', difficulty: 'expert', count: 300 }
+      ])
+    )
+    writeVerdicts(db, [alternate('/lib/a.sng')], 1_000)
+    expect(outdatedCharts(db)).toMatchObject([{ noteCount: 1200, hasVideo: true }])
+  })
+
   /**
-   * The download path refuses to write over anything. A new version of a chart Encore itself
-   * downloaded resolves to the folder name the old one has, so its destination is taken by the
-   * very copy it would replace, and the screen offering the update has to know that before it
-   * queues a download that will fail.
+   * Keep both leaves the old copy with its verdict and puts the version it was offered in the
+   * library. Listing it again would ask the user the question they have just answered.
+   *
+   * Mutation: drop the NOT IN clause from `openOffers` and both halves fail.
    */
-  it('says when the destination is the outdated chart itself', () => {
-    const offer = offerFor(
-      '/lib/Artist - Song (Charter).sng',
-      remote(),
-      TARGET,
-      (path) => path === '/lib/Artist - Song (Charter).sng'
+  it('leaves out a version the library already holds, wherever it is', () => {
+    const db = open()
+    seed(db, '/lib/a.sng')
+    writeVerdicts(db, [alternate('/lib/a.sng', [remote(), other])], 1_000)
+    addLocalChart(db, { path: '/lib/b', name: 'Song', charter: 'Charter', chartHash: 'other-hash' })
+    expect(outdatedCharts(db).map((c) => c.offers.map((o) => o.chartHash))).toEqual([
+      ['remote-hash']
+    ])
+
+    addLocalChart(db, { path: '/lib/c', name: 'x', charter: 'y', chartHash: 'remote-hash' })
+    expect(outdatedCharts(db)).toEqual([])
+    expect(outdatedCount(db)).toBe(0)
+  })
+
+  it('stops listing what was ignored, says how many, and lists it again when asked', () => {
+    const db = open()
+    seed(db, '/lib/a.sng')
+    writeVerdicts(db, [alternate('/lib/a.sng', [remote(), other])], 1_000)
+    ignoreOffers(db, '/lib/a.sng', 2_000)
+    ignoreOffers(db, '/lib/a.sng', 3_000)
+    expect(outdatedCharts(db)).toEqual([])
+    expect([outdatedCount(db), ignoredCount(db)]).toEqual([0, 1])
+
+    forgetIgnoredOffers(db)
+    expect([outdatedCount(db), ignoredCount(db)]).toEqual([1, 0])
+  })
+
+  it('lists a version that appears after the others were ignored', () => {
+    const db = open()
+    seed(db, '/lib/a.sng')
+    writeVerdicts(db, [alternate('/lib/a.sng')], 1_000)
+    ignoreOffers(db, '/lib/a.sng', 2_000)
+    writeVerdicts(db, [alternate('/lib/a.sng', [remote(), other])], 3_000)
+    expect(outdatedCharts(db).flatMap((c) => c.offers)).toEqual([other])
+    expect(ignoredCount(db)).toBe(0)
+  })
+
+  it('ignores for one chart and not for another offered the same version', () => {
+    const db = open()
+    seed(db, '/lib/a.sng')
+    addLocalChart(db, { path: '/lib/b', name: 'Song', charter: 'Charter', chartHash: 'second' })
+    const second: ChartVerdict = {
+      kind: 'alternate',
+      local: local('/lib/b', 'second'),
+      alternates: [remote()]
+    }
+    writeVerdicts(db, [alternate('/lib/a.sng'), second], 1_000)
+    ignoreOffers(db, '/lib/a.sng', 2_000)
+    expect(outdatedCharts(db).map((c) => c.path)).toEqual(['/lib/b'])
+  })
+
+  it('finds an offer by chart and upload, and nothing that is not one', () => {
+    const db = open()
+    seed(db, '/lib/a.sng', '/lib/b.sng')
+    writeVerdicts(
+      db,
+      [alternate('/lib/a.sng'), { kind: 'current', local: local('/lib/b.sng') }],
+      1_000
     )
-    expect(offer).toMatchObject({
-      destination: '/lib/Artist - Song (Charter).sng',
-      destinationTaken: true,
-      destinationIsThisChart: true
+    const md5 = 'a'.repeat(32)
+    expect(storedOffer(db, '/lib/a.sng', md5)).toEqual({
+      local: { path: '/lib/a.sng', chartType: 'sng', chartHash: 'local-hash' },
+      remote: remote()
     })
-  })
-
-  it('says when the destination is free, which is a chart that lives somewhere else', () => {
-    const offer = offerFor('/lib/packs/song', remote(), TARGET, nothingThere)
-    expect(offer).toMatchObject({ destinationTaken: false, destinationIsThisChart: false })
-  })
-
-  it('says when something else is in the way', () => {
-    const offer = offerFor('/lib/packs/song', remote(), TARGET, () => true)
-    expect(offer).toMatchObject({ destinationTaken: true, destinationIsThisChart: false })
-  })
-
-  it('follows the format and the folder-name pattern from Settings', () => {
-    const offer = offerFor(
-      '/x',
-      remote(),
-      { destDir: '/music', format: 'folder', folderName: '{charter}/{name}' },
-      nothingThere
-    )
-    // The pattern is sanitised by the rule the download path uses, separators included.
-    expect(offer.destination).toBe('/music/CharterSong')
-  })
-
-  it('carries exactly the request download:add takes', () => {
-    const offer = offerFor('/x', remote({ hasVideoBackground: false }), TARGET, nothingThere)
-    expect(offer.download).toEqual({
-      md5: 'a'.repeat(32),
-      hasVideoBackground: false,
-      meta: { name: 'Song', artist: 'Artist', charter: 'Charter' }
-    })
-  })
-
-  it('names no destination when no library folder is configured', () => {
-    expect(offerFor('/x', remote(), null, () => true)).toMatchObject({
-      destination: null,
-      destinationTaken: false
-    })
+    expect(storedOffer(db, '/lib/a.sng', 'c'.repeat(32))).toBeNull()
+    expect(storedOffer(db, '/lib/b.sng', md5)).toBeNull()
+    expect(storedOffer(db, '/lib/gone.sng', md5)).toBeNull()
+    db.prepare("UPDATE charts SET chartHash = 'edited' WHERE path = '/lib/a.sng'").run()
+    expect(storedOffer(db, '/lib/a.sng', md5)).toBeNull()
   })
 })
 

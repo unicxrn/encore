@@ -5,6 +5,7 @@ import { get } from 'svelte/store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HealthSummary } from '../../../../shared/health'
 import type { LibraryComposition, LibraryStorage } from '../../../../shared/library-stats'
+import type { Goal } from '../../../../shared/goals'
 import type { RecentPlay } from '../../../../shared/play'
 import type { ChartRecord, JobProgress } from '../../../../shared/schemas'
 import { ChartRecordSchema } from '../../../../shared/schemas'
@@ -14,6 +15,8 @@ import type { ChartData } from '../api/enchor'
 import { resetCharterUploads } from '../stores/charter-uploads'
 import { resetHealth } from '../stores/health'
 import { importOpen } from '../stores/import'
+import { forYou, resetDiscover, type Shelf } from '../stores/discover'
+import { resetGoals } from '../stores/goals'
 import { resetJumpBack } from '../stores/jump-back'
 import { resetComposition } from '../stores/library-composition'
 import { EMPTY_LIBRARY_FILTER, libraryFilter } from '../stores/library-filter'
@@ -32,7 +35,6 @@ const { default: Home } = await import('./Home.svelte')
 const HOUR = 3_600_000
 
 /** The two dashes a placeholder is usually drawn with, built here so this file holds neither. */
-const DASHES = [String.fromCharCode(0x2014), String.fromCharCode(0x2013)]
 const GIB = 1024 ** 3
 
 const chart = (name: string, fields: Record<string, unknown> = {}): ChartRecord =>
@@ -125,6 +127,7 @@ const updates = (fields: Partial<UpdateLibraryStatus> = {}): UpdateLibraryStatus
   checkable: 4000,
   checked: 4000,
   outdated: 7,
+  ignored: 0,
   due: 0,
   running: null,
   nextAutoAt: null,
@@ -169,6 +172,11 @@ interface World {
  * measured size, plays and uploads. A test takes the one thing it is about out of `over`.
  */
 function renderHome(over: Record<string, unknown> = {}, folders = true): World {
+  // The new songs already asked for, so a test counting requests counts the uploads alone. The
+  // tests about the songs say `songs: 'unasked'`.
+  if (over.songs !== 'unasked' && get(forYou).status === 'idle') {
+    forYou.set({ shelves: [], status: 'ready', error: null })
+  }
   if (folders) {
     settings.set({ ...defaultSettings(), libraryFolders: [{ path: '/songs', isDefault: true }] })
   }
@@ -208,9 +216,12 @@ function renderHome(over: Record<string, unknown> = {}, folders = true): World {
     ),
     playInsights: vi.fn(() => Promise.resolve({ recent: answers.plays })),
     onPlayRecorded: vi.fn(() => () => {}),
+    playGoals: vi.fn(reply('goals', { goals: [], levelScores: [] })),
+    playStats: vi.fn(reply('playStats', { topCharts: [] })),
     existsByMeta: vi.fn((charts: { name: string }[]) =>
       Promise.resolve(charts.map((c) => c.name === 'Already On The Shelf'))
     ),
+    ownsSongs: vi.fn((songs: unknown[]) => Promise.resolve(songs.map(() => false))),
     downloadAdd: vi.fn(reply('downloadAdd', undefined)),
     catalogScan: vi.fn(() => Promise.resolve()),
     catalogScanCancel: vi.fn(() => Promise.resolve())
@@ -235,14 +246,6 @@ function unanswered(): Promise<unknown> {
   return new Promise((resolve) => waiting.push(() => resolve(undefined)))
 }
 
-const tile = (id: string): HTMLElement => {
-  const found = document.querySelector<HTMLElement>(`[data-tile="${id}"]`)
-  if (found === null) throw new Error(`no ${id} tile`)
-  return found
-}
-const tileText = (id: string): string[] =>
-  ['.t-label', '.t-value', '.t-line'].map((part) => tile(id).querySelector(part)?.textContent ?? '')
-
 /** A block of the page by its heading. Waited for, since none is drawn until the catalog answers. */
 const section = (name: RegExp): Promise<HTMLElement> => screen.findByRole('region', { name })
 
@@ -264,6 +267,8 @@ afterEach(async () => {
   settings.set(defaultSettings())
   resetRecentlyAdded()
   resetJumpBack()
+  resetGoals()
+  resetDiscover()
   resetCharterUploads()
   resetHealth()
   resetLibraryUpdates()
@@ -275,9 +280,9 @@ afterEach(async () => {
 })
 
 describe('Home before the catalog has answered', () => {
-  it('claims nothing about the library: no tiles and no first-run screen', () => {
+  it('claims nothing about the library: no lists and no first-run screen', () => {
     renderHome({ total: unanswered() })
-    expect(document.querySelector('.tiles')).toBeNull()
+    expect(document.querySelector('.lists')).toBeNull()
     expect(document.querySelector('.first-run')).toBeNull()
     expect(screen.getByRole('heading', { level: 1, name: 'Home' })).toBeTruthy()
   })
@@ -289,13 +294,13 @@ describe('Home before the catalog has answered', () => {
     })
     const note = await screen.findByText('Encore could not read the catalog.')
     expect(note.getAttribute('title')).toBe('database is locked')
-    expect(document.querySelector('.tiles')).toBeNull()
+    expect(document.querySelector('.lists')).toBeNull()
     expect(document.querySelector('.first-run')).toBeNull()
   })
 
   it('takes the count from the composition when the list failed, and says the list did', async () => {
     renderHome({ rows: new Error('database is locked') })
-    await waitFor(() => expect(tileText('library')[1]).toBe('4,000'))
+    await waitFor(() => expect(document.querySelector('.lede')?.textContent).toMatch(/4,000/))
     const region = await section(/Recently added/)
     expect(within(region).getByText('Encore could not read the catalog.')).toBeTruthy()
     expect(region.querySelector('.row')).toBeNull()
@@ -311,10 +316,10 @@ describe('Home before the catalog has answered', () => {
 })
 
 describe('Home with no library', () => {
-  it('draws one first-run screen for a library with no folder, and no tiles', async () => {
+  it('draws one first-run screen for a library with no folder, and no lists', async () => {
     const world = renderHome({ rows: [], total: 0 }, false)
     expect(await screen.findByRole('heading', { name: 'No library folder yet' })).toBeTruthy()
-    expect(document.querySelector('.tiles')).toBeNull()
+    expect(document.querySelector('.lists')).toBeNull()
     expect(document.querySelectorAll('.way')).toHaveLength(3)
 
     await fireEvent.click(screen.getByRole('button', { name: /Add a folder/ }))
@@ -410,169 +415,155 @@ describe('Home while a scan runs', () => {
   })
 })
 
-describe("Home's four tiles", () => {
-  it('prints a real number on each, with one line under it', async () => {
-    renderHome()
-    await waitFor(() => expect(tileText('storage')[1]).toBe('137 GB'))
+describe('what needs a look', () => {
+  const todo = (): string[] =>
+    [...document.querySelectorAll('.todo button')].map((b) =>
+      (b.textContent ?? '').replace(/\s+/g, ' ').trim()
+    )
 
-    expect(tileText('library')).toEqual(['Library', '4,000', '262 h of music · 143 charters'])
-    expect(tileText('health')).toEqual(['Health', '12', 'broken of 4,000 checked'])
-    expect(tileText('updates')).toEqual(['Updates', '7', 'outdated · checked 5 h ago'])
-    expect(tileText('storage')).toEqual(['Storage', '137 GB', '93 GB of it is video'])
-    expect(document.querySelectorAll('.tile')).toHaveLength(4)
-    expect(document.querySelector('.lede')?.textContent).toMatch(/4,000\s+charts ready/)
-  })
-
-  it('opens the view that owns each number', async () => {
+  it('names what is broken and what has an update, and opens Health for both', async () => {
     const world = renderHome()
-    await screen.findByText('Recently added')
-    const went: [string, string][] = [
-      ['library', 'library'],
-      ['health', 'tools'],
-      ['updates', 'tools'],
-      ['storage', 'stats']
-    ]
-    for (const [id, view] of went) {
-      await fireEvent.click(tile(id))
-      expect(world.onNavigate).toHaveBeenLastCalledWith(view)
-    }
-    expect(world.onNavigate).toHaveBeenCalledTimes(4)
+    await waitFor(() => expect(todo()).toEqual(['12 charts need fixing', '7 updates']))
+    for (const button of document.querySelectorAll('.todo button')) await fireEvent.click(button)
+    expect(world.onNavigate.mock.calls).toEqual([['tools'], ['tools']])
   })
 
-  it('colours a figure by what it says and never colours a word', async () => {
-    renderHome()
-    await waitFor(() => expect(tileText('health')[1]).toBe('12'))
-    expect(tile('health').classList.contains('warn')).toBe(true)
-    expect(tile('updates').classList.contains('accent')).toBe(true)
-    expect(tile('health').querySelector('.t-value')?.classList.contains('words')).toBe(false)
+  it('says one of each as one', async () => {
+    renderHome({ health: health({ brokenCharts: 1 }), updates: updates({ outdated: 1 }) })
+    await waitFor(() => expect(todo()).toEqual(['1 chart needs fixing', '1 update']))
   })
 
-  it('says a clean library is clean with a counted zero', async () => {
-    renderHome({ health: health({ brokenCharts: 0 }), updates: updates({ outdated: 0 }) })
-    await waitFor(() => expect(tileText('health')[1]).toBe('0'))
-    expect(tile('health').classList.contains('good')).toBe(true)
-    await waitFor(() => expect(tileText('updates')[1]).toBe('0'))
-    expect(tile('updates').classList.contains('plain')).toBe(true)
-  })
-
-  it('says in words that the library was never checked, and not zero', async () => {
-    renderHome({
-      health: health({ checkedAt: null, checkedKind: null, brokenCharts: 0, chartsChecked: 0 }),
-      updates: updates({
-        lastRunAt: null,
-        lastOutcome: null,
-        lastCompleteAt: null,
-        checked: 0,
-        outdated: 0
-      })
-    })
-    await waitFor(() => expect(tileText('health')[1]).toBe('Not checked'))
-    expect(tileText('health')[2]).toBe('No check has finished yet')
-    expect(tile('health').querySelector('.t-value')?.classList.contains('words')).toBe(true)
-    await waitFor(() => expect(tileText('updates')[1]).toBe('Not checked'))
-    expect(tileText('updates')[2]).toBe('The daily check has not run yet')
-  })
-
-  it('shows a health check that is running, with how far it has got', async () => {
-    renderHome({ health: health({ running: { kind: 'full', done: 1000, total: 4000 } }) })
-    await waitFor(() => expect(tileText('health')[2]).toBe('Checking now, 1,000 of 4,000'))
-    expect(tileText('health')[1]).toBe('12')
-    const bar = tile('health').querySelector<HTMLElement>('.t-progress span')
-    expect(bar?.style.width).toBe('25%')
-    expect(tile('library').querySelector('.t-progress')).toBeNull()
-  })
-
-  it('shows an update check that is running', async () => {
-    renderHome({
-      updates: updates({
-        running: {
-          phase: 'sweep',
-          requests: 3,
-          chartsDone: 100,
-          chartsTotal: 400,
-          waitingUntil: null
-        }
-      })
-    })
-    await waitFor(() => expect(tileText('updates')[2]).toBe('Checking now, 100 of 400'))
-  })
-
-  it('says each figure is loading, in words, while its read is out', async () => {
-    renderHome({
-      health: unanswered(),
-      updates: unanswered(),
-      storage: unanswered(),
-      composition: unanswered()
-    })
-    await screen.findByText('Recently added')
-
-    expect(tileText('library')).toEqual(['Library', '4,000', 'Adding up the music'])
-    expect(tileText('health').slice(1)).toEqual(['Loading', 'Reading the stored report'])
-    expect(tileText('updates').slice(1)).toEqual(['Loading', 'Reading the last check'])
-    expect(tileText('storage').slice(1)).toEqual(['Measuring', 'Sizing every chart, once'])
-  })
-
-  it('says a figure is unavailable when its read failed, and keeps the other three', async () => {
-    renderHome({ health: new Error('no such channel') })
-    await waitFor(() => expect(tileText('health')[1]).toBe('Unavailable'))
-    expect(tile('health').getAttribute('title')).toBe('no such channel')
-    await waitFor(() => expect(tileText('storage')[1]).toBe('137 GB'))
-    expect(tileText('updates')[1]).toBe('7')
-    expect(tileText('library')[1]).toBe('4,000')
-  })
-
-  it('treats an answer that is not the right shape as unavailable, on every tile', async () => {
-    renderHome({
-      health: { brokenCharts: 'many' },
-      updates: { outdated: 7 },
-      storage: { totalBytes: -1 },
-      composition: { chartCount: 4000 }
-    })
-    await waitFor(() => expect(tileText('health')[1]).toBe('Unavailable'))
-    await waitFor(() => expect(tileText('updates')[1]).toBe('Unavailable'))
-    await waitFor(() => expect(tileText('storage')[1]).toBe('Unavailable'))
-    await waitFor(() => expect(tileText('library')[2]).toBe('The music could not be added up'))
-    expect(tileText('library')[1]).toBe('4,000')
-  })
-
-  it('never prints a dash, a blank or a placeholder on any tile in any of those states', async () => {
-    const states: Record<string, unknown>[] = [
-      {},
-      {
-        health: unanswered(),
-        updates: unanswered(),
-        storage: unanswered(),
-        composition: unanswered()
-      },
-      {
-        health: new Error('x'),
-        updates: new Error('x'),
-        storage: new Error('x'),
-        composition: new Error('x')
-      },
-      { health: null, updates: null, storage: null, composition: null }
-    ]
-    for (const state of states) {
+  it('is not there when nothing does, or when neither could be read', async () => {
+    for (const state of [
+      { health: health({ brokenCharts: 0 }), updates: updates({ outdated: 0 }) },
+      { health: new Error('x'), updates: new Error('x') }
+    ]) {
       const world = renderHome(state)
       await screen.findByText('Recently added')
       await settled()
-      for (const id of ['library', 'health', 'updates', 'storage']) {
-        const [, value, line] = tileText(id)
-        expect(value.trim()).not.toBe('')
-        expect(line.trim()).not.toBe('')
-        expect(DASHES.some((dash) => `${value} ${line}`.includes(dash))).toBe(false)
-        expect(`${value} ${line}`).not.toMatch(/^-$|NaN|undefined|null/)
-      }
+      expect(document.querySelector('.todo')).toBeNull()
       world.unmount()
-      waiting.splice(0).forEach((release) => release())
-      await settled()
       resetHealth()
       resetLibraryUpdates()
-      resetComposition()
-      resetRecentlyAdded()
-      storage.set(null)
-      storageError.set(null)
     }
+  })
+
+  it('keeps the size of the library and of the disk off the page', async () => {
+    const world = renderHome()
+    await screen.findByText('Recently added')
+    await settled()
+    expect(world.api.catalogStorage).not.toHaveBeenCalled()
+    expect(document.querySelector('.lede')?.textContent).toMatch(/4,000\s+charts ready/)
+  })
+})
+
+describe('Goals', () => {
+  const goal = (kind: Goal['kind'], name: string, fields: Partial<Goal> = {}): Goal => ({
+    kind,
+    chart: chart(name),
+    percent: null,
+    difficulty: null,
+    next: null,
+    timesPlayed: 0,
+    lastPlayedAt: null,
+    ...fields
+  })
+
+  it('draws up to four, each with what to aim for', async () => {
+    renderHome({
+      goals: {
+        goals: [
+          goal('almost', 'One', { percent: 97, difficulty: 'Expert' }),
+          goal('stepUp', 'Two', { percent: 94, difficulty: 'Hard', next: 'Expert' }),
+          goal('again', 'Three', {
+            timesPlayed: 2,
+            lastPlayedAt: new Date(Date.now() - 100 * 24 * HOUR).toISOString()
+          }),
+          goal('harder', 'Four'),
+          goal('almost', 'Five', { percent: 96, difficulty: 'Expert' })
+        ],
+        levelScores: []
+      }
+    })
+    const region = await section(/Goals/)
+    expect([...region.querySelectorAll('.g-line')].map((el) => el.textContent)).toEqual([
+      '97% on Expert. Go for the full combo.',
+      '94% on Hard. Try it on Expert.',
+      'Played twice, but not for 3 months.',
+      'Not played yet, and a step up from your usual songs.'
+    ])
+  })
+
+  it('hands the chart to the panel when it is pressed', async () => {
+    const one = goal('almost', 'One', { percent: 97, difficulty: 'Expert' })
+    const world = renderHome({ goals: { goals: [one], levelScores: [] } })
+    await fireEvent.click(within(await section(/Goals/)).getByRole('button'))
+    expect(world.onSelectChart).toHaveBeenCalledWith({ kind: 'local', record: one.chart })
+  })
+
+  it('is not there without a score, or when the scores could not be read', async () => {
+    for (const goals of [{ goals: [], levelScores: [] }, new Error('x')]) {
+      const world = renderHome({ goals })
+      await screen.findByText('Recently added')
+      await settled()
+      expect(screen.queryByRole('region', { name: /Goals/ })).toBeNull()
+      world.unmount()
+    }
+  })
+})
+
+describe('New songs for you', () => {
+  const shelf = (id: string, ids: number[]): Shelf => ({
+    kind: 'remote',
+    id,
+    title: id,
+    charts: ids.map((n) => upload(n)),
+    source: { kind: 'artist', part: 'guitar', name: id }
+  })
+
+  it('takes a song from each of the shelves on Discover in turn, and downloads one', async () => {
+    forYou.set({
+      shelves: [shelf('a', [11, 12, 13]), shelf('b', [21, 11, 22])],
+      status: 'ready',
+      error: null
+    })
+    const world = renderHome()
+    const region = await section(/New songs for you/)
+    expect([...region.querySelectorAll('.name')].map((el) => el.textContent)).toEqual([
+      'Upload 11',
+      'Upload 21',
+      'Upload 12',
+      'Upload 13',
+      'Upload 22'
+    ])
+    await fireEvent.click(within(region).getByRole('button', { name: /^Download Upload 21/ }))
+    expect(world.api.downloadAdd).toHaveBeenCalledTimes(1)
+    await fireEvent.click(within(region).getByRole('button', { name: 'Discover more' }))
+    expect(world.onNavigate).toHaveBeenLastCalledWith('discover')
+  })
+
+  it('asks Chorus only once the uploads have answered, and gives the space back for nothing', async () => {
+    let answer: (response: Response) => void = () => {}
+    const uploads = new Promise<Response>((resolve) => (answer = resolve))
+    const world = renderHome({ songs: 'unasked', chorus: () => uploads })
+    await waitFor(() => expect(world.fetch).toHaveBeenCalledTimes(1))
+    await settled()
+    expect(get(forYou).status).toBe('idle')
+    expect(document.querySelectorAll('.pick-wait')).toHaveLength(6)
+
+    answer(chorusAnswer([]))
+    await waitFor(() => expect(get(forYou).status).toBe('ready'))
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: /New songs for you/ })).toBeNull()
+    )
+  })
+
+  it('asks for no songs once Chorus has failed to answer for the uploads', async () => {
+    // A client error, which is the one that is not tried again.
+    renderHome({ songs: 'unasked', chorus: () => chorusAnswer([], 400) })
+    await waitFor(() => expect(document.querySelector('.lists')).not.toBeNull())
+    await waitFor(() => expect(document.querySelector('.pick-wait')).toBeNull())
+    expect(get(forYou).status).toBe('idle')
   })
 })
 
@@ -699,7 +690,7 @@ describe('Jump back in', () => {
       expect(await within(region).findByText('Encore could not read the play log.')).toBeTruthy()
       expect(region.querySelector('.jump')).toBeNull()
       // The rest of the page is unharmed.
-      await waitFor(() => expect(tileText('storage')[1]).toBe('137 GB'))
+      expect(await screen.findByText('Recently added')).toBeTruthy()
       world.unmount()
       resetJumpBack()
     }
@@ -1006,13 +997,15 @@ describe('the stylesheet the measured layout rests on', () => {
     expect(style).not.toMatch(/@media[^{]*(min|max)-width/)
   })
 
-  it('puts the four tiles on one row and folds them two by two under 720px', () => {
-    expect(style).toMatch(
-      /\.tiles,\s*\.jumps\s*\{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/
-    )
-    expect(style).toMatch(
-      /@container home \(max-width: 719px\)\s*\{[^@]*\.tiles\s*\{[^}]*repeat\(2,\s*minmax\(0,\s*1fr\)\)/
-    )
+  it('keeps the songs on one row, with fewer of them where the page is narrow', () => {
+    for (const [width, columns] of [
+      ['1159px', 4],
+      ['719px', 3]
+    ]) {
+      const block = style.slice(style.indexOf(`@container home (max-width: ${width})`))
+      expect(block).toContain(`grid-template-columns: repeat(${columns}, minmax(0, 1fr))`)
+      expect(block).toContain(`:nth-child(n + ${Number(columns) + 1})`)
+    }
   })
 
   it('folds the jump cards and stacks the two lists at the widths the harness expects', () => {
@@ -1024,10 +1017,6 @@ describe('the stylesheet the measured layout rests on', () => {
     expect(style).toMatch(
       /\.j-name,[^{]*\.r-name,[^{]*\{[^}]*text-overflow:\s*ellipsis;\s*white-space:\s*nowrap/
     )
-  })
-
-  it('draws a word at a size that cannot pass for a figure', () => {
-    expect(style).toMatch(/\.t-value\.words\s*\{[^}]*font-size:\s*var\(--fs-emphasis\)/)
   })
 
   it('keeps the classes other harnesses find the page by', () => {

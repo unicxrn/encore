@@ -1,6 +1,6 @@
 import type { HealthBreakdown, HealthRow, HealthSummary } from '../../../shared/health'
 import { fixForRow, type FixActionCode } from '../../../shared/issue-fixes'
-import type { UpdateLibraryStatus, UpdateOffer } from '../../../shared/updates'
+import type { UpdateLibraryStatus } from '../../../shared/updates'
 
 /**
  * What the Health page works out from the answers main gives it, kept out of the component so
@@ -229,40 +229,4 @@ export function updateRunLine(status: UpdateLibraryStatus): string | null {
   }
   if (run.phase === 'delta') return 'Reading what changed on Chorus'
   return `Asking Chorus about ${run.chartsDone.toLocaleString()} of ${run.chartsTotal.toLocaleString()}`
-}
-
-/**
- * What queueing an offer would do, which is the whole of what the page promises about it.
- *
- * The download path never writes over a chart and never removes one (`runDownload` in
- * main/downloads/download.ts refuses a destination that exists). So an update is always a second
- * copy, and the only question is whether there is room for it:
- *
- * - `free`: the new copy lands at the destination and the old one stays where it is.
- * - `taken-self`: the old copy is at the destination, so the download would be refused.
- * - `taken-other`: something else is there, and the download would be refused the same way.
- * - `nowhere`: no library folder is configured.
- *
- * Only `free` can be queued. The other three say why and queue nothing.
- */
-export type OfferRoom = 'free' | 'taken-self' | 'taken-other' | 'nowhere'
-
-export function offerRoom(offer: UpdateOffer): OfferRoom {
-  if (offer.destination === null) return 'nowhere'
-  if (!offer.destinationTaken) return 'free'
-  return offer.destinationIsThisChart ? 'taken-self' : 'taken-other'
-}
-
-/** The one line under an offer that says where it would go and what is in the way. */
-export function offerLine(offer: UpdateOffer): string {
-  switch (offerRoom(offer)) {
-    case 'nowhere':
-      return 'No library folder is set, so there is nowhere to save it.'
-    case 'free':
-      return `Saves to ${offer.destination}. The copy you have stays where it is.`
-    case 'taken-self':
-      return `The copy you have is at ${offer.destination}, and a download never writes over a chart. Move or remove it first.`
-    case 'taken-other':
-      return `Another chart is at ${offer.destination}, and a download never writes over a chart. Move or remove it first.`
-  }
 }

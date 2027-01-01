@@ -197,6 +197,7 @@ describe('playStats', () => {
       lastPlayedAt: null,
       byInstrument: [],
       byDifficulty: [],
+      byGame: [],
       topCharts: []
     })
   })

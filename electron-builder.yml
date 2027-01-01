@@ -112,6 +112,9 @@ directories:
 # `prebuilds/<platform>-<arch>.node` for the machine it is running on, so the other seven are dead
 # weight on every install.
 #
+# `libarchive.js/src` goes too: the part of it that is used is bundled into
+# out/main/archive-worker.js, and it holds a second copy of the 1 MB libarchive.wasm in `dist`.
+#
 # Two things to know before editing those prebuild rules:
 #
 # 1. They are per-platform blocks, not a `${platform}` macro in one shared list. app-builder-lib's
@@ -159,6 +162,7 @@ win:
     - '!**/{.env,.env.*,.npmrc}'
     - '!**/.vscode{,/**/*}'
     - '!**/better-sqlite3/deps/**'
+    - '!**/libarchive.js/src{,/**/*}'
     - '!**/better-sqlite3/prebuilds/{darwin,linux,linuxmusl}-*.node'
 nsis:
   artifactName: ${name}-${version}-setup.${ext}
@@ -187,6 +191,7 @@ mac:
     - '!**/{.env,.env.*,.npmrc}'
     - '!**/.vscode{,/**/*}'
     - '!**/better-sqlite3/deps/**'
+    - '!**/libarchive.js/src{,/**/*}'
     - '!**/better-sqlite3/prebuilds/{linux,linuxmusl,win32}-*.node'
 dmg:
   artifactName: ${name}-${version}.${ext}
@@ -219,6 +224,7 @@ linux:
     - '!**/{.env,.env.*,.npmrc}'
     - '!**/.vscode{,/**/*}'
     - '!**/better-sqlite3/deps/**'
+    - '!**/libarchive.js/src{,/**/*}'
     # linuxmusl goes too. Electron's official binaries link against glibc, so an Electron
     # process that could load a musl prebuild does not exist for this app to run in.
     - '!**/better-sqlite3/prebuilds/{darwin,linuxmusl,win32}-*.node'

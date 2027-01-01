@@ -3,8 +3,7 @@ import {
   EMPTY_IMPORT_SNAPSHOT,
   IMPORT_ACCEPTS,
   IMPORT_FILE_EXTENSIONS,
-  IMPORT_NOT_YET,
-  IMPORT_UNSUPPORTED,
+  IMPORT_FORMATS,
   describeTally,
   importShapeOf,
   isImportSnapshot,
@@ -36,45 +35,40 @@ const source = (fields: Partial<ImportSource> = {}): ImportSource => ({
 })
 
 describe('importShapeOf', () => {
-  it('reads the two file shapes by extension, whatever the case', () => {
-    expect(importShapeOf('pack.zip')).toEqual({ shape: 'zip' })
-    expect(importShapeOf('PACK.ZIP')).toEqual({ shape: 'zip' })
-    expect(importShapeOf('Artist - Song (Charter).sng')).toEqual({ shape: 'sng' })
-    expect(importShapeOf('a.b.c.SnG')).toEqual({ shape: 'sng' })
-  })
-
-  it('names the archive formats it knows of and cannot open', () => {
-    expect(importShapeOf('pack.7z')).toEqual({ shape: null, unsupported: '7z' })
-    expect(importShapeOf('pack.RAR')).toEqual({ shape: null, unsupported: 'rar' })
+  it('reads a file shape by extension, whatever the case', () => {
+    expect(importShapeOf('PACK.ZIP')).toBe('zip')
+    expect(importShapeOf('pack.7z')).toBe('7z')
+    expect(importShapeOf('pack.RAR')).toBe('rar')
+    expect(importShapeOf('a.b.c.SnG')).toBe('sng')
   })
 
   it('has nothing to say about anything else', () => {
-    for (const name of ['song.mp3', 'notes.chart', 'README', 'zip', '.zip.txt', 'archive.tar.gz']) {
-      expect(importShapeOf(name)).toEqual({ shape: null, unsupported: null })
+    for (const name of [
+      'song.mp3',
+      'notes.chart',
+      'README',
+      'zip',
+      '.zip.txt',
+      'a.tar.gz',
+      'p.7z.001'
+    ]) {
+      expect(importShapeOf(name)).toBeNull()
     }
   })
 })
 
 /**
  * The sentence on the drop surface is a promise about `importShapeOf`, and the two are written
- * in different places. These hold them together: every format the sentence names is accepted,
- * and no format it turns away is named as accepted.
+ * in different places. This holds them together.
  */
 describe('what the surface says it takes', () => {
   it('names every file format an import accepts, and a folder', () => {
     for (const extension of IMPORT_FILE_EXTENSIONS) {
       expect(IMPORT_ACCEPTS).toContain(`.${extension}`)
-      expect(importShapeOf(`x.${extension}`).shape).toBe(extension)
+      expect(IMPORT_FORMATS).toContain(`.${extension}`)
+      expect(importShapeOf(`x.${extension}`)).toBe(extension)
     }
     expect(IMPORT_ACCEPTS).toContain('folder')
-  })
-
-  it('does not offer a format an import refuses, and says which ones it refuses', () => {
-    for (const extension of IMPORT_UNSUPPORTED) {
-      expect(IMPORT_ACCEPTS).not.toContain(extension)
-      expect(IMPORT_NOT_YET).toContain(`.${extension}`)
-      expect(importShapeOf(`x.${extension}`).shape).toBeNull()
-    }
   })
 })
 

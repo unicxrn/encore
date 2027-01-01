@@ -45,9 +45,28 @@ export class ScanRunner {
   /** Set by `cancel()`, read once by the `finally` of the scan it cancelled, then cleared. */
   private canceling = false
 
+  /** Set while something else is moving songs about. See `hold`. */
+  private held = false
+
   constructor(private readonly opts: ScanRunnerOptions) {}
 
+  /** Keep scans from starting until `release`. False, and nothing held, while one is running. */
+  hold(): boolean {
+    if (this.running || this.held) return false
+    this.held = true
+    return true
+  }
+
+  /** Let scans start again, and run one, since whoever held them has changed the library. */
+  release(): void {
+    if (!this.held) return
+    this.held = false
+    this.start()
+  }
+
   start(): void {
+    // Dropped and not queued: `release` starts one whatever was asked for meanwhile.
+    if (this.held) return
     if (this.running) {
       this.pendingRescan = true
       return

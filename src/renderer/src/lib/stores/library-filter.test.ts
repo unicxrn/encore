@@ -9,6 +9,7 @@ import {
   effectiveSort,
   filterChips,
   firstDirection,
+  groupPatch,
   libraryFilter,
   nextSort,
   tabCountFilter,
@@ -22,6 +23,30 @@ const state = (overrides: Partial<LibraryFilterState> = {}): LibraryFilterState 
 })
 
 const PAGE = { offset: 0, limit: 100 }
+
+describe('groups and levels', () => {
+  it('sends a level with the part it is of, and nothing when it is any', () => {
+    expect(toCatalogFilter(state({ level: 'hard', levelPart: 'drums' }), PAGE).level).toEqual({
+      part: 'drums',
+      level: 'hard'
+    })
+    expect(toCatalogFilter(state({ levelPart: 'drums' }), PAGE)).not.toHaveProperty('level')
+  })
+
+  it('names the level on a chip that takes it off, and counts it as a filter', () => {
+    const open = state({ level: 'hard', levelPart: 'drums' })
+    expect(filterChips(open)).toEqual([
+      { id: 'level', label: 'Difficulty: Hard on drums', clear: { level: '' } }
+    ])
+    expect(activeFilterCount(open)).toBe(1)
+    expect(clearedFilters({ ...open, view: 'genre' })).toMatchObject({ level: '', view: 'genre' })
+  })
+
+  it('sets the filter a group stands for', () => {
+    expect(groupPatch('artist', 'Rush')).toEqual({ artist: 'Rush' })
+    expect(groupPatch('level', 'hard')).toEqual({ level: 'hard' })
+  })
+})
 
 describe('toCatalogFilter', () => {
   it('sends only the search and the page when nothing is set', () => {

@@ -202,7 +202,7 @@ describe('CommandPalette: the pattern a screen reader is told', () => {
         document.getElementById(g.getAttribute('aria-labelledby')!)?.textContent?.trim()
       )
     ).toEqual(['Actions', 'Go to', 'Appearance', 'Encore'])
-    expect(within(groups[1]).getAllByRole('option')).toHaveLength(9)
+    expect(within(groups[1]).getAllByRole('option')).toHaveLength(10)
   })
 
   it('keeps the list and every option out of the tab order: focus is the field and only the field', async () => {
@@ -249,7 +249,7 @@ describe('CommandPalette: with nothing typed', () => {
           .querySelectorAll('kbd')
       ].map((k) => k.textContent ?? '')
     expect(caps('Go to Home')).toEqual(['Ctrl', '1'])
-    expect(caps('Go to Settings')).toEqual(['Ctrl', '9'])
+    expect(caps('Go to Settings')).toEqual(['Ctrl', ','])
     expect(caps('Show keyboard shortcuts')).toEqual(['?'])
     expect(caps('Scan library')).toEqual([])
   })

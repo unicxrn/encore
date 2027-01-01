@@ -39,7 +39,7 @@
  *   clean      1,204 charts and no findings: the all-clear.
  *   forty      Forty findings on twelve charts, with every kind of section on the page: broken,
  *              repairable, an undo, duplicates in all three tiers, three outdated charts (one
- *              with room, one whose own copy is in the way, one with two offers), missing details
+ *              losing its video, one with as many notes, one with two offers), missing details
  *              and missing assets.
  *   huge       24,000 findings on 219 charts, the reference library's shape.
  *   never      No check has ever finished and one is running.
@@ -74,6 +74,7 @@ const MIN = 60 * 1000
 
 const settings = {
   libraryFolders: [{ path: '/library', isDefault: true }],
+  waitingArtists: [],
   downloadFormat: 'sng',
   downloadConcurrency: 3,
   downloadVideos: false,
@@ -301,30 +302,19 @@ const remote = (chartId, noteCount, extra) =>
     },
     extra || {}
   )
-const offer = (r, destination, taken, self) => ({
-  remote: r,
-  download: {
-    md5: r.md5,
-    hasVideoBackground: r.hasVideoBackground,
-    meta: { name: r.name, artist: r.artist, charter: r.charter }
-  },
-  destination,
-  destinationTaken: taken,
-  destinationIsThisChart: self
-})
 const outdatedChart = (i, offers) => {
   const at = chartAt(i)
-  return Object.assign({ path: at.path, checkedAt: NOW - 180 * MIN, offers }, at.chart)
+  return Object.assign(
+    { path: at.path, checkedAt: NOW - 180 * MIN, noteCount: 2143, hasVideo: i === 2, offers },
+    at.chart
+  )
 }
 const outdated = !some
   ? []
   : [
-      outdatedChart(2, [offer(remote(71, 2140), '/library/Bring Me The Horizon - Antivist (SanicStudios) [2].sng', false, false)]),
-      outdatedChart(3, [offer(remote(72, 1876, { hasVideoBackground: true }), chartAt(3).path, true, true)]),
-      outdatedChart(1, [
-        offer(remote(73, 3311), '/library/An Artist With A Reasonably Long Name - A Very Long Chart Title Indeed, With A Subtitle (Live At Budokan) 2 (SomeCharterName).sng', false, false),
-        offer(remote(74, 3290, { modifiedTime: null }), '/library/Some Other Chart Entirely (SomeCharterName).sng', true, false)
-      ])
+      outdatedChart(2, [remote(71, 2140)]),
+      outdatedChart(3, [remote(72, 2143, { hasVideoBackground: true })]),
+      outdatedChart(1, [remote(73, 123311), remote(74, 3290, { modifiedTime: null })])
     ]
 const updates = some
   ? {
@@ -334,6 +324,7 @@ const updates = some
       checkable: chartsChecked - 4,
       checked: Math.round((chartsChecked - 4) * 0.6),
       outdated: outdated.length,
+      ignored: 1,
       due: chartsChecked - 4 - Math.round((chartsChecked - 4) * 0.6),
       running: null,
       nextAutoAt: NOW + 21 * 60 * MIN
@@ -345,6 +336,7 @@ const updates = some
       checkable: state === 'never' ? 0 : 1180,
       checked: state === 'never' ? 0 : 1180,
       outdated: 0,
+      ignored: 0,
       due: 0,
       running: null,
       nextAutoAt: null
@@ -431,6 +423,7 @@ const answers = {
   healthCheck: () => new Promise(() => {}),
   updatesLibraryStatus: () => updates,
   updatesOutdated: () => outdated,
+  updatesLast: () => [],
   updatesMarks: () => [],
   issuesLast: () => null,
   issuesFixable: () => [

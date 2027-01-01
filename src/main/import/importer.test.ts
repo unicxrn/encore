@@ -10,7 +10,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import { join, relative } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import {
   chartFiles,
   chartSng,
@@ -21,6 +21,7 @@ import {
   writeTree,
   type ChartSpec
 } from '../../../test/helpers/import-charts'
+import { buildArchiveWorker, make7z, makeRar } from '../../../test/helpers/make-packed'
 import { makeZip, text } from '../../../test/helpers/make-zip'
 import { tmpDir } from '../../../test/helpers/tmp'
 import { ENCORE_TMP_DIR } from '../../shared/constants'
@@ -62,6 +63,11 @@ interface World {
   run: (paths: string[], options?: { keepBoth?: boolean }) => Promise<ImportSource[]>
 }
 
+let archiveWorker = ''
+beforeAll(async () => {
+  archiveWorker = await buildArchiveWorker()
+})
+
 function world(
   overrides: Partial<ImporterDeps> & { format?: 'sng' | 'folder'; template?: string } = {}
 ): World {
@@ -74,6 +80,7 @@ function world(
   const { format, template, ...deps } = overrides
   const importer = new ChartImporter({
     db,
+    archiveWorker,
     settings: () => ({
       libraryFolders: [{ path: library, isDefault: true }],
       downloadFormat: format ?? 'sng',
@@ -335,6 +342,23 @@ describe('importing several charts at once', () => {
     expect(results).toHaveLength(1)
     expect(landed(w)).toEqual([ALPHA_FOLDER])
   })
+
+  it.each([
+    ['pack.7z', make7z],
+    ['pack.rar', makeRar]
+  ])('lands every chart in %s, the same charts byte for byte', async (name, make) => {
+    const w = world()
+    const source = join(w.drop, name)
+    const entries = [...chartZipEntries('One', ALPHA), ...chartZipEntries('Two', BRAVO)]
+    writeFileSync(source, make(entries.map(({ name, data }) => ({ name: String(name), data }))))
+    const [result] = await w.run([source])
+    expect(result).toMatchObject({ status: 'done' })
+    expect(codes(result)).toEqual(['imported', 'imported'])
+    expect(readdirSync(w.library)).toEqual(expect.arrayContaining([ALPHA_FOLDER, BRAVO_FOLDER]))
+    for (const { name, data } of chartZipEntries('', ALPHA)) {
+      expect(readFileSync(join(w.library, ALPHA_FOLDER, String(name)))).toEqual(Buffer.from(data!))
+    }
+  })
 })
 
 /**
@@ -421,7 +445,7 @@ describe('importing a hostile archive', () => {
     const w = world({ limits: { maxEntries: 20 } })
     await expectRefused(
       makeZip(Array.from({ length: 21 }, (_, i) => ({ name: `f${i}.txt` }))),
-      /holds 21 entries/,
+      /holds more than 20 entries/,
       w
     )
   })
@@ -508,20 +532,17 @@ describe('importing something with no chart in it', () => {
     expectNothingLanded(w)
   })
 
-  it('says which formats it takes, and names 7-Zip for the ones that need it', async () => {
+  it('says which formats it takes, and when a file is not what it is called', async () => {
     const w = world()
-    const sevenZip = join(w.drop, 'pack.7z')
-    const rar = join(w.drop, 'pack.RAR')
-    const other = join(w.drop, 'song.mp3')
-    for (const path of [sevenZip, rar, other]) writeFileSync(path, 'x')
-    const results = await w.run([sevenZip, rar, other])
+    const names = ['pack.7z', 'pack.RAR', 'song.mp3']
+    const paths = names.map((name) => join(w.drop, name))
+    for (const path of paths) writeFileSync(path, 'x')
+    const results = await w.run(paths)
     expect(results.map((r) => r.status)).toEqual(['refused', 'refused', 'refused'])
-    expect(results[0].message).toBe(
-      'Encore cannot open .7z archives. Unpack it first and drop the folder it makes.'
-    )
-    expect(results[1].message).toMatch(/cannot open \.rar archives/)
+    expect(results[0].message).toBe('It is not a .7z or .rar archive.')
+    expect(results[1].message).toBe('It is not a .7z or .rar archive.')
     expect(results[2].message).toBe(
-      'Encore imports a chart folder, a .sng file or a .zip archive, and this is none of those.'
+      'Encore imports a chart folder, or a .sng, .zip, .7z or .rar file, and this is none of those.'
     )
     expectNothingLanded(w)
   })
@@ -826,6 +847,7 @@ describe('when there is nowhere to import to', () => {
     const w = world()
     const importer = new ChartImporter({
       db: w.db,
+      archiveWorker,
       settings: () => ({
         libraryFolders: [
           { path: other, isDefault: false },

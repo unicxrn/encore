@@ -66,6 +66,7 @@ fs.writeFileSync(
 // The game path is deliberately long and holds a space, because the failure note prints it back.
 const settings = {
   libraryFolders: [{ path: '/home/someone/.clonehero/Songs', isDefault: true }],
+  waitingArtists: [],
   downloadFormat: 'sng',
   downloadConcurrency: 3,
   downloadVideos: false,

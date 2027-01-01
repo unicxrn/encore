@@ -3,6 +3,7 @@
   import Assets from './lib/components/Assets.svelte'
   import Browse from './lib/components/Browse.svelte'
   import Detail from './lib/components/Detail.svelte'
+  import Discover from './lib/components/Discover.svelte'
   import Duplicates from './lib/components/Duplicates.svelte'
   import MetadataEditor from './lib/components/MetadataEditor.svelte'
   import ErrorFallback from './lib/components/ErrorFallback.svelte'
@@ -43,6 +44,7 @@
     openWhatsNew,
     whatsNew
   } from './lib/stores/whats-new'
+  import { checkWaiting } from './lib/stores/discover'
   import { initDownloads } from './lib/stores/downloads'
   import { initScan, scanProgress, startScan } from './lib/stores/scan'
   import { initAssets } from './lib/stores/assets'
@@ -146,6 +148,7 @@
   // nowhere in the interface. Duplicates has no sidebar row and is named by its own heading.
   const VIEW_NAMES: Record<ViewId, string> = {
     home: 'Home',
+    discover: 'Discover',
     browse: 'Explore',
     library: 'Library',
     setlists: 'Setlists',
@@ -552,7 +555,10 @@
     // Swallowed here, and only here: the failure has a screen of its own now (`settingsError`,
     // rendered below), and leaving the rejection unhandled would put a BACKGROUND ERROR strip
     // about it behind that screen, to appear later if a Try again succeeded.
-    void initSettings().catch(() => {})
+    //
+    // The waiting list is read off the settings, so it is asked about once they are in. It sends
+    // nothing at all for somebody waiting for nobody.
+    void initSettings().then(checkWaiting, () => {})
     const offDownloads = initDownloads()
     const offScan = initScan()
     const offAssets = initAssets()
@@ -796,6 +802,12 @@
                    width where there is no panel to fill. -->
                 <Home onNavigate={(id) => (view = id)} onSelectChart={selectChart} />
               {/if}
+            {:else if view === 'discover'}
+              <Discover
+                onSelectChart={selectChart}
+                onNavigate={goTo}
+                openChartId={openRemoteChartId}
+              />
             {:else if view === 'browse'}
               <!-- Explore has one way out of a row and it does not navigate: the panel is where a
                  result lands. Nothing here opens the chart page, which is why Browse is handed

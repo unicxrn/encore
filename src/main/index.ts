@@ -17,7 +17,7 @@ import {
   setlistName,
   SETLIST_NAME_MAX
 } from '../shared/setlists'
-import type { ChartRecord } from '../shared/schemas'
+import type { ChartRecord, DownloadInput, VersionTarget } from '../shared/schemas'
 import { isUnderLibrary } from './assets/library-guard'
 import { sweepOrphanArt } from './catalog/art-cache'
 import { readChartFiles } from './catalog/chart-files'
@@ -41,13 +41,16 @@ import {
   renameSetlist,
   setSetlistEntry
 } from './catalog/setlists'
+import { availableGames, gameFolders, sendSetlist, type GameFolders } from './game/setlist-files'
 import {
+  catalogGroups,
   chartFacets,
   chartsByMeta,
   chartsExistByMeta,
   countCharts,
   getChartByPath,
-  queryCharts
+  queryCharts,
+  songsOwned
 } from './catalog/queries'
 import { ScanRunner } from './catalog/scan-runner'
 import { cancelLibraryScan, scanChart, scanLibrary, type ScanSummary } from './catalog/scanner'
@@ -58,6 +61,7 @@ import {
   inspectScoreFolder,
   resolveScoreDataPaths,
   scoreFolderOverride,
+  scoreStatsCandidates,
   scoreStatsPath
 } from './play/location'
 import { chartPlaySummaries, countPlays, playInsights, playStats, recordPlay } from './play/store'
@@ -68,7 +72,10 @@ import {
   lifetimeTotals
 } from './play/score-store'
 import { ScoreFileWatcher } from './play/score-watcher'
+import { TidyRunner } from './library/tidy-runner'
+import { playGoals } from './play/goals'
 import { PlayWatcher } from './play/watcher'
+import { YargScoreWatcher } from './play/yarg-import'
 import { runDownload } from './downloads/download'
 import { DownloadManager } from './downloads/manager'
 import { sweepTmpDir } from './downloads/sweep'
@@ -79,7 +86,7 @@ import { GAME_PATH_KEY } from '../shared/game-launch'
 import { inspectGameExecutable } from './game/executable'
 import { launchConfiguredGame } from './game/launch'
 import { locateFfmpeg, type FfmpegLocation } from './ffmpeg/locate'
-import { backupStoreBytes, clearBackups, listBackups } from './issues/backup-store'
+import { backupMover, backupStoreBytes, clearBackups, listBackups } from './issues/backup-store'
 import { cancelFix, fixableCodes, runFix, type VideoConverter } from './issues/fix'
 import { restoreBackup } from './issues/restore'
 import { registerIpc } from './ipc'
@@ -87,7 +94,15 @@ import { AppUpdateService } from './app-update/service'
 import { detectUpdateTarget } from './app-update/target'
 import { UpdateService } from './updates/service'
 import { LibraryUpdateCheck } from './updates/library'
-import { outdatedCharts, updateMarks } from './updates/library-store'
+import { applyVersion, recordVersion } from './updates/apply'
+import {
+  forgetIgnoredOffers,
+  ignoreOffers,
+  outdatedCharts,
+  storedOffer,
+  updateMarks,
+  writeVerdicts
+} from './updates/library-store'
 import { loadSettings, saveSettings } from './settings'
 import { windowAppearance } from './window-appearance'
 import type { JobProgress } from './shared-types'
@@ -123,6 +138,15 @@ function ffmpegUnavailableReason(location: FfmpegLocation): string | null {
   return location.reason === 'missing-encoders'
     ? 'The ffmpeg on this system cannot encode VP8 or Vorbis, which Clone Hero needs. Encore can install its own copy, which can.'
     : 'Converting a video needs ffmpeg, which is not installed. Encore can download and verify its own copy.'
+}
+
+/** Where Chorus serves an upload, without its video when Settings says not to fetch those. */
+function chartFileUrl(
+  upload: { md5: string; hasVideoBackground: boolean },
+  withVideo: boolean
+): string {
+  const variant = upload.hasVideoBackground && !withVideo ? '_novideo' : ''
+  return `${ENCHOR_FILES_URL}/${upload.md5}${variant}.sng`
 }
 
 /**
@@ -320,7 +344,9 @@ function requireSetlistEntry(req: {
 function wireIpc(): {
   db: CatalogDb
   watcher: LibraryWatcher
+  tidy: TidyRunner
   plays: PlayWatcher
+  yargScores: YargScoreWatcher
   scoreFiles: ScoreFileWatcher
   appUpdates: AppUpdateService
   health: HealthRunner
@@ -368,6 +394,8 @@ function wireIpc(): {
             // Unawaited: the scan is finished and its runner must be free to start the next
             // one. The check reads only what this scan touched, and never rejects.
             void health.afterScan(summary)
+            // A song that has just arrived may already have been played in YARG.
+            void yargScores.refresh()
           })
       )
     },
@@ -393,6 +421,8 @@ function wireIpc(): {
   const manager = new DownloadManager({
     concurrency: loadSettings(settingsPath).downloadConcurrency,
     runner: (input, onProgress, signal) => {
+      const { version } = input
+      if (version !== undefined) return takeVersion({ ...input, version }, onProgress, signal)
       const settings = loadSettings(settingsPath)
       const dest = settings.libraryFolders.find((f) => f.isDefault) ?? settings.libraryFolders[0]
       if (!dest) return Promise.reject(new Error('No library folder configured'))
@@ -413,7 +443,77 @@ function wireIpc(): {
   })
   manager.onUpdate((items) => send(IPC.evDownloadUpdate, items))
 
+  /**
+   * The names downloads in flight will land on. A download decides its destination when it
+   * starts and renames over it when it finishes, so anything else that took the same name in
+   * between would be replaced without a word.
+   */
+  const namesInFlight = (exceptMd5?: string): string[] => {
+    const format = loadSettings(settingsPath).downloadFormat
+    return manager
+      .list()
+      .filter((item) => item.status === 'queued' || item.status === 'running')
+      .filter((item) => item.md5 !== exceptMd5)
+      .map((item) => {
+        const shape = item.version?.chartType ?? format
+        return `${item.folderName}${shape === 'sng' ? '.sng' : ''}`
+      })
+  }
+
+  /**
+   * Take a version of a chart from Chorus and bring everything that describes the chart along.
+   *
+   * What follows the move must not undo its success: by then the chart is on disk and verified,
+   * and the watcher's scan will index it whatever happens here.
+   */
+  const takeVersion = async (
+    input: DownloadInput & { version: VersionTarget },
+    onProgress: (p: JobProgress) => void,
+    signal: AbortSignal
+  ): Promise<string> => {
+    const before = getChartByPath(db, input.version.path)
+    const landed = await applyVersion(
+      input,
+      {
+        libraryFolders: loadSettings(settingsPath).libraryFolders,
+        trash: (target) => shell.trashItem(target),
+        reserved: new Set(namesInFlight(input.md5).map((name) => name.toLowerCase()))
+      },
+      onProgress,
+      signal
+    )
+    try {
+      const art = { dir: artDir, encode: encodeAlbumArt }
+      const verdict = await recordVersion(db, input.version, before, landed, art, Date.now())
+      if (verdict !== null) updateService.record(verdict)
+      // What the report says about this path is about the copy in the Trash.
+      if (input.version.how === 'replace') health.forgetChart(input.version.path)
+    } catch (err) {
+      console.error(`Indexing the new version at ${landed} failed:`, err)
+    }
+    send(IPC.evUpdatesLibrary, libraryUpdates.status())
+    return landed
+  }
+
   const watcher = new LibraryWatcher({ onChange: runScan })
+
+  // One for the life of the app: it reads each manifest once.
+  const moveBackups = backupMover(fixBackupDir())
+  const tidy = new TidyRunner({
+    deps: () => ({ db, libraryFolders: loadSettings(settingsPath).libraryFolders, moveBackups }),
+    scanner,
+    watcher,
+    busy: () => {
+      if (manager.list().some((item) => item.status === 'queued' || item.status === 'running')) {
+        return 'Encore is still downloading songs. Try again when it is done.'
+      }
+      if (health.summary().running !== null) {
+        return 'Encore is still checking the library. Try again when it is done.'
+      }
+      return null
+    },
+    onProgress: (progress) => send(IPC.evTidy, progress)
+  })
 
   /**
    * Clone Hero's play data, watched wherever this platform keeps it.
@@ -432,6 +532,21 @@ function wireIpc(): {
     path: scoreStatsPath(homedir(), process.platform, existsSync, app.getPath('documents')),
     record: (play) => recordPlay(db, play),
     onPlay: () => send(IPC.evPlayRecorded, undefined)
+  })
+
+  // Asked again on every call: a game installed while Encore is open is then found without a
+  // restart, and it costs a handful of existence checks.
+  const findGameFolders = (): GameFolders =>
+    gameFolders(
+      scoreStatsCandidates(homedir(), process.platform, app.getPath('documents')),
+      homedir(),
+      process.platform
+    )
+
+  const yargScores = new YargScoreWatcher({
+    db,
+    builds: () => findGameFolders().yarg,
+    onImport: () => send(IPC.evPlayRecorded, undefined)
   })
 
   /**
@@ -679,7 +794,13 @@ function wireIpc(): {
     queryCharts: (f) => queryCharts(db, f),
     countCharts: (f) => countCharts(db, f),
     chartsExistByMeta: (keys) => chartsExistByMeta(db, keys),
+    songsOwned: (songs) => songsOwned(db, songs),
     chartFacets: () => chartFacets(db),
+    tidyPlan: (keepFolders) => tidy.plan(keepFolders),
+    tidyRun: (id) => tidy.run(id),
+    tidyUndo: () => tidy.undo(),
+    tidyStop: () => tidy.stop(),
+    catalogGroups: (request) => catalogGroups(db, request),
     listFavourites: () => listFavourites(db),
     // Normalised here rather than in the renderer, so the row stored is the same row whichever
     // screen the heart was pressed on: Explore hands over the raw `song.ini` text a chart from
@@ -711,6 +832,12 @@ function wireIpc(): {
     setlistCharts: (req) => {
       const list = listSetlists(db).find((l) => l.id === req.id)
       return list === undefined ? [] : chartsByMeta(db, list.entries)
+    },
+    setlistGames: () => availableGames(findGameFolders()),
+    sendSetlist: async (req) => {
+      const list = listSetlists(db).find((l) => l.id === req.id)
+      if (list === undefined) throw new Error('That setlist no longer exists.')
+      return sendSetlist(db, findGameFolders(), req.game, list, chartsByMeta(db, list.entries))
     },
     // Rows that are no real copy are taken out and sizes added on top of the query rather than inside it: the report
     // itself never touches the filesystem. See removable-copies.ts and chart-size.ts.
@@ -786,9 +913,7 @@ function wireIpc(): {
       const settings = loadSettings(settingsPath)
       return manager.add({
         md5: r.md5,
-        url: `${ENCHOR_FILES_URL}/${r.md5}${
-          r.hasVideoBackground && !settings.downloadVideos ? '_novideo' : ''
-        }.sng`,
+        url: chartFileUrl(r, settings.downloadVideos),
         folderName: resolveChartFolderName(settings.chartFolderName, r.meta)
       })
     },
@@ -979,7 +1104,19 @@ function wireIpc(): {
     // Update checking. Rows come from the catalog at call time so a rescan since the last sweep
     // is picked up, and an empty `paths` means the whole library, the same "no payload means
     // everything" shape the issue scan uses.
-    checkUpdates: (paths) => updateService.check(paths),
+    // What Chorus answered is stored as well as returned, because the chart page offers to take
+    // a version and `applyUpdate` only takes one the store holds. `unknown` is not stored: it is
+    // also what a lookup that failed comes back as.
+    checkUpdates: async (paths) => {
+      const summary = await updateService.check(paths)
+      writeVerdicts(
+        db,
+        summary.verdicts.filter((v) => v.kind !== 'unknown'),
+        Date.now()
+      )
+      send(IPC.evUpdatesLibrary, libraryUpdates.status())
+      return summary
+    },
     lastUpdates: () => updateService.lastResults(),
     cancelUpdateCheck: () => updateService.cancel(),
     // One fix, on one chart. The invariant lives in applyFix: the chart is re-scanned afterwards
@@ -1091,6 +1228,7 @@ function wireIpc(): {
     playSummaries: (checksums) => chartPlaySummaries(db, checksums),
     playStats: () => playStats(db),
     playInsights: () => playInsights(db),
+    playGoals: () => playGoals(db),
     // The lifetime read, gated the same way and for the same reason: `available` has to mean
     // "there is something to show", so it is a count of imported charts and not the existence of
     // a file. A Clone Hero that has never recorded a score has both files and nothing in them.
@@ -1138,20 +1276,12 @@ function wireIpc(): {
     // already current by then, and that rescan's terminal event is what the views redraw on.
     ...chartImportHandlers({
       db,
+      archiveWorker: join(__dirname, 'archive-worker.js'),
       // Read per batch, like every writer's library folders.
       settings: () => loadSettings(settingsPath),
       art: { dir: artDir, encode: encodeAlbumArt },
       onUpdate: (snapshot) => send(IPC.evImportUpdate, snapshot),
-      // The names downloads in flight will land on. A download decides its destination when it
-      // starts and renames over it when it finishes, so an import that took the same name in
-      // between would be replaced without a word.
-      reservedNames: () => {
-        const extension = loadSettings(settingsPath).downloadFormat === 'sng' ? '.sng' : ''
-        return manager
-          .list()
-          .filter((item) => item.status === 'queued' || item.status === 'running')
-          .map((item) => `${item.folderName}${extension}`)
-      },
+      reservedNames: () => namesInFlight(),
       // Two dialogs, because only macOS has one that offers files and folders together. Both
       // allow several at once, and both attach to the calling window as pickFolder's does.
       showPicker: async (kind, sender) => {
@@ -1184,29 +1314,40 @@ function wireIpc(): {
     updateLibraryStatus: () => libraryUpdates.status(),
     checkLibraryUpdates: ({ full }) => libraryUpdates.check({ auto: false, full }),
     cancelLibraryUpdateCheck: () => libraryUpdates.cancel(),
-    // Settings are read per call, because every offer says where the download path would put
-    // it and whether that place is taken, and all three inputs to that are settings the user
-    // can change: the default library folder, the folder-name pattern and the format. The rule
-    // itself is `offerFor`, written beside the store so it can be tested without Electron.
-    outdatedCharts: () => {
+    outdatedCharts: () => outdatedCharts(db),
+    updateMarks: (paths) => updateMarks(db, paths),
+    applyUpdate: ({ path, md5, how }) => {
+      const offer = storedOffer(db, path, md5)
+      if (offer === null) {
+        throw new Error('That version is no longer on offer for this chart. Check again.')
+      }
+      const { local, remote } = offer
       const settings = loadSettings(settingsPath)
-      const dest = settings.libraryFolders.find((f) => f.isDefault) ?? settings.libraryFolders[0]
-      return outdatedCharts(
-        db,
-        dest === undefined
-          ? null
-          : {
-              destDir: dest.path,
-              format: settings.downloadFormat,
-              folderName: settings.chartFolderName
-            },
-        existsSync
-      )
+      const { name, artist, charter } = remote
+      manager.addAgain({
+        md5: remote.md5,
+        url: chartFileUrl(remote, settings.downloadVideos),
+        folderName: resolveChartFolderName(settings.chartFolderName, { name, artist, charter }),
+        version: {
+          path: local.path,
+          chartType: local.chartType,
+          how,
+          localHash: local.chartHash,
+          remoteHash: remote.chartHash
+        }
+      })
     },
-    updateMarks: (paths) => updateMarks(db, paths)
+    ignoreUpdate: (path) => {
+      ignoreOffers(db, path, Date.now())
+      return libraryUpdates.status()
+    },
+    unignoreUpdates: () => {
+      forgetIgnoredOffers(db)
+      return libraryUpdates.status()
+    }
   })
 
-  return { db, watcher, plays, scoreFiles, appUpdates, health, libraryUpdates }
+  return { db, watcher, plays, yargScores, scoreFiles, appUpdates, health, libraryUpdates, tidy }
 }
 
 function bootstrap(): void {
@@ -1237,7 +1378,8 @@ function bootstrap(): void {
     // failures for the covers on its first paint, and nothing retries them.
     registerArtProtocol(artCacheDir())
 
-    const { db, watcher, plays, scoreFiles, appUpdates, health, libraryUpdates } = wireIpc()
+    const { db, watcher, plays, yargScores, scoreFiles, appUpdates, health, libraryUpdates, tidy } =
+      wireIpc()
     // Start the library watcher with the current folder paths.
     const initialFolders = loadSettings(
       join(app.getPath('userData'), 'settings.json')
@@ -1259,6 +1401,9 @@ function bootstrap(): void {
     void scoreFiles.start().catch((err: unknown) => {
       console.error('ScoreFileWatcher start failed:', err)
     })
+    void yargScores.start().catch((err: unknown) => {
+      console.error('YargScoreWatcher start failed:', err)
+    })
     // Close on clean exit so WAL checkpoints back into the main db file.
     app.on('will-quit', () => {
       clearTimeout(healthAtLaunch)
@@ -1268,6 +1413,10 @@ function bootstrap(): void {
       // makes stopping them here safe: the next launch picks up the charts they did not reach.
       health.cancel()
       libraryUpdates.cancel()
+      // The song being moved is finished or put back, and none is started after it.
+      tidy.stop()
+      // Before the database closes, so an import between two songs does not write into it after.
+      void yargScores.stop()
       db.close()
       void watcher.stop()
       void plays.stop()

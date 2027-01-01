@@ -14,11 +14,11 @@ import type {
 } from '../../../../shared/health'
 import { fixForRow, VIDEO_CONVERSION_SECONDS } from '../../../../shared/issue-fixes'
 import { explainIssue } from '../../../../shared/issue-labels'
-import type { CatalogFilter, ChartRecord, QueuedDownload } from '../../../../shared/schemas'
+import type { CatalogFilter, ChartRecord } from '../../../../shared/schemas'
 import type {
   OutdatedChart,
   UpdateLibraryStatus,
-  UpdateOffer,
+  RemoteChart,
   UpdateRunOutcome
 } from '../../../../shared/updates'
 import { assetJobs } from '../stores/assets'
@@ -116,38 +116,29 @@ const status = (fields: Partial<UpdateLibraryStatus> = {}): UpdateLibraryStatus 
   checkable: 8,
   checked: 8,
   outdated: 0,
+  ignored: 0,
   due: 0,
   running: null,
   nextAutoAt: null,
   ...fields
 })
 
-const offer = (md5Char: string, fields: Partial<UpdateOffer> = {}): UpdateOffer => ({
-  remote: {
-    chartId: 1,
-    name: 'YYZ',
-    artist: 'Rush',
-    charter: 'Ann',
-    chartHash: 'h',
-    md5: md5Char.repeat(32),
-    modifiedTime: '2026-12-12T00:00:00.000Z',
-    tempoMapHash: null,
-    noteCount: 2140,
-    hasVideoBackground: false
-  },
-  download: {
-    md5: md5Char.repeat(32),
-    hasVideoBackground: false,
-    meta: { name: 'YYZ', artist: 'Rush', charter: 'Ann' }
-  },
-  destination: '/library/Rush - YYZ (Ann) [2].sng',
-  destinationTaken: false,
-  destinationIsThisChart: false,
+const offer = (md5Char: string, fields: Partial<RemoteChart> = {}): RemoteChart => ({
+  chartId: 1,
+  name: 'YYZ',
+  artist: 'Rush',
+  charter: 'Ann',
+  chartHash: 'h',
+  md5: md5Char.repeat(32),
+  modifiedTime: '2026-12-12T00:00:00.000Z',
+  tempoMapHash: null,
+  noteCount: 2140,
+  hasVideoBackground: false,
   ...fields
 })
 
 const outdatedChart = (
-  offers: UpdateOffer[],
+  offers: RemoteChart[],
   path = '/library/Rush - YYZ (Ann).sng'
 ): OutdatedChart => ({
   path,
@@ -156,6 +147,8 @@ const outdatedChart = (
   artist: 'Rush',
   charter: 'Ann',
   albumArtMd5: null,
+  noteCount: 2143,
+  hasVideo: false,
   checkedAt: NOW,
   offers
 })
@@ -206,6 +199,7 @@ class World {
   fixAnswer: ((row: ChartIssueRow) => Promise<ChartIssueRow[]>) | null = null
   restoreAnswer: ((id: string) => Promise<unknown>) | null = null
   checkAnswer: (() => Promise<unknown>) | null = null
+  applyAnswer: (() => Promise<unknown>) | null = null
   updatesCheckAnswer: (() => Promise<unknown>) | null = null
   downloadAnswer: (() => Promise<unknown>) | null = null
   removeAnswer: ((path: string) => Promise<unknown>) | null = null
@@ -226,6 +220,9 @@ class World {
     healthCheck: vi.fn(),
     backupsRestore: vi.fn<(id: string) => void>(),
     updatesOutdated: vi.fn(),
+    updatesApply: vi.fn(),
+    updatesIgnore: vi.fn(),
+    updatesUnignore: vi.fn(),
     updatesLibraryCheck: vi.fn<(full: boolean) => void>(),
     updatesLibraryCancel: vi.fn(),
     downloadAdd: vi.fn<(request: unknown) => void>(),
@@ -407,6 +404,24 @@ class World {
         this.calls.updatesLibraryCancel()
         return answer(undefined)
       },
+      updatesApply: (req: unknown) => {
+        this.calls.updatesApply(req)
+        return this.applyAnswer?.() ?? answer(undefined)
+      },
+      updatesIgnore: (path: string) => {
+        this.calls.updatesIgnore(path)
+        this.outdated = (this.outdated as OutdatedChart[]).filter((c) => c.path !== path)
+        return answer({
+          ...(this.updates as UpdateLibraryStatus),
+          outdated: (this.outdated as OutdatedChart[]).length,
+          ignored: 1
+        })
+      },
+      updatesUnignore: () => {
+        this.calls.updatesUnignore()
+        return answer(this.updates)
+      },
+      updatesLast: () => answer([]),
       onUpdatesLibrary: (listener: (status: unknown) => void) => {
         this.updatesListener = listener
         return () => (this.updatesListener = null)
@@ -1347,7 +1362,9 @@ describe('Health: outdated charts', () => {
 
     container = await shown(new World())
     await waitFor(() => expect(tileCount(container, 'outdated')).toBe('0'))
-    expect(within(tile(container, 'outdated')).getByText('No other version on Chorus')).toBeTruthy()
+    expect(
+      within(tile(container, 'outdated')).getByText('Nothing different on Chorus')
+    ).toBeTruthy()
   })
 
   it('reads the list only when the section is opened', async () => {
@@ -1464,172 +1481,72 @@ describe('Health: outdated charts', () => {
     expect(world.calls.updatesLibraryCheck).toHaveBeenCalledWith(false)
   })
 
-  it('queues exactly what main offered, and says the old copy stays', async () => {
+  async function withOffers(offers = [offer('a')]): Promise<[World, HTMLElement]> {
     const world = new World()
-    const free = offer('a')
     world.updates = status({ outdated: 1 })
-    world.outdated = [outdatedChart([free])]
+    world.outdated = [outdatedChart(offers)]
     const container = await outdatedOpen(world)
     await screen.findByText('YYZ', { selector: '.name' })
+    return [world, container]
+  }
 
-    expect(
-      screen.getByText(
-        /An update is a second copy, saved beside the one you have\. Nothing is replaced or\s+removed\./
-      )
-    ).toBeTruthy()
-    expect(screen.getByText('2,140 notes · modified 2026-12-12')).toBeTruthy()
-    expect(
-      screen.getByText(
-        'Saves to /library/Rush - YYZ (Ann) [2].sng. The copy you have stays where it is.'
-      )
-    ).toBeTruthy()
-    expect(container.querySelector('.offer')!.getAttribute('data-room')).toBe('free')
-
-    await fireEvent.click(
-      screen.getByRole('button', { name: /^Update YYZ: download the version with/ })
-    )
-    expect(world.calls.downloadAdd).toHaveBeenCalledTimes(1)
-    expect(world.calls.downloadAdd.mock.calls[0][0]).toEqual(free.download)
-    // Queued, and the button with it: a second press would be a second download.
-    expect(await screen.findByText('Queued')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: /^Update YYZ/ })).toBeNull()
+  it('says on the page, and not on a hover, what the list is based on', async () => {
+    const [, container] = await withOffers()
+    const said = container.querySelector('.explain')!.textContent!.replace(/\s+/g, ' ')
+    expect(said).toContain('no longer has the exact version you have')
+    expect(said).toContain('does not say which is newer')
   })
 
-  it('follows the download it queued', async () => {
-    const world = new World()
-    world.updates = status({ outdated: 1 })
-    world.outdated = [outdatedChart([offer('a')])]
-    await outdatedOpen(world)
-    await screen.findByText('YYZ', { selector: '.name' })
+  it('asks before it replaces, and names only the chart and the upload', async () => {
+    const [world] = await withOffers()
+    await fireEvent.click(screen.getByRole('button', { name: /^Replace mine: YYZ/ }))
+    expect(world.calls.updatesApply).not.toHaveBeenCalled()
+    expect(screen.getByText(/goes to the system Trash/)).toBeTruthy()
 
-    const job = (fields: Partial<QueuedDownload>): QueuedDownload => ({
+    await fireEvent.click(screen.getByRole('button', { name: 'Replace' }))
+    expect(world.calls.updatesApply).toHaveBeenCalledExactlyOnceWith({
+      path: '/library/Rush - YYZ (Ann).sng',
       md5: 'a'.repeat(32),
-      url: '',
-      folderName: 'x',
-      status: 'running',
-      percent: 40,
-      message: null,
-      finalPath: null,
-      ...fields
+      how: 'replace'
     })
-    downloads.set([job({})])
-    expect(await screen.findByText('Downloading 40%')).toBeTruthy()
-    downloads.set([job({ status: 'error', message: 'This chart is already in your library' })])
-    expect(await screen.findByText('Failed: This chart is already in your library')).toBeTruthy()
-    downloads.set([job({ status: 'done' })])
-    expect(await screen.findByText('Downloaded')).toBeTruthy()
   })
 
-  it('says so on the offer when the download could not be queued', async () => {
-    const world = new World()
-    world.updates = status({ outdated: 1 })
-    world.outdated = [outdatedChart([offer('a')])]
-    world.downloadAnswer = () => Promise.reject(new Error('No library folder'))
-    await outdatedOpen(world)
-
-    await fireEvent.click(await screen.findByRole('button', { name: /^Update YYZ/ }))
-    expect(await screen.findByText('No library folder')).toBeTruthy()
-    expect(screen.queryByText('Queued')).toBeNull()
-  })
-
-  it('offers no download where the old copy is in the way, and says what is', async () => {
-    const world = new World()
-    const taken = offer('b', {
-      destination: '/library/Rush - YYZ (Ann).sng',
-      destinationTaken: true,
-      destinationIsThisChart: true
-    })
-    world.updates = status({ outdated: 1 })
-    world.outdated = [outdatedChart([taken])]
-    const container = await outdatedOpen(world)
-    await screen.findByText('YYZ', { selector: '.name' })
-
-    expect(container.querySelector('.offer')!.getAttribute('data-room')).toBe('taken-self')
+  it('says what became of a version once its row is gone', async () => {
+    await withOffers()
+    downloads.set([
+      {
+        md5: 'a'.repeat(32),
+        url: '',
+        folderName: 'Rush - YYZ (Ann)',
+        status: 'done',
+        percent: 100,
+        message: null,
+        finalPath: '/library/Rush - YYZ (Ann).sng',
+        version: {
+          path: '/library/Rush - YYZ (Ann).sng',
+          chartType: 'sng',
+          how: 'replace',
+          localHash: 'l',
+          remoteHash: 'h'
+        }
+      }
+    ])
     expect(
-      screen.getByText(
-        'The copy you have is at /library/Rush - YYZ (Ann).sng, and a download never writes over a chart. Move or remove it first.'
-      )
+      await screen.findByText('Replaced Rush - YYZ (Ann). Your old copy is in the Trash.')
     ).toBeTruthy()
-    // No way to start it from here: nothing on this page writes over a chart.
-    expect(screen.queryByRole('button', { name: /^Update/ })).toBeNull()
-    expect(world.calls.downloadAdd).not.toHaveBeenCalled()
+  })
 
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Show in folder: /library/Rush - YYZ (Ann).sng' })
+  it('ignores a chart, says one is ignored, and lists it again', async () => {
+    const [world, container] = await withOffers()
+    await fireEvent.click(screen.getByRole('button', { name: 'Ignore: YYZ' }))
+    expect(world.calls.updatesIgnore).toHaveBeenCalledExactlyOnceWith(
+      '/library/Rush - YYZ (Ann).sng'
     )
-    expect(world.calls.chartReveal).toHaveBeenCalledWith('/library/Rush - YYZ (Ann).sng')
+    await waitFor(() => expect(tileCount(container, 'outdated')).toBe('0'))
+    expect(await screen.findByText(/1 chart ignored\./)).toBeTruthy()
 
-    // Once the copy has been moved, looking again is what finds the room.
-    world.outdated = [outdatedChart([offer('b')])]
-    await fireEvent.click(screen.getByRole('button', { name: 'Look again' }))
-    expect(await screen.findByRole('button', { name: /^Update YYZ/ })).toBeTruthy()
-    expect(world.calls.downloadAdd).not.toHaveBeenCalled()
-  })
-
-  it('tells another chart in the way from the old copy, and no library from both', async () => {
-    const world = new World()
-    world.updates = status({ outdated: 2 })
-    world.outdated = [
-      outdatedChart([offer('c', { destination: '/library/Other.sng', destinationTaken: true })]),
-      outdatedChart([offer('d', { destination: null })], '/library/second.sng')
-    ]
-    const container = await outdatedOpen(world)
-    await waitFor(() => expect(container.querySelectorAll('.offer')).toHaveLength(2))
-
-    expect(
-      screen.getByText(
-        /^Another chart is at \/library\/Other\.sng, and a download never writes over a chart\./
-      )
-    ).toBeTruthy()
-    expect(
-      screen.getByText('No library folder is set, so there is nowhere to save it.')
-    ).toBeTruthy()
-    const rooms = [...container.querySelectorAll('.offer')].map((el) =>
-      el.getAttribute('data-room')
-    )
-    expect(rooms).toEqual(['taken-other', 'nowhere'])
-    expect(screen.queryByRole('button', { name: /^Update/ })).toBeNull()
-  })
-
-  it('draws every version Chorus holds and does not pick one', async () => {
-    const world = new World()
-    world.updates = status({ outdated: 1 })
-    world.outdated = [
-      outdatedChart([offer('a'), offer('b', { destination: '/library/Rush - YYZ (Ann) [3].sng' })])
-    ]
-    await outdatedOpen(world)
-
-    expect(
-      await screen.findByText(
-        /Chorus holds 2 versions and does not say which the charter\s+means\./
-      )
-    ).toBeTruthy()
-    expect(screen.getAllByRole('button', { name: /^Update YYZ/ })).toHaveLength(2)
-    expect(world.calls.downloadAdd).not.toHaveBeenCalled()
-  })
-
-  it('refuses a status and a list that are not what they claim', async () => {
-    const world = new World()
-    world.updates = { outdated: 'several' }
-    let container = await shown(world)
-    await waitFor(() =>
-      expect(within(tile(container, 'outdated')).getByText('Could not be read')).toBeTruthy()
-    )
-    expect(tileCount(container, 'outdated')).toBe('')
-
-    cleanup()
-    vi.unstubAllGlobals()
-    resetHealth()
-    resetLibraryUpdates()
-
-    const second = new World()
-    second.updates = status({ outdated: 1 })
-    second.outdated = [{ path: 7 }]
-    container = await outdatedOpen(second)
-    expect(
-      await screen.findByText('The list could not be read: Outdated charts: invalid answer')
-    ).toBeTruthy()
-    expect(container.querySelector('.offer')).toBeNull()
+    await fireEvent.click(screen.getByRole('button', { name: 'List it again' }))
+    expect(world.calls.updatesUnignore).toHaveBeenCalledTimes(1)
   })
 })
 

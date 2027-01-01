@@ -86,10 +86,8 @@ export const SCAN_VERSION = 7
  *    values that were already correct and learn nothing new about a single chart.
  *
  * 9: `setlists` and `setlist_entries`. No SCAN_VERSION bump, and this one is not even a close
- *    call. Clone Hero has no setlist format (shared/setlists.ts lays out what was checked), so
- *    there is not only no chart on disk a rescan could read one out of, there is no file in the
- *    format that could ever hold one. A bump would re-read every user's whole library to learn
- *    nothing at all.
+ *    call. A setlist is something the user made here and no chart file mentions one, so a bump
+ *    would re-read every user's whole library to learn nothing at all.
  *
  * 10: `charts_meta`, the index over the identity expression. No SCAN_VERSION bump, and this one is
  *     the clearest of the four: an index is not a column, it holds nothing a chart's files say, and
@@ -108,8 +106,14 @@ export const SCAN_VERSION = 7
  *     the library scan reads. The issue report is filled by its own check, which runs after a
  *     scan and has its own version (`ISSUE_CHECK_VERSION` in catalog/health.ts), and the update
  *     verdicts are answers from a remote service that no reading of a chart could produce.
+ *
+ * 13: `update_ignores`, the versions on Chorus the user has said they do not want. No
+ *     SCAN_VERSION bump: it is something the user did, and no chart file says it.
+ *
+ * 14: `plays.game`, which game recorded the play. No SCAN_VERSION bump: every row written before
+ *     this came from Clone Hero, so the column's default is the right answer for all of them.
  */
-export const SCHEMA_VERSION = 12
+export const SCHEMA_VERSION = 14
 
 /**
  * The text columns stored twice: once as the chart says it, once as a reader sees it.
@@ -475,6 +479,10 @@ function migrate(db: CatalogDb, options: CatalogOptions): void {
     for (const { name, ddl } of ADDED_COLUMNS) {
       if (!columns.has(name)) db.exec(`ALTER TABLE charts ADD COLUMN ${ddl}`)
     }
+    const playColumns = db.pragma('table_info(plays)') as { name: string }[]
+    if (!playColumns.some((column) => column.name === 'game')) {
+      db.exec(`ALTER TABLE plays ADD COLUMN game TEXT NOT NULL DEFAULT 'cloneHero'`)
+    }
     // After the ALTERs, never in openCatalog's CREATE block: on a database written before v5 the
     // column does not exist yet when that block runs, and CREATE INDEX would throw rather than
     // being skipped by its IF NOT EXISTS. This is the lookup every play join makes.
@@ -602,6 +610,9 @@ export function openCatalog(filePath: string, options: CatalogOptions = {}): Cat
 			isPfc INTEGER NOT NULL DEFAULT 0,
 			stars INTEGER,
 			avgMultiplier REAL,
+			-- 'cloneHero' or 'yarg'. Clone Hero's own lifetime count covers only the first, so any
+			-- comparison with score_charts has to leave the second out.
+			game TEXT NOT NULL DEFAULT 'cloneHero',
 			UNIQUE(checksum, playedAt)
 		);
 		CREATE INDEX IF NOT EXISTS plays_checksum ON plays(checksum);
@@ -671,8 +682,8 @@ export function openCatalog(filePath: string, options: CatalogOptions = {}): Cat
 			addedAt TEXT NOT NULL,
 			PRIMARY KEY (name, artist, charter)
 		);
-		-- The setlists the user built. Encore's own: Clone Hero has no setlist format to write to,
-		-- and shared/setlists.ts records what was checked before that was believed.
+		-- The setlists the user built. Encore's own rows; a game gets a copy when the user sends
+		-- one (game/setlist-files.ts).
 		--
 		-- The id is opaque and generated in main rather than being the name, because renaming a
 		-- setlist must not detach its entries and two setlists are two setlists while both are still
@@ -826,6 +837,23 @@ export function openCatalog(filePath: string, options: CatalogOptions = {}): Cat
 			checkedAt INTEGER NOT NULL,
 			alternates TEXT NOT NULL DEFAULT '[]'
 		) WITHOUT ROWID;
+		-- Versions on Chorus the user chose to ignore. Keyed by the two sets of notes and not by
+		-- the path, so it survives a move, and stops applying by itself when either the chart or
+		-- what Chorus offers for it becomes something the user has not judged.
+		CREATE TABLE IF NOT EXISTS update_ignores (
+			localHash TEXT NOT NULL,
+			remoteHash TEXT NOT NULL,
+			ignoredAt INTEGER NOT NULL,
+			PRIMARY KEY (localHash, remoteHash)
+		) WITHOUT ROWID;
+		-- The moves of the last tidy up, so it can be undone. A line is written before its move is
+		-- made and goes when the move is undone or did not happen. See library/tidy.ts.
+		CREATE TABLE IF NOT EXISTS tidy_moves (
+			id INTEGER PRIMARY KEY,
+			source TEXT NOT NULL,
+			destination TEXT NOT NULL,
+			type TEXT NOT NULL
+		);
 		-- A handful of single values that describe the catalog as a whole: when the issue check
 		-- and the update check last finished, and which grading rules the stored findings were
 		-- graded by. A table of its own because user_version holds one number and these are not

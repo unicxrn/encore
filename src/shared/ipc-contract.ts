@@ -11,9 +11,16 @@ export const IPC = {
   catalogScanCancel: 'catalog:scan-cancel',
   catalogRescanCharts: 'catalog:rescan-charts',
   catalogExistsByMeta: 'catalog:exists-by-meta',
+  catalogOwnsSongs: 'catalog:owns-songs',
   // The distinct artists, genres, charters and years the catalog holds, for the Installed view's
   // filter pickers. Read on mount and again after a scan, never per keystroke.
   catalogFacets: 'catalog:facets',
+  catalogGroups: 'catalog:groups',
+  // Sorting song folders into Artist / Song: what would move, moving it, and putting it back.
+  tidyPlan: 'tidy:plan',
+  tidyRun: 'tidy:run',
+  tidyUndo: 'tidy:undo',
+  tidyStop: 'tidy:stop',
   // What the library holds more than one copy of, grouped in SQL. Read from the catalog, not
   // from disk, so unlike the issue scan there is nothing to start and nothing to cancel: it is
   // one query and it answers immediately. It reports what is duplicated and where each copy is,
@@ -39,10 +46,9 @@ export const IPC = {
   // stops the renderer having to guess what main stored.
   favouritesList: 'favourites:list',
   favouritesSet: 'favourites:set',
-  // The setlists the user built, and the five writes that change them. Encore's own thing: Clone
-  // Hero has no setlist format to write to, and shared/setlists.ts records what was checked before
-  // that was believed. Entries are keyed by the chart through the same functions a favourite is,
-  // so a setlist and a heart can never disagree about which chart they mean.
+  // The setlists the user built, and the five writes that change them. Entries are
+  // keyed by the chart through the same functions a favourite is, so a setlist and a heart can
+  // never disagree about which chart they mean.
   //
   // Every one of the six answers with the whole list, entries included, for the reason the
   // favourites pair does: it is a name and a few short strings per chart on a list a person is
@@ -58,6 +64,10 @@ export const IPC = {
   // part that depends on what is currently on disk: the list is the user's, this is the library's
   // answer about it, and it is asked once when a setlist is opened rather than per launch.
   setlistsCharts: 'setlists:charts',
+  // Which games are on this computer to send a setlist to, and the send itself. See
+  // main/game/setlist-files.ts for the file each game reads.
+  setlistsGames: 'setlists:games',
+  setlistsSend: 'setlists:send',
   downloadAdd: 'download:add',
   downloadCancel: 'download:cancel',
   downloadRetry: 'download:retry',
@@ -153,6 +163,8 @@ export const IPC = {
   playSummaries: 'play:summaries',
   playStats: 'play:stats',
   playInsights: 'play:insights',
+  // Songs to aim for, out of the scores of both games. See main/play/goals.ts.
+  playGoals: 'play:goals',
   // Clone Hero's OWN score files, which is a different source from the four above and covers a
   // different span of time: they hold a lifetime play count and a best score per chart, from
   // before Encore existed, and no dates at all. One channel answers with all three things a
@@ -241,17 +253,23 @@ export const IPC = {
   // how many charts are outdated, and the run in flight. `updatesLibraryCheck` starts a run the
   // user asked for and resolves with the status it ended on; it does not reject, since a run
   // that was stopped or rate-limited is a state to draw. `updatesOutdated` lists the outdated
-  // charts with what is on offer for each and what queueing it would do, and `updatesMarks`
-  // answers for one page of rows. shared/updates.ts has every shape.
+  // charts with what is on offer for each, and `updatesMarks` answers for one page of rows.
+  // `updatesApply` queues one of the offers, in place of the chart or beside it. `updatesIgnore`
+  // stops listing what is on offer for one chart, and `updatesUnignore` lists them all again.
+  // shared/updates.ts has every shape.
   updatesLibraryStatus: 'updates:library-status',
   updatesLibraryCheck: 'updates:library-check',
   updatesLibraryCancel: 'updates:library-cancel',
   updatesOutdated: 'updates:outdated',
   updatesMarks: 'updates:marks',
+  updatesApply: 'updates:apply',
+  updatesIgnore: 'updates:ignore',
+  updatesUnignore: 'updates:unignore',
   // Every change to the issue check or to the stored report: a check starting, its progress at
   // most once per percent, its end, and a repair or a removal changing what is stored. Carries
   // the check running now (or null) and whether the report itself changed, which is the signal
   // to read `healthSummary` again.
+  evTidy: 'ev:tidy',
   evHealth: 'ev:health',
   // The library-wide update check's status, whenever it moves. The payload is the same object
   // `updatesLibraryStatus` answers with, so a store that holds one needs no second read.

@@ -281,12 +281,7 @@ async function readListing(
   const trailer = await readTrailer(handle, size)
   // Before the directory is read: the count is eight bytes of the trailer, and the directory
   // it describes can be as large as the attacker likes.
-  if (trailer.entryCount > limits.maxEntries) {
-    throw new ImportRefused(
-      'too-many-entries',
-      `it holds ${trailer.entryCount.toLocaleString('en-US')} entries, and the most Encore will unpack is ${limits.maxEntries.toLocaleString('en-US')}`
-    )
-  }
+  assertUnderLimits(trailer.entryCount, 0, limits)
   if (trailer.directorySize > MAX_DIRECTORY_BYTES) {
     throw new ImportRefused('too-many-entries', 'its index is larger than any real archive needs')
   }
@@ -320,19 +315,11 @@ async function readListing(
     // whatever system the entry claims to be from: that claim is one more byte the author
     // chose, and a link is a link whoever says they made it.
     const type = (externalAttributes >>> 16) & S_IFMT
-    if (type === S_IFLNK) {
-      throw new ImportRefused(
-        'link-entry',
-        `it holds a link ("${name}"), and Encore does not unpack links`
-      )
-    }
-    if (type !== 0 && type !== S_IFREG && type !== S_IFDIR) {
-      throw new ImportRefused('link-entry', `it holds a device or pipe ("${name}"), not a file`)
-    }
+    const typedDirectory = assertFileType(type, name)
     // 0x10 is the DOS directory attribute. A trailing separator is the convention every
     // archiver follows, and the only signal some of them give.
     const directoryEntry =
-      type === S_IFDIR || (externalAttributes & 0x10) !== 0 || /[/\\]$/.test(name)
+      typedDirectory || (externalAttributes & 0x10) !== 0 || /[/\\]$/.test(name)
 
     const segments = safeEntrySegments(name)
 
@@ -356,12 +343,7 @@ async function readListing(
       totalBytes += sizes.uncompressedSize
       fileCount++
       // Checked as it accumulates so a sum cannot be driven past what a number holds.
-      if (totalBytes > limits.maxTotalBytes) {
-        throw new ImportRefused(
-          'too-large',
-          `it unpacks to more than ${formatLimit(limits.maxTotalBytes)}, which is the most Encore will unpack from one archive`
-        )
-      }
+      assertUnderLimits(0, totalBytes, limits)
     }
 
     entries.push({
@@ -377,6 +359,35 @@ async function readListing(
 
   assertNoCollisions(entries)
   return { entries, totalBytes, fileCount }
+}
+
+/** Refuses an entry that is neither file nor folder, by its Unix mode, and says which it is. */
+export function assertFileType(type: number, name: string): boolean {
+  if (type === S_IFLNK) {
+    throw new ImportRefused(
+      'link-entry',
+      `it holds a link ("${name}"), and Encore does not unpack links`
+    )
+  }
+  if (type !== 0 && type !== S_IFREG && type !== S_IFDIR) {
+    throw new ImportRefused('link-entry', `it holds a device or pipe ("${name}"), not a file`)
+  }
+  return type === S_IFDIR
+}
+
+export function assertUnderLimits(entries: number, bytes: number, limits: ZipLimits): void {
+  if (entries > limits.maxEntries) {
+    throw new ImportRefused(
+      'too-many-entries',
+      `it holds more than ${limits.maxEntries.toLocaleString('en-US')} entries, which is the most Encore will unpack`
+    )
+  }
+  if (bytes > limits.maxTotalBytes) {
+    throw new ImportRefused(
+      'too-large',
+      `it unpacks to more than ${formatLimit(limits.maxTotalBytes)}, which is the most Encore will unpack from one archive`
+    )
+  }
 }
 
 /** A byte ceiling in the unit a person would say it in. Only ever a round figure. */

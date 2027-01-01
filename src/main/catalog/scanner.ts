@@ -41,6 +41,11 @@ export interface FoundChart {
 
 const CHART_FILES = /^(notes\.(chart|mid)|song\.ini)$/i
 
+/** Whether a folder is a chart by the scanner's own rule: a notes file or a song.ini in it. */
+export function isChartFolder(dir: string): boolean {
+  return readdirSync(dir).some((name) => CHART_FILES.test(name))
+}
+
 /** Resolve an entry's effective type, following symlinks. Broken links resolve to null. */
 function entryType(dir: string, entry: Dirent): 'dir' | 'file' | null {
   if (entry.isDirectory()) return 'dir'

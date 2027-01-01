@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import type { DownloadRequest } from './schemas'
 
 /** The fields of a catalog row the update matcher needs; a `ChartRecord` satisfies it. */
 export interface LocalChartIdentity {
@@ -74,27 +73,6 @@ export type UpdateCheckRequest = z.infer<typeof UpdateCheckRequestSchema>
  * uploads.
  */
 
-/** One upload on offer for an outdated chart, with what queueing it would do. */
-export interface UpdateOffer {
-  remote: RemoteChart
-  /** The request `download:add` takes for this upload, ready to send as it is. */
-  download: DownloadRequest
-  /**
-   * Where the existing download path would put it: the default library folder, the folder-name
-   * pattern from Settings and the download format, all as they stand now. Null when no library
-   * folder is configured.
-   */
-  destination: string | null
-  /**
-   * Whether something is already at `destination`. The download path refuses to write over
-   * anything ("This chart is already in your library"), so a taken destination is a download
-   * that fails until whatever is there has been moved or removed.
-   */
-  destinationTaken: boolean
-  /** Whether what is there is the outdated chart itself, which is the usual reason it is taken. */
-  destinationIsThisChart: boolean
-}
-
 /** One chart Chorus no longer serves the notes of, and what it serves in their place. */
 export interface OutdatedChart {
   path: string
@@ -103,15 +81,39 @@ export interface OutdatedChart {
   artist: string | null
   charter: string | null
   albumArtMd5: string | null
+  /**
+   * Notes in the copy on disk, summed over every instrument and difficulty, which is how
+   * `RemoteChart.noteCount` is summed. The two are drawn side by side.
+   */
+  noteCount: number
+  hasVideo: boolean
   /** When Chorus was last asked about this chart, in milliseconds since the epoch. */
   checkedAt: number
   /**
    * Every distinct set of notes on offer, most notes first, which is the order the chart page
    * lists them in. More than one means Chorus holds several versions and nothing says which the
-   * charter intends; a screen queueing updates in bulk should only do so for a chart with one.
+   * charter intends. A version already in the library is left out, and so is one the user has
+   * ignored for this chart.
    */
-  offers: UpdateOffer[]
+  offers: RemoteChart[]
 }
+
+/**
+ * Take one of the versions on offer for a chart.
+ *
+ * Only the chart and the upload are named. Main looks the offer up in what the check stored, so
+ * nothing the renderer sends decides what is downloaded or where it goes.
+ */
+export const UpdateApplyRequestSchema = z.object({
+  path: z.string().min(1),
+  md5: z.string().regex(/^[a-f0-9]{32}$/i),
+  how: z.enum(['replace', 'keep'])
+})
+export type UpdateApplyRequest = z.infer<typeof UpdateApplyRequestSchema>
+
+/** Stop listing the versions on offer for one chart. A version that appears later is listed. */
+export const UpdateIgnoreRequestSchema = z.object({ path: z.string().min(1) })
+export type UpdateIgnoreRequest = z.infer<typeof UpdateIgnoreRequestSchema>
 
 /**
  * What the library-wide check last concluded about one chart. A chart with no mark has not been
@@ -162,6 +164,8 @@ export interface UpdateLibraryStatus {
   checked: number
   /** Of those, how many are outdated. The number a Home tile draws. */
   outdated: number
+  /** Charts that would be listed as outdated if the user had not ignored what is on offer. */
+  ignored: number
   /** Checkable charts with no verdict, or one old enough to be asked about again. */
   due: number
   /** The run in flight, or null. */
@@ -214,6 +218,7 @@ export function isUpdateLibraryStatus(value: unknown): value is UpdateLibrarySta
     isCount(status.checkable) &&
     isCount(status.checked) &&
     isCount(status.outdated) &&
+    isCount(status.ignored) &&
     isCount(status.due) &&
     (status.running === null || isRunProgress(status.running)) &&
     isTimeOrNull(status.nextAutoAt)
@@ -240,24 +245,6 @@ function isRemoteChart(value: unknown): value is RemoteChart {
   )
 }
 
-function isUpdateOffer(value: unknown): value is UpdateOffer {
-  if (typeof value !== 'object' || value === null) return false
-  const offer = value as Partial<UpdateOffer>
-  const download = offer.download as Partial<DownloadRequest> | null | undefined
-  return (
-    isRemoteChart(offer.remote) &&
-    typeof download === 'object' &&
-    download !== null &&
-    isText(download.md5) &&
-    typeof download.hasVideoBackground === 'boolean' &&
-    typeof download.meta === 'object' &&
-    download.meta !== null &&
-    isTextOrNull(offer.destination) &&
-    typeof offer.destinationTaken === 'boolean' &&
-    typeof offer.destinationIsThisChart === 'boolean'
-  )
-}
-
 function isOutdatedChart(value: unknown): value is OutdatedChart {
   if (typeof value !== 'object' || value === null) return false
   const chart = value as Partial<OutdatedChart>
@@ -268,9 +255,11 @@ function isOutdatedChart(value: unknown): value is OutdatedChart {
     isTextOrNull(chart.artist) &&
     isTextOrNull(chart.charter) &&
     isTextOrNull(chart.albumArtMd5) &&
+    isCount(chart.noteCount) &&
+    typeof chart.hasVideo === 'boolean' &&
     isCount(chart.checkedAt) &&
     Array.isArray(chart.offers) &&
-    chart.offers.every(isUpdateOffer)
+    chart.offers.every(isRemoteChart)
   )
 }
 

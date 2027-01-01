@@ -2,9 +2,10 @@ import { z } from 'zod'
 import type { ScoreFolderSource } from './score-folder'
 
 /**
- * Clone Hero's own play data, as it crosses the IPC boundary.
+ * Play data from Clone Hero and YARG, as it crosses the IPC boundary.
  *
- * The source is a single file the game rewrites after every play (`scorestats.json`), holding
+ * YARG keeps a database of every play with its date, and Encore copies the plays of charts the
+ * library holds (main/play/yarg-import.ts). Clone Hero's source is a single file the game rewrites after every play (`scorestats.json`), holding
  * only the most recent one. Encore accumulates history by watching it, so everything here is
  * bounded by what was recorded while Encore was running: a user who plays for a month and then
  * installs Encore starts from one play, not from a month of them. Nothing in this module should
@@ -14,6 +15,9 @@ import type { ScoreFolderSource } from './score-folder'
  * main/catalog/chart-checksum.ts). Stored and passed as lower hex throughout; the game writes
  * upper, and the parser is the single place that normalises.
  */
+
+/** Which game recorded a play. Stored with it; see `plays.game` in main/catalog/db.ts. */
+export type PlayGame = 'cloneHero' | 'yarg'
 
 /** A 32-character lower-hex MD5. The form every checksum takes once it is past the parser. */
 export const ChecksumSchema = z.string().regex(/^[0-9a-f]{32}$/)
@@ -122,6 +126,8 @@ export interface PlayStats {
   lastPlayedAt: string | null
   byInstrument: PlayBreakdown[]
   byDifficulty: PlayBreakdown[]
+  /** Plays per game, keyed by `PlayGame`. */
+  byGame: PlayBreakdown[]
   /** Most-played charts, longest first. Capped by the query; see main/play/store.ts. */
   topCharts: TopChart[]
 }

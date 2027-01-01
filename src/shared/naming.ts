@@ -13,6 +13,17 @@ const FALLBACKS: Record<string, string> = {
 }
 
 /**
+ * What a chart calls itself, or '' when it does not say.
+ *
+ * scan-chart fills in these same three placeholders for a chart that names nobody, so the catalog
+ * holds "Unknown Charter" as if it were somebody's name.
+ */
+export function statedName(field: keyof ChartNameMeta, value: string | null | undefined): string {
+  const text = stripRichText(value)
+  return text === FALLBACKS[field] ? '' : text
+}
+
+/**
  * The folder (or .sng) a download lands in, and the only name the downloads queue shows.
  *
  * Clone Hero's markup comes off before the sanitiser below runs, because the sanitiser strips

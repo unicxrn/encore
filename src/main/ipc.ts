@@ -5,6 +5,8 @@ import {
   CatalogFacets,
   CatalogFilter,
   CatalogFilterSchema,
+  CatalogGroupsSchema,
+  type CatalogGroupsRequest,
   ChartRecord,
   DownloadRequest,
   DownloadRequestSchema,
@@ -15,6 +17,10 @@ import {
 import type { ChartRemoval } from '../shared/chart-removal'
 import type { Favourite } from '../shared/favourites'
 import { SETLIST_NAME_MAX, type Setlist } from '../shared/setlists'
+import type { CatalogGroups } from '../shared/catalog-groups'
+import type { TidyPlan, TidyResult } from '../shared/tidy'
+import type { PlayGoals } from '../shared/goals'
+import type { SetlistGames, SetlistSent } from '../shared/setlist-send'
 import { EDITABLE_INI_KEYS } from '../shared/metadata-fields'
 import type {
   ChartMetadataRead,
@@ -64,6 +70,9 @@ import {
 import {
   UpdateLibraryCheckRequestSchema,
   UpdateMarksRequestSchema,
+  UpdateApplyRequestSchema,
+  UpdateIgnoreRequestSchema,
+  type UpdateApplyRequest,
   type OutdatedChart,
   type UpdateLibraryCheckRequest,
   type UpdateLibraryStatus,
@@ -79,6 +88,8 @@ export interface IpcDeps {
   queryCharts: (f: CatalogFilter) => ChartRecord[]
   countCharts: (f: CatalogFilter) => number
   chartsExistByMeta: (keys: { name: string; artist: string; charter: string }[]) => boolean[]
+  /** The same by song, whoever charted it. */
+  songsOwned: (songs: { name: string; artist: string }[]) => boolean[]
   /** Every chart the user hearted, newest first. See shared/favourites.ts on what that keys on. */
   listFavourites: () => Favourite[]
   /**
@@ -118,10 +129,22 @@ export interface IpcDeps {
    * as many rows as it has and no more.
    */
   setlistCharts: (req: SetlistIdRequest) => (ChartRecord | null)[]
+  /** Which games have a folder here that a setlist can be written to. */
+  setlistGames: () => SetlistGames
+  /** Copy a setlist into a game's own setlist folder. Rejects when no song of it could go in. */
+  sendSetlist: (req: SetlistSendRequest) => Promise<SetlistSent>
   /** Distinct values for the Installed view's filter pickers. Takes no arguments by design:
    * the lists describe the whole catalog, so narrowing them by the filter currently applied
    * would take options away as soon as they were used. */
   chartFacets: () => CatalogFacets
+  /** `keepFolders` leaves songs that are already in a folder, such as a pack. */
+  tidyPlan: (keepFolders: boolean) => TidyPlan
+  /** `id` is the plan's, so what is moved is what was shown. */
+  tidyRun: (id: number) => Promise<TidyResult>
+  tidyUndo: () => Promise<TidyResult>
+  tidyStop: () => void
+  /** The library gathered by artist, genre or level, over what a filter keeps. */
+  catalogGroups: (request: CatalogGroupsRequest) => CatalogGroups
   /**
    * What the library holds more than one copy of, in three separate relationships that are not
    * equally interesting (see shared/duplicates.ts). Synchronous: it is two grouped queries over
@@ -379,6 +402,8 @@ export interface IpcDeps {
   playSummaries: (checksums: string[]) => ChartPlaySummary[]
   playStats: () => PlayStats
   playInsights: () => PlayInsights
+  /** Songs to aim for next, and the scores Discover works its level out from. */
+  playGoals: () => PlayGoals
   /**
    * What Clone Hero's own score files say: a lifetime play count and a best score per chart, and
    * the totals over all of them. A read of the same catalog file, and equally unable to fail.
@@ -458,12 +483,19 @@ export interface IpcDeps {
    *
    * `outdatedCharts` and `updateMarks` read what the check has stored. Neither asks Chorus
    * anything.
+   *
+   * `applyUpdate` queues one of the stored offers and throws when there is no such offer any
+   * more. What becomes of it is reported by the download queue. The two ignore calls answer
+   * with the status, whose counts they have just changed.
    */
   updateLibraryStatus: () => UpdateLibraryStatus
   checkLibraryUpdates: (req: UpdateLibraryCheckRequest) => Promise<UpdateLibraryStatus>
   cancelLibraryUpdateCheck: () => void
   outdatedCharts: () => OutdatedChart[]
   updateMarks: (paths: string[]) => UpdateMark[]
+  applyUpdate: (req: UpdateApplyRequest) => void
+  ignoreUpdate: (path: string) => UpdateLibraryStatus
+  unignoreUpdates: () => UpdateLibraryStatus
 }
 
 /**
@@ -478,6 +510,7 @@ export type CompositionRequest = z.infer<typeof CompositionRequestSchema>
 const WindowActionSchema = z.enum(['minimize', 'maximize', 'close'])
 // Cap matches the renderer's realistic batch size (pages of 25); anything
 // bigger is a bug or abuse, so reject at the boundary.
+const OwnsSongsSchema = z.array(z.object({ name: z.string(), artist: z.string() })).max(250)
 const ExistsByMetaSchema = z
   .array(z.object({ name: z.string(), artist: z.string(), charter: z.string() }))
   .max(250)
@@ -516,6 +549,8 @@ const SetlistNameSchema = z.object({ name: SETLIST_TEXT })
 export type SetlistNameRequest = z.infer<typeof SetlistNameSchema>
 const SetlistIdSchema = z.object({ id: SETLIST_ID })
 export type SetlistIdRequest = z.infer<typeof SetlistIdSchema>
+const SetlistSendSchema = z.object({ id: SETLIST_ID, game: z.enum(['cloneHero', 'yarg']) })
+export type SetlistSendRequest = z.infer<typeof SetlistSendSchema>
 const SetlistRenameSchema = z.object({ id: SETLIST_ID, name: SETLIST_TEXT })
 export type SetlistRenameRequest = z.infer<typeof SetlistRenameSchema>
 /**
@@ -707,10 +742,16 @@ export function registerIpc(ipcMain: IpcMain, deps: IpcDeps): void {
   ipcMain.handle(IPC.catalogRescanCharts, (_e, raw) =>
     deps.rescanCharts(RescanChartsSchema.parse(raw))
   )
+  ipcMain.handle(IPC.catalogOwnsSongs, (_e, raw) => deps.songsOwned(OwnsSongsSchema.parse(raw)))
   ipcMain.handle(IPC.catalogExistsByMeta, (_e, raw) =>
     deps.chartsExistByMeta(ExistsByMetaSchema.parse(raw))
   )
   ipcMain.handle(IPC.catalogFacets, () => deps.chartFacets())
+  ipcMain.handle(IPC.tidyPlan, (_e, raw) => deps.tidyPlan(z.boolean().parse(raw)))
+  ipcMain.handle(IPC.tidyRun, (_e, raw) => deps.tidyRun(z.number().int().positive().parse(raw)))
+  ipcMain.handle(IPC.tidyUndo, () => deps.tidyUndo())
+  ipcMain.handle(IPC.tidyStop, () => deps.tidyStop())
+  ipcMain.handle(IPC.catalogGroups, (_e, raw) => deps.catalogGroups(CatalogGroupsSchema.parse(raw)))
   // No payload: the list describes the whole table, and a renderer holding it as a set has
   // nothing to narrow it by.
   ipcMain.handle(IPC.favouritesList, () => deps.listFavourites())
@@ -728,6 +769,8 @@ export function registerIpc(ipcMain: IpcMain, deps: IpcDeps): void {
     deps.moveSetlistEntry(SetlistMoveSchema.parse(raw))
   )
   ipcMain.handle(IPC.setlistsCharts, (_e, raw) => deps.setlistCharts(SetlistIdSchema.parse(raw)))
+  ipcMain.handle(IPC.setlistsGames, () => deps.setlistGames())
+  ipcMain.handle(IPC.setlistsSend, (_e, raw) => deps.sendSetlist(SetlistSendSchema.parse(raw)))
   // No payload: the report describes the whole catalog. There is nothing here for the renderer
   // to name and so nothing to validate.
   ipcMain.handle(IPC.catalogDuplicates, () => deps.duplicateCharts())
@@ -875,6 +918,7 @@ export function registerIpc(ipcMain: IpcMain, deps: IpcDeps): void {
   )
   ipcMain.handle(IPC.playStats, () => deps.playStats())
   ipcMain.handle(IPC.playInsights, () => deps.playInsights())
+  ipcMain.handle(IPC.playGoals, () => deps.playGoals())
   // Same checksum validation as play:summaries, and the same cap, for the same reason: the
   // caller with the most to name is one rendered page of chart rows. An absent payload is the
   // ordinary "give me everything" call, so undefined is parsed as an empty request rather than
@@ -926,4 +970,12 @@ export function registerIpc(ipcMain: IpcMain, deps: IpcDeps): void {
   ipcMain.handle(IPC.updatesMarks, (_e, raw) =>
     deps.updateMarks(UpdateMarksRequestSchema.parse(raw).paths)
   )
+  ipcMain.handle(IPC.updatesApply, (_e, raw) =>
+    deps.applyUpdate(UpdateApplyRequestSchema.parse(raw))
+  )
+  ipcMain.handle(IPC.updatesIgnore, (_e, raw) =>
+    deps.ignoreUpdate(UpdateIgnoreRequestSchema.parse(raw).path)
+  )
+  // No payload: it lists every ignored version again.
+  ipcMain.handle(IPC.updatesUnignore, () => deps.unignoreUpdates())
 }

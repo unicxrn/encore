@@ -3467,3 +3467,116 @@ describe('Library: removing charts', () => {
     expect(chartRemove).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('the library in groups', () => {
+  const GROUPS = {
+    groups: [
+      { value: 'Yes', count: 3, art: 'a'.repeat(32) },
+      { value: 'Rush', count: 1200, art: null }
+    ],
+    ungrouped: 2
+  }
+  const LEVEL_GROUPS = {
+    groups: ['relaxed', 'medium', 'hard', 'intense'].map((value, i) => ({
+      value,
+      count: i,
+      art: null
+    })),
+    ungrouped: 0
+  }
+
+  function renderGroups(): Record<string, ReturnType<typeof vi.fn>> {
+    const api = {
+      catalogQuery: vi.fn(() => Promise.resolve([])),
+      catalogCount: vi.fn(() => Promise.resolve(1205)),
+      catalogGroups: vi.fn(({ by }: { by: string }) =>
+        Promise.resolve(by === 'level' ? LEVEL_GROUPS : GROUPS)
+      ),
+      settingsSet: vi.fn((next: unknown) => Promise.resolve(next)),
+      updatesLast: vi.fn(() => Promise.resolve([]))
+    }
+    vi.stubGlobal('encore', api)
+    render(Library, { onOpenChart: () => {}, onSelectChart: () => {} })
+    return api
+  }
+  const show = (name: string): Promise<boolean> =>
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'Show' })).getByRole('button', { name })
+    )
+  const names = (): (string | null)[] =>
+    [...document.querySelectorAll('.group .name')].map((el) => el.textContent)
+
+  afterEach(() => libraryFilter.set({ ...EMPTY_LIBRARY_FILTER }))
+
+  it('shows the artists with how many songs each has, and can put them in A to Z', async () => {
+    const api = renderGroups()
+    await show('Artists')
+    await waitFor(() => expect(names()).toEqual(['Yes', 'Rush']))
+    expect(api.catalogGroups).toHaveBeenLastCalledWith({
+      by: 'artist',
+      part: 'guitar',
+      filter: { search: '', offset: 0, limit: 100 }
+    })
+    expect(screen.getByText('1,200 songs')).toBeTruthy()
+    expect(screen.getByText(/2 songs have\s+no artist written/)).toBeTruthy()
+    expect(document.querySelector('table')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
+    await fireEvent.click(screen.getByRole('button', { name: 'A to Z' }))
+    expect(names()).toEqual(['Rush', 'Yes'])
+  })
+
+  it('opens an artist as songs, and leads back to all of them', async () => {
+    const api = renderGroups()
+    await show('Artists')
+    await fireEvent.click(await screen.findByRole('button', { name: /^Rush/ }))
+    expect(get(libraryFilter)).toMatchObject({ view: 'songs', from: 'artist', artist: 'Rush' })
+    expect(api.catalogQuery).toHaveBeenLastCalledWith(expect.objectContaining({ artist: 'Rush' }))
+
+    await fireEvent.click(await screen.findByRole('button', { name: 'All artists' }))
+    expect(get(libraryFilter)).toMatchObject({ view: 'artist', from: null, artist: '' })
+    await waitFor(() => expect(names()).toEqual(['Yes', 'Rush']))
+  })
+
+  it('keeps the saved view, so the artists can be those of the favourites', async () => {
+    const api = renderGroups()
+    await fireEvent.click(await screen.findByRole('button', { name: /^Favourites/ }))
+    await show('Artists')
+    await waitFor(() =>
+      expect(api.catalogGroups).toHaveBeenLastCalledWith(
+        expect.objectContaining({ filter: expect.objectContaining({ favouritesOnly: true }) })
+      )
+    )
+  })
+
+  it('leaves Needs attention for all songs, which is the one view that cannot be grouped', async () => {
+    renderGroups()
+    await fireEvent.click(await screen.findByRole('button', { name: /^Needs attention/ }))
+    await show('Genres')
+    expect(get(libraryFilter)).toMatchObject({ tab: 'all', view: 'genre' })
+    await fireEvent.click(screen.getByRole('button', { name: /^Needs attention/ }))
+    expect(get(libraryFilter)).toMatchObject({ tab: 'attention', view: 'songs' })
+  })
+
+  it('sorts songs by how hard they are on the part played, and remembers the part', async () => {
+    const api = renderGroups()
+    await show('Difficulty')
+    await waitFor(() => expect(names()).toEqual(['Relaxed', 'Medium', 'Hard', 'Intense']))
+    // Nothing is that easy here, so there is nothing to open.
+    expect((screen.getByRole('button', { name: /^Relaxed/ }) as HTMLButtonElement).disabled).toBe(
+      true
+    )
+    await fireEvent.click(screen.getByRole('button', { name: 'Drums' }))
+    expect(api.catalogGroups).toHaveBeenLastCalledWith(
+      expect.objectContaining({ by: 'level', part: 'drums' })
+    )
+    await waitFor(() =>
+      expect(api.settingsSet).toHaveBeenCalledWith(expect.objectContaining({ playedPart: 'drums' }))
+    )
+    await fireEvent.click(await screen.findByRole('button', { name: /^Hard/ }))
+    await waitFor(() =>
+      expect(api.catalogQuery).toHaveBeenLastCalledWith(
+        expect.objectContaining({ level: { part: 'drums', level: 'hard' } })
+      )
+    )
+  })
+})

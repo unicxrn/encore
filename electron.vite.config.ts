@@ -24,7 +24,19 @@ const installedPackagesDir = path.resolve(
 const define = { __APP_VERSION__: JSON.stringify(pkg.version) }
 
 export default defineConfig({
-  main: { define },
+  main: {
+    define,
+    build: {
+      // Bundled, because its source is ES modules under a package.json that does not say so.
+      externalizeDeps: { exclude: ['libarchive.js'] },
+      rollupOptions: {
+        input: {
+          index: path.resolve('src/main/index.ts'),
+          'archive-worker': path.resolve('src/main/import/archive-worker.ts')
+        }
+      }
+    }
+  },
   preload: { define },
   renderer: {
     define,

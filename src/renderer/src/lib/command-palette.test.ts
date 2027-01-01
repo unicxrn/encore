@@ -69,6 +69,7 @@ describe('the command list', () => {
       'Import charts',
       'Open library folder',
       'Go to Home',
+      'Go to Discover',
       'Go to Explore',
       'Go to Library',
       'Go to Setlists',
@@ -95,7 +96,7 @@ describe('the command list', () => {
     }
   })
 
-  it('reaches the nine destinations in sidebar order, under the names the sidebar draws', () => {
+  it('reaches the ten destinations in sidebar order, under the names the sidebar draws', () => {
     const go = COMMANDS.filter((c) => c.run.kind === 'navigate')
     expect(go.map((c) => (c.run.kind === 'navigate' ? c.run.view : null))).toEqual([
       ...SHORTCUT_VIEWS
@@ -143,7 +144,7 @@ describe('the command list', () => {
       expect(command.shortcut, command.id).toBe(bound)
     }
     expect(COMMANDS.find((c) => c.id === 'go:home')?.shortcut).toBe('Mod 1')
-    expect(COMMANDS.find((c) => c.id === 'go:settings')?.shortcut).toBe('Mod 9')
+    expect(COMMANDS.find((c) => c.id === 'go:settings')?.shortcut).toBe('Mod ,')
     expect(COMMANDS.find((c) => c.id === 'show-shortcuts')?.shortcut).toBe('?')
   })
 })

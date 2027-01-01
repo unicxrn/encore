@@ -25,6 +25,7 @@
   import { SvelteSet } from 'svelte/reactivity'
   import { browseSearch } from '../stores/search'
   import { globalQuery } from '../stores/global-search'
+  import { isWaitingFor, say, waitFor } from '../stores/discover'
   import { settings } from '../stores/settings'
   import {
     INSTRUMENTS,
@@ -1091,6 +1092,15 @@
    * a chart that finishes downloading turns up as In library on the next visit anyway.
    */
   const queued = new SvelteSet<number>()
+  let waitError = $state<string | null>(null)
+  async function waitForArtist(name: string): Promise<void> {
+    waitError = null
+    try {
+      await waitFor(name)
+    } catch (err) {
+      waitError = say(err)
+    }
+  }
   let rowError = $state<string | null>(null)
 
   async function downloadOne(chart: ChartData): Promise<void> {
@@ -1962,6 +1972,15 @@
           {:else if activeQuery}
             Nothing on Chorus Encore matches "{activeQuery}". Try the artist on its own, or fewer
             words.
+            {#if waitError !== null}
+              {waitError}
+            {:else if isWaitingFor($settings.waitingArtists, activeQuery)}
+              Encore will look for this artist each time it starts, and tell you in Discover.
+            {:else}
+              <button class="retry" onclick={() => void waitForArtist(activeQuery)}>
+                Tell me when this artist is charted
+              </button>
+            {/if}
           {:else if instrument || difficulty}
             No charts match those filters. Set both back to Any to see everything.
           {:else}

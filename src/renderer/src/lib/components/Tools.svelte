@@ -26,7 +26,7 @@
     TRASH_PROMISE
   } from '../../../../shared/chart-removal'
   import type { ChartRecord } from '../../../../shared/schemas'
-  import type { OutdatedChart, UpdateOffer } from '../../../../shared/updates'
+  import type { OutdatedChart } from '../../../../shared/updates'
   import { takeFocus, wrapTab } from '../focus-trap'
   import {
     agoLabel,
@@ -34,8 +34,6 @@
     CODES_OF_ACTION,
     countOf,
     healthFace,
-    offerLine,
-    offerRoom,
     playableShare,
     repairGroups,
     sameFinding,
@@ -67,14 +65,17 @@
     cancelLibraryUpdates,
     checkLibraryUpdates,
     initLibraryUpdates,
+    ignoreUpdates,
     loadOutdated,
     outdated,
     outdatedError,
+    unignoreUpdates,
     updateStatus,
     updateStatusError
   } from '../stores/library-updates'
   import Duplicates from './Duplicates.svelte'
   import Icon from './Icon.svelte'
+  import VersionOffers from './VersionOffers.svelte'
   import type { ViewId } from './Sidebar.svelte'
 
   /**
@@ -885,51 +886,35 @@
     })
   })
 
-  /** Offers queued from this page, by md5, until the downloads store reports them itself. */
-  let queued = $state.raw<string[]>([])
-  /** Why queueing an offer failed, against the offer. */
-  let queueErrors = $state.raw<Record<string, string>>({})
-
   /**
-   * Queue one offer through the download path every other download takes.
+   * What became of the versions taken since Encore started, newest first.
    *
-   * Only an offer with room for it. The download path refuses a destination that exists, so
-   * queueing one that is taken would be a download that fails a moment later with "already in
-   * your library"; the offer's own line says what is in the way. Nothing is removed or written
-   * over by this, here or in main: the copy the user has stays where it is.
+   * Said here because the row that asked for it is gone by the time it is true: the list drops
+   * a chart as soon as the version is in the library.
    */
-  async function queueUpdate(offer: UpdateOffer): Promise<void> {
-    if (offerRoom(offer) !== 'free') return
-    const md5 = offer.download.md5
-    queueErrors = Object.fromEntries(Object.entries(queueErrors).filter(([key]) => key !== md5))
+  const taken = $derived(
+    $downloads
+      .filter((job) => job.status === 'done' && job.version !== undefined)
+      .map((job) => ({
+        md5: job.md5,
+        line:
+          job.version!.how === 'replace'
+            ? `Replaced ${job.folderName}. Your old copy is in the Trash.`
+            : `Added ${job.folderName}. You have both versions now.`
+      }))
+      .reverse()
+  )
+
+  /** Why an ignore could not be stored, and null when the last one was. */
+  let ignoreError = $state<string | null>(null)
+
+  async function ignoring(change: Promise<void>): Promise<void> {
     try {
-      await encore().downloadAdd(offer.download)
-      if (!queued.includes(md5)) queued = [...queued, md5]
+      await change
+      ignoreError = null
     } catch (err) {
-      queueErrors = { ...queueErrors, [md5]: asMessage(err) }
+      ignoreError = asMessage(err)
     }
-  }
-
-  /** Where a queued offer has got to, or null when it is not in the queue. */
-  function downloadLine(offer: UpdateOffer): string | null {
-    const job = $downloads.find((item) => item.md5 === offer.download.md5)
-    if (job !== undefined) {
-      if (job.status === 'queued') return 'Queued'
-      if (job.status === 'running') {
-        return job.percent === null ? 'Downloading' : `Downloading ${job.percent}%`
-      }
-      if (job.status === 'done') return 'Downloaded'
-      if (job.status === 'error') return `Failed: ${job.message ?? 'the download did not finish'}`
-      return null
-    }
-    return queued.includes(offer.download.md5) ? 'Queued' : null
-  }
-
-  function offerFacts(offer: UpdateOffer): string {
-    const facts = [`${offer.remote.noteCount.toLocaleString()} notes`]
-    if (offer.remote.modifiedTime) facts.push(`modified ${offer.remote.modifiedTime.slice(0, 10)}`)
-    if (offer.remote.hasVideoBackground) facts.push('video')
-    return facts.join(' · ')
   }
 
   const outdatedName = (chart: OutdatedChart): string =>
@@ -1249,7 +1234,7 @@
       )}
       {@render tile(
         'outdated',
-        'Outdated',
+        'Updates',
         updatesAsked ? outdatedCount : null,
         'accent',
         status === null
@@ -1259,8 +1244,8 @@
           : !updatesAsked
             ? 'Chorus not asked yet'
             : status.outdated === 0
-              ? 'No other version on Chorus'
-              : 'Chorus has other notes',
+              ? 'Nothing different on Chorus'
+              : 'Different on Chorus',
         true
       )}
       {@render tile(
@@ -1465,7 +1450,7 @@
       <section class="sec" class:open={open.outdated}>
         {@render sectionHead(
           'outdated',
-          'Outdated charts',
+          'Updates on Chorus',
           'accent',
           status === null ? '' : !updatesAsked ? 'not asked yet' : countOf(status.outdated, 'chart')
         )}
@@ -1519,13 +1504,12 @@
                 <p class="quiet-line">No chart here has a different version on Chorus.</p>
               {/if}
             {:else}
-              <!-- The whole promise, once, above the offers it covers. -->
-              <p
-                class="quiet-line"
-                title="Chorus no longer serves these notes and serves others by the same charter under the same title. It cannot say which is newer."
-              >
-                An update is a second copy, saved beside the one you have. Nothing is replaced or
-                removed.
+              <!-- What the list is based on, where the list is. It used to be on a hover, and
+                   nobody found it. -->
+              <p class="explain">
+                Chorus no longer has the exact version you have of these charts. It has the same
+                song by the same charter with something changed. It does not say which is newer, so
+                compare the notes and the date before you choose.
               </p>
               <ul class="rows">
                 {#each $outdated as chart (chart.path)}
@@ -1536,53 +1520,39 @@
                       <span class="by">{entryBy(chart)}</span>
                     </div>
                     <div class="offers">
-                      {#if chart.offers.length > 1}
-                        <p class="offer-note">
-                          Chorus holds {chart.offers.length} versions and does not say which the charter
-                          means.
-                        </p>
-                      {/if}
-                      {#each chart.offers as offer (offer.download.md5)}
-                        {@const room = offerRoom(offer)}
-                        {@const progress = downloadLine(offer)}
-                        <div class="offer" data-room={room}>
-                          <div class="offer-text">
-                            <span class="offer-facts mono">{offerFacts(offer)}</span>
-                            <span class="offer-line">{offerLine(offer)}</span>
-                            {#if queueErrors[offer.download.md5]}
-                              <span class="offer-line bad">{queueErrors[offer.download.md5]}</span>
-                            {/if}
-                          </div>
-                          <div class="acts">
-                            {#if progress !== null}
-                              <span class="figure" role="status">{progress}</span>
-                            {:else if room === 'free'}
-                              <button
-                                class="btn"
-                                aria-label={`Update ${outdatedName(chart)}: download the version with ${offerFacts(offer)}`}
-                                onclick={() => void queueUpdate(offer)}
-                              >
-                                Update
-                              </button>
-                            {:else if room !== 'nowhere'}
-                              <button
-                                class="btn ghost"
-                                aria-label={`Show in folder: ${chart.path}`}
-                                onclick={() => void reveal(chart.path)}
-                              >
-                                Show in folder
-                              </button>
-                              <button class="btn ghost" onclick={() => void loadOutdated()}>
-                                Look again
-                              </button>
-                            {/if}
-                          </div>
-                        </div>
-                      {/each}
+                      <VersionOffers
+                        path={chart.path}
+                        name={outdatedName(chart)}
+                        noteCount={chart.noteCount}
+                        hasVideo={chart.hasVideo}
+                        offers={chart.offers}
+                      />
                     </div>
+                    <button
+                      class="btn ghost"
+                      title="Stop listing this chart until Chorus has another version of it"
+                      aria-label={`Ignore: ${outdatedName(chart)}`}
+                      onclick={() => void ignoring(ignoreUpdates(chart.path))}
+                    >
+                      Ignore
+                    </button>
                   </li>
                 {/each}
               </ul>
+            {/if}
+            {#each taken as { md5, line } (md5)}
+              <p class="quiet-line" role="status">{line}</p>
+            {/each}
+            {#if ignoreError !== null}
+              <p class="quiet-line bad">{ignoreError}</p>
+            {/if}
+            {#if status !== null && status.ignored > 0}
+              <p class="quiet-line">
+                {countOf(status.ignored, 'chart')} ignored.
+                <button class="btn" onclick={() => void ignoring(unignoreUpdates())}>
+                  List {status.ignored === 1 ? 'it' : 'them'} again
+                </button>
+              </p>
             {/if}
           </div>
         {/if}
@@ -2637,9 +2607,6 @@
   .acts.pair {
     min-width: 230px;
   }
-  .offer .acts {
-    min-width: 0;
-  }
   .row-note {
     flex-basis: 100%;
     margin: 0 0 6px;
@@ -2723,41 +2690,12 @@
     flex-direction: column;
     gap: 8px;
   }
-  .offer-note {
+  .explain {
     margin: 0;
-    font-size: var(--fs-caption);
-    line-height: var(--lh-snug);
-    color: var(--text-3);
-  }
-  .offer {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    gap: 6px 12px;
-  }
-  .offer-text {
-    flex: 1 1 260px;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .offer-facts {
-    font-size: var(--fs-caption);
-    line-height: var(--lh-snug);
-    color: var(--text-2);
-  }
-  .offer-line {
+    padding: 6px 0 8px;
+    max-width: 78ch;
     font-size: var(--fs-secondary);
-    line-height: var(--lh-snug);
-    color: var(--text-2);
-    overflow-wrap: anywhere;
-  }
-  .offer-line.bad {
-    color: var(--danger);
-  }
-  .offer .figure {
-    margin-left: 0;
+    line-height: var(--lh-prose);
     color: var(--text-2);
   }
 

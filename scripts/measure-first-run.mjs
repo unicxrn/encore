@@ -22,7 +22,7 @@
  *   welcome    The first-run card is inside its pane and centred in it, its two buttons are the
  *              28px ones the views use, and a folder that would not save says so inside the
  *              card.
- *   tour       All six screens, with and without the button that opens the view a screen
+ *   tour       All seven screens, with and without the button that opens the view a screen
  *              describes: the card is the same box on every one of them, so Next never moves
  *              under the pointer, no body runs past two lines, and on the last screen the note
  *              about shortcuts ends short of the buttons.
@@ -119,6 +119,7 @@ function preloadFor(name) {
     file,
     `const settings = {
   libraryFolders: ${JSON.stringify(s.folders)},
+  waitingArtists: [],
   downloadFormat: 'sng',
   downloadConcurrency: 3,
   downloadVideos: false,
@@ -141,6 +142,7 @@ const answers = {
   playSummaries: () => [],
   playLifetime: () => ({ available: false, reason: 'noFile', entries: [] }),
   existsByMeta: (keys) => (Array.isArray(keys) ? keys.map(() => false) : []),
+  ownsSongs: (keys) => (Array.isArray(keys) ? keys.map(() => false) : []),
   downloadList: () => ${JSON.stringify(s.queue ?? [])},
   favouritesList: () => [],
   setlistsList: () => [],
@@ -361,7 +363,7 @@ async function tour(size) {
     const first = screens[0]
     const last = screens[screens.length - 1]
     console.log(`\n${name}  ${width}x${height}`)
-    check(screens.length === 6, `six screens (${screens.map((s) => s.title).join(', ')})`)
+    check(screens.length === 7, `seven screens (${screens.map((s) => s.title).join(', ')})`)
     check(
       inside(first.card, width, height, 24),
       `the card is ${first.card.width} by ${first.card.height}px, 24px or more inside the window`
@@ -493,7 +495,7 @@ async function sheet(size) {
   // The first row of a group has no rule above it, so it is a pixel shorter than the rest.
   const heights = [...new Set(s.rows.map((row) => row.height))].sort()
   check(
-    s.rows.length === 13 && heights.every((h) => h >= 28 && h <= 32),
+    s.rows.length === 14 && heights.every((h) => h >= 28 && h <= 32),
     `${s.rows.length} rows of ${heights.join(' or ')}px, under ${s.groups.join(', ')}`
   )
   check(

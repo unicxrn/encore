@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync
@@ -19,7 +20,7 @@ import { scanChartIssues, type ChartIssueRow } from '../catalog/issues'
 import { extractSngEntries } from '../downloads/sng'
 import { rewriteSngPlan, writeSngAsset } from '../assets/sng-asset'
 import { readRepackPlan } from '../downloads/sng-repack'
-import { listBackups } from './backup-store'
+import { backupMover, listBackups } from './backup-store'
 import { applyFix, type AlbumArtSquarer, type FixAction, type FixContext } from './fix'
 import { assertRestoreChecksum, assertRestoreHash, restoreBackup } from './restore'
 
@@ -219,6 +220,20 @@ async function undo(fixture: Fixture): Promise<ChartIssueRow[]> {
 }
 
 describe('undoing a badVideo conversion', () => {
+  it('still puts it back after the chart has been moved to another folder', async () => {
+    const fixture = folderChart({ 'video.mp4': VIDEO })
+    await applyFix(badVideoRow(fixture.chartPath), fixture.ctx)
+    const moveBackups = backupMover(fixture.storeDir)
+    const moved = `${fixture.chartPath} moved`
+    renameSync(fixture.chartPath, moved)
+    moveBackups(fixture.chartPath, moved)
+    // Another chart's move leaves this backup alone.
+    moveBackups(join(fixture.chartPath, 'elsewhere'), 'nowhere')
+    expect(listBackups(fixture.storeDir)[0].chartPath).toBe(moved)
+    await undo(fixture)
+    expect(new Uint8Array(readFileSync(join(moved, 'video.mp4')))).toEqual(VIDEO)
+  })
+
   it("puts a folder chart's original video back, byte for byte", async () => {
     const fixture = folderChart({ 'video.mp4': VIDEO })
     const before = await scanChartIssues(fixture.chartPath, 'folder')

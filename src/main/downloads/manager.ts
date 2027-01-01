@@ -41,6 +41,23 @@ export class DownloadManager {
     this.pump()
   }
 
+  /**
+   * Queue a download whatever became of an earlier one of the same upload.
+   *
+   * `add` keeps a finished entry and does nothing, which is right for a Download button pressed
+   * twice. Taking a version of a chart is a decision about that chart: the same upload may have
+   * failed earlier, or been downloaded, removed and wanted again. Only one still on its way is
+   * refused, and out loud, because the caller has promised the user something will happen.
+   */
+  addAgain(input: DownloadInput): void {
+    const status = this.items.get(input.md5)?.status
+    if (status === 'queued' || status === 'running') {
+      throw new Error('This version is already downloading.')
+    }
+    this.items.delete(input.md5)
+    this.add(input)
+  }
+
   /** Re-queues an errored item. Canceled items are re-added via add(), not retried. */
   retry(md5: string): void {
     const item = this.items.get(md5)

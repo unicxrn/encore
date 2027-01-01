@@ -26,6 +26,7 @@ import { chooseDestination, importFolderName, moveIntoPlace } from './place'
 import { chartLabel, findInLibrary } from './presence'
 import { ImportRefused, isCancel, throwIfCanceled } from './refusal'
 import { unpackSng } from './unpack-sng'
+import { PackedArchive } from './archive'
 import { extractZip, readZipListing } from './zip'
 
 /**
@@ -104,6 +105,8 @@ export const DEFAULT_IMPORT_LIMITS: ImportLimits = {
 
 export interface ImporterDeps {
   db: CatalogDb
+  /** The built `archive-worker.ts`, which is a file of its own beside main's. */
+  archiveWorker: string
   /** Read at the start of every batch, so a setting changed a moment ago applies. */
   settings: () => Pick<Settings, 'libraryFolders' | 'downloadFormat' | 'chartFolderName'>
   art: ArtCacheOptions
@@ -561,13 +564,11 @@ export class ChartImporter {
       )
     }
     if (isDirectory) return { path, shape: 'folder' }
-    const kind = importShapeOf(basename(path))
-    if (kind.shape !== null) return { path, shape: kind.shape }
+    const shape = importShapeOf(basename(path))
+    if (shape !== null) return { path, shape }
     throw new ImportRefused(
       'unsupported',
-      kind.unsupported !== null
-        ? `Encore cannot open .${kind.unsupported} archives. Unpack it first and drop the folder it makes`
-        : 'Encore imports a chart folder, a .sng file or a .zip archive, and this is none of those'
+      'Encore imports a chart folder, or a .sng, .zip, .7z or .rar file, and this is none of those'
     )
   }
 
@@ -606,7 +607,7 @@ export class ChartImporter {
       }
       return
     }
-    await this.stageZip(source, path, context)
+    await this.stageArchive(source, path, shape, context)
   }
 
   /**
@@ -789,47 +790,74 @@ export class ChartImporter {
     }
   }
 
-  /**
-   * Stage an archive: check its listing, unpack it whole into staging, then treat what came
-   * out as a folder that was dropped, except that nothing needs copying.
-   */
-  private async stageZip(
+  /** Check an archive's listing, and unpack it whole into `root` if nothing is wrong with it. */
+  private async unpackArchive(
     source: SourceState,
-    zipPath: string,
+    path: string,
+    shape: 'zip' | '7z' | 'rar',
+    root: string,
+    budget: CopyBudget,
     context: BatchContext
   ): Promise<void> {
+    const { signal } = context
     const limits = {
       maxEntries: this.limits.maxEntries,
       maxTotalBytes: this.limits.maxTotalBytes
     }
-    const listing = await readZipListing(zipPath, limits)
-    const free = (this.deps.freeBytes ?? volumeFreeBytes)(context.libraryDir)
-    if (free !== undefined && listing.totalBytes > free - this.limits.reserveBytes) {
-      throw new ImportRefused(
-        'no-space',
-        'there is not enough free space in the library folder to unpack it'
-      )
+    const onProgress = (done: number, total: number): void =>
+      this.progress(source, 'unpacking', total === 0 ? null : Math.round((done / total) * 100))
+    const makeRoom = async (totalBytes: number): Promise<void> => {
+      const free = (this.deps.freeBytes ?? volumeFreeBytes)(context.libraryDir)
+      if (free !== undefined && totalBytes > free - this.limits.reserveBytes) {
+        throw new ImportRefused(
+          'no-space',
+          'there is not enough free space in the library folder to unpack it'
+        )
+      }
+      // What unpacking a `.sng` found inside the archive may still use: the same ceiling, less
+      // what the archive itself is about to take.
+      budget.bytesLeft -= totalBytes
+      await mkdir(root)
     }
-    // What unpacking a `.sng` found inside the archive may still use: the same ceiling, less
-    // what the archive itself is about to take.
-    const budget = this.budgetFor(context)
-    budget.bytesLeft -= listing.totalBytes
-    const root = join(context.staging, `x${context.nextStageId++}`)
-    await mkdir(root)
-    await extractZip(zipPath, root, {
+    if (shape === 'zip') {
+      const listing = await readZipListing(path, limits)
+      await makeRoom(listing.totalBytes)
+      await extractZip(path, root, { limits, listing, signal, onProgress })
+      return
+    }
+    const archive = await PackedArchive.open(path, {
       limits,
-      listing,
-      signal: context.signal,
-      onProgress: (done, total) =>
-        this.progress(source, 'unpacking', total === 0 ? null : Math.round((done / total) * 100))
+      signal,
+      workerFile: this.deps.archiveWorker
     })
+    try {
+      await makeRoom(archive.listing.totalBytes)
+      await archive.extract(root, onProgress)
+    } finally {
+      await archive.close()
+    }
+  }
+
+  /**
+   * Stage an archive: check its listing, unpack it whole into staging, then treat what came
+   * out as a folder that was dropped, except that nothing needs copying.
+   */
+  private async stageArchive(
+    source: SourceState,
+    archivePath: string,
+    shape: 'zip' | '7z' | 'rar',
+    context: BatchContext
+  ): Promise<void> {
+    const budget = this.budgetFor(context)
+    const root = join(context.staging, `x${context.nextStageId++}`)
+    await this.unpackArchive(source, archivePath, shape, root, budget, context)
     const charts = await findChartsNoFollow(root, {
       signal: context.signal,
       maxDirectories: this.limits.maxDirectories
     })
     if (charts.length === 0) throw noChart()
 
-    const archiveName = fallbackChartName(source.name.replace(/\.zip$/i, ''))
+    const archiveName = fallbackChartName(source.name.replace(/\.(?:zip|7z|rar)$/i, ''))
     for (const [index, chart] of charts.entries()) {
       throwIfCanceled(context.signal)
       this.progress(source, 'checking', Math.round((index / charts.length) * 100))

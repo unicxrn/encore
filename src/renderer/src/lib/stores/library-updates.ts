@@ -8,6 +8,7 @@ import {
   type UpdateMark
 } from '../../../../shared/updates'
 import { encore } from './bridge'
+import { refreshVerdicts } from './updates'
 
 /**
  * Where the library-wide check against Chorus stands, and null until main has answered.
@@ -95,7 +96,11 @@ export function initLibraryUpdates(): () => void {
   void loadUpdateStatus()
   try {
     return encore().onUpdatesLibrary((raw) => {
-      if (isUpdateLibraryStatus(raw)) take(raw)
+      if (!isUpdateLibraryStatus(raw)) return
+      take(raw)
+      // Outside a run, a status is sent because a version was taken or one chart was checked.
+      // Either settles what the chart page and the Library badge say about that chart.
+      if (raw.running === null) void refreshVerdicts()
     })
   } catch (err) {
     // A bridge without the method: a preload older than this renderer, or a test's stub.
@@ -121,6 +126,16 @@ export async function checkLibraryUpdates(full = false): Promise<void> {
   } catch (err) {
     updateStatusError.set(err instanceof Error ? err.message : String(err))
   }
+}
+
+/** Stop listing what is on offer for one chart. The status it answers with re-reads the list. */
+export async function ignoreUpdates(path: string): Promise<void> {
+  take(accept(await encore().updatesIgnore(path)))
+}
+
+/** List every ignored version again. */
+export async function unignoreUpdates(): Promise<void> {
+  take(accept(await encore().updatesUnignore()))
 }
 
 /** Stop the running check. What it had learned is kept; the status arrives as an event. */

@@ -556,6 +556,32 @@ export function listBackups(storeDir: string): FixBackup[] {
 }
 
 /**
+ * Point the backups of a chart at the place it has been moved to, or their undo would look for it
+ * where it was.
+ *
+ * One of these serves a whole run of moves: it reads each manifest once, and on every call looks
+ * only for the ones that have appeared since. A manifest that cannot be rewritten is logged and
+ * passed over, because the chart has moved by then and only the undo of one repair is lost.
+ */
+export function backupMover(storeDir: string): (from: string, to: string) => void {
+  const known = new Map<string, FixBackup | null>()
+  return (from, to) => {
+    if (!existsSync(storeDir)) return
+    for (const id of readdirSync(storeDir).filter(isBackupId)) {
+      if (!known.has(id)) known.set(id, tryReadManifest(join(storeDir, id)))
+      const backup = known.get(id)
+      if (!backup || backup.chartPath !== from) continue
+      try {
+        backup.chartPath = to
+        writeManifest(join(storeDir, id), backup)
+      } catch (err) {
+        console.warn(`Could not point backup ${id} at ${to}:`, err)
+      }
+    }
+  }
+}
+
+/**
  * How much disk the store is actually using, measured rather than summed from the manifests.
  *
  * The manifests would be cheaper and would be wrong in the direction that matters. A backup

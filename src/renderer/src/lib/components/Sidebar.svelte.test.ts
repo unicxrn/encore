@@ -74,6 +74,7 @@ const row = (name: string): HTMLElement => screen.getByRole('button', { name })
 /** The eight rows of the list, as the column draws them, top to bottom. */
 const NAV = [
   'Home',
+  'Discover',
   'Explore',
   'Library',
   'Setlists',
@@ -106,7 +107,10 @@ describe('Sidebar: what the column holds', () => {
       rows: [...section.querySelectorAll('.item .label')].map((el) => el.textContent?.trim())
     }))
     expect(groups).toEqual([
-      { header: 'LIBRARY', rows: ['Home', 'Explore', 'Library', 'Setlists', 'Insights'] },
+      {
+        header: 'LIBRARY',
+        rows: ['Home', 'Discover', 'Explore', 'Library', 'Setlists', 'Insights']
+      },
       { header: 'MAINTAIN', rows: ['Health', 'Asset Studio', 'Metadata'] }
     ])
   })
@@ -284,24 +288,25 @@ describe('Sidebar order and the view shortcuts', () => {
   })
 
   // Written out rather than derived, because a derived table agrees with itself. Nine
-  // destinations and nine digits, each one the row's position counted from the top.
+  // digits, each one the row's position counted from the top, and a comma for the tenth row.
   it.each([
     ['go:home', 'Go to Home', '1'],
-    ['go:browse', 'Go to Explore', '2'],
-    ['go:library', 'Go to Library', '3'],
-    ['go:setlists', 'Go to Setlists', '4'],
-    ['go:stats', 'Go to Insights', '5'],
-    ['go:tools', 'Go to Health', '6'],
-    ['go:assets', 'Go to Asset Studio', '7'],
-    ['go:metadata', 'Go to Metadata', '8'],
-    ['go:settings', 'Go to Settings', '9']
-  ])('gives %s the digit its row earns', (id, what, digit) => {
+    ['go:discover', 'Go to Discover', '2'],
+    ['go:browse', 'Go to Explore', '3'],
+    ['go:library', 'Go to Library', '4'],
+    ['go:setlists', 'Go to Setlists', '5'],
+    ['go:stats', 'Go to Insights', '6'],
+    ['go:tools', 'Go to Health', '7'],
+    ['go:assets', 'Go to Asset Studio', '8'],
+    ['go:metadata', 'Go to Metadata', '9'],
+    ['go:settings', 'Go to Settings', ',']
+  ])('gives %s the key its row earns', (id, what, digit) => {
     const spec = SHORTCUTS.find((s) => s.id === id)
     expect(spec?.what).toBe(what)
     expect(renderKeys(spec?.keys ?? '', 'Linux x86_64')).toEqual(['Ctrl', digit])
   })
 
-  // Duplicates stopped being a row, which is what gave Settings the ninth digit back. A view
+  // Duplicates stopped being a row and is reached from Health. A view
   // with no row has no place in a list that is the rows.
   it('gives Duplicates no shortcut, because it has no row to count from', () => {
     expect(SHORTCUTS.find((s) => s.id === ('go:duplicates' as string))).toBeUndefined()

@@ -49,7 +49,7 @@
   import {
     IMPORT_ACCEPTS,
     IMPORT_CHECKED,
-    IMPORT_NOT_YET,
+    IMPORT_FORMATS,
     describeTally,
     tallyImport,
     type ImportChartResult,
@@ -282,8 +282,7 @@
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" />
         </svg>
         <p class="drop-title">Drop to import</p>
-        <p class="drop-accepts">A .zip, a .sng or a chart folder. {IMPORT_CHECKED}.</p>
-        <p class="drop-not">{IMPORT_NOT_YET}</p>
+        <p class="drop-accepts">{IMPORT_FORMATS}. {IMPORT_CHECKED}.</p>
       </div>
     </div>
   {/if}
@@ -309,10 +308,10 @@
 
         <div class="scroll selectable">
           <p class="accepts">{IMPORT_ACCEPTS}.</p>
-          <p class="fine">{IMPORT_CHECKED}. {IMPORT_NOT_YET}</p>
+          <p class="fine">{IMPORT_CHECKED}.</p>
           <div class="pick">
             <button class="ghost" onclick={() => void pickAndImport('files')}>
-              Choose .zip or .sng files
+              Choose files
             </button>
             <button class="ghost" onclick={() => void pickAndImport('folder')}>
               <Icon name="folder" size={14} />
@@ -458,16 +457,11 @@
     color: var(--text-1);
   }
   .drop-accepts {
+    text-wrap: balance;
     margin: 0;
     font-size: var(--fs-body);
     color: var(--text-1);
   }
-  .drop-not {
-    margin: 0;
-    font-size: var(--fs-secondary);
-    color: var(--text-2);
-  }
-
   /* Same overlay geometry as the other dialogs, on the blocking-dialog layer. */
   .import-dialog {
     position: fixed;

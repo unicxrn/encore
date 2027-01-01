@@ -1,5 +1,6 @@
 <script lang="ts" module>
   import type { ChartData } from '../api/enchor'
+  import { IMPORT_FORMATS } from '../../../../shared/import'
   import type { ChartRecord } from '../../../../shared/schemas'
 
   /**
@@ -14,26 +15,22 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
+  import { get } from 'svelte/store'
   import { albumArtUrl } from '../api/enchor'
   import { artUrl } from '../../../../shared/art'
   import { fallbackChartName, stripRichText } from '../../../../shared/format'
   import { COMPOSITION_TOP_DEFAULT } from '../../../../shared/library-stats'
+  import { GOAL_TITLES, goalLine } from '../../../../shared/goals'
   import type { RecentPlay } from '../../../../shared/play'
   import { addedLabel, addedTitle } from '../added-label'
   import { dayPart } from '../day-part'
   import { libraryGap } from '../empty-state'
   import { playCharts } from '../preview/queue-entry'
-  import {
-    count,
-    healthTile,
-    libraryTile,
-    storageTile,
-    updatesTile,
-    type Tile
-  } from '../home-tiles'
   import { encore } from '../stores/bridge'
   import { charterUploads, loadCharterUploads } from '../stores/charter-uploads'
-  import { healthCheck, healthError, healthSummary, initHealth } from '../stores/health'
+  import { healthSummary, initHealth } from '../stores/health'
+  import { forYou, loadForYou } from '../stores/discover'
+  import { goals, initGoals } from '../stores/goals'
   import { openImport } from '../stores/import'
   import { initJumpBack, jumpBack, jumpBackError } from '../stores/jump-back'
   import {
@@ -43,8 +40,7 @@
     loadComposition
   } from '../stores/library-composition'
   import { clearedFilters, libraryFilter } from '../stores/library-filter'
-  import { initStorage, storage, storageError, storageLoading } from '../stores/library-storage'
-  import { initLibraryUpdates, updateStatus, updateStatusError } from '../stores/library-updates'
+  import { initLibraryUpdates, updateStatus } from '../stores/library-updates'
   import {
     initRecentlyAdded,
     RECENTLY_ADDED_COUNT,
@@ -53,6 +49,7 @@
   } from '../stores/recently-added'
   import { cancelScan, scanProgress, startScan } from '../stores/scan'
   import { settings } from '../stores/settings'
+  import DiscoverSong from './DiscoverSong.svelte'
   import Icon from './Icon.svelte'
   import type { ViewId } from './Sidebar.svelte'
 
@@ -80,6 +77,7 @@
    * App recreates Home on every navigation, which is as often as the labels need to move.
    */
   const now = Date.now()
+  const count = (n: number): string => n.toLocaleString('en-US')
 
   // Covers that would not load, by md5, so a failed image falls back to the placeholder and not
   // to a broken-image icon. Two sets because the same md5 can name a cover on the Chorus CDN and
@@ -114,55 +112,26 @@
         })
   )
 
-  // ─── the four tiles ───────────────────────────────────────────────────────
-  // home-tiles.ts decides what each one says; this only says where each one goes. Health and
-  // Updates both open Health, because that is the view that lists the charts behind both counts.
-  const tiles = $derived<{ id: string; label: string; to: ViewId; opens: string; tile: Tile }[]>([
-    {
-      id: 'library',
-      label: 'Library',
-      to: 'library',
-      opens: 'Open Library',
-      tile: libraryTile(total, $composition, $compositionError)
-    },
-    {
-      id: 'health',
-      label: 'Health',
-      to: 'tools',
-      opens: 'Open Health',
-      tile: healthTile($healthSummary, $healthCheck, $healthError)
-    },
-    {
-      id: 'updates',
-      label: 'Updates',
-      to: 'tools',
-      opens: 'Open Health',
-      tile: updatesTile($updateStatus, $updateStatusError, now)
-    },
-    {
-      id: 'storage',
-      label: 'Storage',
-      to: 'stats',
-      opens: 'Open Insights',
-      tile: storageTile($storage, $storageLoading, $storageError)
-    }
-  ])
+  // ─── what needs a look ────────────────────────────────────────────────────
+  /** Charts the game cannot load, and charts Chorus has another version of. Zero says nothing. */
+  const broken = $derived($healthSummary?.brokenCharts ?? 0)
+  const outdated = $derived($updateStatus?.outdated ?? 0)
 
   // ─── jump back in ─────────────────────────────────────────────────────────
   /**
    * Where the plays come from, for the hover on the section's tag.
    *
-   * Encore's log starts the first time it saw Clone Hero finish a song. A reader who played a
+   * Encore's log of Clone Hero starts the first time it saw the game finish a song. A reader who played a
    * chart last month, before installing Encore, deserves to know why it is not here, and that
    * is one line on a hover and not a paragraph on the page.
    */
   const PLAY_SOURCE =
-    "From Encore's own log: the plays it has watched Clone Hero finish since it was installed. Anything played before that is not in it."
+    'What Encore has seen you finish in Clone Hero since it was installed, and what YARG has kept of its own.'
 
   /** Why there is no play to show. None of these is a fault the user has to fix. */
   const NO_PLAYS: Record<string, string> = {
-    ok: 'No plays recorded yet. Finish a song in Clone Hero and it lands here.',
-    noFile: 'No plays recorded yet. Finish a song in Clone Hero and it lands here.',
+    ok: 'No plays recorded yet. Finish a song in Clone Hero or YARG and it lands here.',
+    noFile: 'No plays recorded yet. Finish a song in Clone Hero or YARG and it lands here.',
     unknownPlatform: 'Encore does not know where Clone Hero keeps its scores on this system.',
     unreadable: "Clone Hero's score file could not be read just now."
   }
@@ -212,6 +181,32 @@
     return Number.isNaN(at) ? '' : addedLabel(at, now)
   }
 
+  // ─── goals ────────────────────────────────────────────────────────────────
+  const goalCards = $derived(($goals ?? []).slice(0, 4))
+
+  // ─── new songs ────────────────────────────────────────────────────────────
+  /**
+   * Songs out of Discover's recommendations, one from each shelf in turn. Six is the widest
+   * window's row; the stylesheet shows as many as fit on one.
+   *
+   * They are the store's own, so opening Discover afterwards shows the same shelves and asks
+   * Chorus nothing again.
+   */
+  const PICKS = 6
+  const picks = $derived.by((): ChartData[] => {
+    const shelves = $forYou.shelves.flatMap((shelf) =>
+      shelf.kind === 'remote' ? [shelf.charts] : []
+    )
+    const found: ChartData[] = []
+    for (let i = 0; i < PICKS; i += 1) {
+      for (const charts of shelves) {
+        const chart = charts[i]
+        if (chart && !found.some((held) => held.chartId === chart.chartId)) found.push(chart)
+      }
+    }
+    return found.slice(0, PICKS)
+  })
+
   // ─── new from charters ────────────────────────────────────────────────────
   const UPLOAD_COUNT = RECENTLY_ADDED_COUNT
 
@@ -233,10 +228,10 @@
   const uploads = $derived($charterUploads.charts.slice(0, UPLOAD_COUNT))
 
   /**
-   * One request to Chorus Encore per visit, and none without a library.
+   * What Home asks Chorus Encore: the uploads once per visit, the songs once per launch, and
+   * nothing without a library.
    *
-   * The store sends at most one request per call, so the whole budget is that this runs once
-   * for each time Home is mounted. The flag is a plain variable on purpose: it is not something
+   * The flag is a plain variable on purpose: it is not something
    * to redraw for, and a rune would make the effect that sets it depend on it.
    *
    * It waits for two answers. `gap` has to say the library holds charts, since an empty library
@@ -244,10 +239,20 @@
    * first it already does.
    */
   let askedChorus = false
+  /** Whether there is an answer about new songs, so the cards holding their place can go. */
+  let askedSongs = $state(false)
   $effect(() => {
     if (askedChorus || gap !== null || topCharters === null) return
     askedChorus = true
-    if (topCharters.length > 0) void loadCharterUploads(topCharters)
+    void (async () => {
+      // One after the other. Chorus turns requests away when several arrive at once.
+      if (topCharters.length > 0) await loadCharterUploads(topCharters)
+      // An upload list that failed has already waited out Chorus being down. Asking four more
+      // questions would hold four empty cards open for as long again.
+      if (get(charterUploads).error !== null) askedSongs = true
+      else if (get(forYou).status === 'idle') await loadForYou(get(settings).playedPart)
+      askedSongs = true
+    })()
   })
 
   /** When Chorus says an upload last changed, on the page's scale. Empty when it does not say. */
@@ -284,14 +289,14 @@
   // ─── wiring ───────────────────────────────────────────────────────────────
   onMount(() => {
     // Every one of these is a read of something main already holds. None of them starts a
-    // check, a scan or a request to Chorus: the tiles report, and the views they open act.
+    // check, a scan or a request to Chorus.
     const stops = [
       initRecentlyAdded(),
       initJumpBack(),
       initHealth(),
       initLibraryUpdates(),
-      initStorage(),
-      initComposition()
+      initComposition(),
+      initGoals()
     ]
     // The default `top`, which is the one Insights asks with: the store remembers the last
     // number it was asked for, and two screens asking for different ones would take turns.
@@ -391,6 +396,20 @@
         {dayPart(new Date(now))}
       {/if}
     </p>
+    {#if gap === null && !scanning && (broken > 0 || outdated > 0)}
+      <p class="todo">
+        {#if broken > 0}
+          <button class="link" onclick={() => onNavigate('tools')}
+            >{count(broken)} {broken === 1 ? 'chart needs' : 'charts need'} fixing</button
+          >
+        {/if}
+        {#if outdated > 0}
+          <button class="link" onclick={() => onNavigate('tools')}
+            >{count(outdated)} {outdated === 1 ? 'update' : 'updates'}</button
+          >
+        {/if}
+      </p>
+    {/if}
     <!-- Only while a scan is running. This is the view a first-run user is on for the whole of
          their first scan, because Welcome closes as soon as the scan has started, so the way to
          stop one has to be here and not a view away. -->
@@ -401,14 +420,14 @@
 
   {#if gap === undefined}
     <!-- The catalog has not answered. Nothing is claimed about the library until it has: not
-         four tiles of guesses and not the first-run screen. A read that failed says so. -->
+         a page of guesses and not the first-run screen. A read that failed says so. -->
     {#if $recentlyAddedError}
       <p class="note" role="status" title={$recentlyAddedError}>
         Encore could not read the catalog.
       </p>
     {/if}
   {:else if gap !== null}
-    <!-- One composed screen for a library with nothing in it, in place of four tiles that would
+    <!-- One composed screen for a library with nothing in it, in place of sections that would
          each have to say so separately. The heading names which kind of empty this is, and the
          three cards are the three ways out of it. -->
     <section class="first-run" aria-labelledby="first-run-title">
@@ -490,37 +509,12 @@
           >
           <span class="way-text">
             <span class="way-title">Import a file</span>
-            <span class="way-sub">A .zip, a .sng or a chart folder</span>
+            <span class="way-sub">{IMPORT_FORMATS}</span>
           </span>
         </button>
       </div>
     </section>
   {:else}
-    <!-- Four figures, each a real count and each the way into the view that owns it. A tile
-         whose figure is not known says so in a word; see home-tiles.ts. -->
-    <div class="tiles" role="group" aria-label="Your library at a glance">
-      {#each tiles as { id, label, to, opens, tile } (id)}
-        <button
-          class="tile {tile.tone}"
-          data-tile={id}
-          title={tile.title || opens}
-          onclick={() => onNavigate(to)}
-        >
-          <span class="t-top">
-            <span class="t-label">{label}</span>
-            <span class="t-go">{@render glyph('M7 7h10v10M7 17 17 7', 14)}</span>
-          </span>
-          <span class="t-value" class:words={tile.words}>{tile.value}</span>
-          <span class="t-line">{tile.line}</span>
-          {#if tile.progress !== null}
-            <span class="t-progress" aria-hidden="true">
-              <span style:width="{Math.round(tile.progress * 100)}%"></span>
-            </span>
-          {/if}
-        </button>
-      {/each}
-    </div>
-
     <!-- Each block is a labelled region. A <section> with no accessible name is not a landmark
          at all, so without this the page is one run of cards and the headings are decoration. -->
     <section class="block" aria-labelledby="home-jump">
@@ -584,6 +578,64 @@
         </div>
       {/if}
     </section>
+
+    {#if goalCards.length > 0}
+      <section class="block" aria-labelledby="home-goals">
+        <header class="block-head">
+          <h2 id="home-goals">Goals</h2>
+          <span class="source" title="From your scores in Clone Hero and YARG"
+            >from your scores</span
+          >
+        </header>
+        <div class="jumps">
+          {#each goalCards as goal (goal.chart.path)}
+            {@const name = localName(goal.chart)}
+            {@const artist = stripRichText(goal.chart.artist)}
+            {@const target = { kind: 'local', record: goal.chart } satisfies ChartTarget}
+            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+            <div class="jump goal" onclick={(e) => onRowClick(target, e)}>
+              {@render cover(localArt(goal.chart.albumArtMd5), () => {
+                if (goal.chart.albumArtMd5) localArtFailed.add(goal.chart.albumArtMd5)
+              })}
+              <span class="j-text">
+                <span class="g-kind">{GOAL_TITLES[goal.kind]}</span>
+                <button
+                  class="j-name"
+                  aria-label={rowLabel(name, artist, stripRichText(goal.chart.charter))}
+                  onclick={() => onSelectChart(target)}>{name}</button
+                >
+                <span class="j-artist">{artist || 'Unknown artist'}</span>
+                <span class="g-line">{goalLine(goal, now)}</span>
+              </span>
+            </div>
+          {/each}
+        </div>
+      </section>
+    {/if}
+
+    {#if picks.length > 0 || (!askedSongs && $forYou.status !== 'ready')}
+      <section class="block" aria-labelledby="home-picks">
+        <header class="block-head">
+          <h2 id="home-picks">New songs for you</h2>
+          <span class="source">to download</span>
+          <button class="link" onclick={() => onNavigate('discover')}>Discover more</button>
+        </header>
+        <div class="picks">
+          {#each picks as chart (chart.chartId)}
+            <DiscoverSong
+              target={{ kind: 'remote', chart }}
+              layout="tile"
+              onSelect={onSelectChart}
+              onDownload={() => void download(chart)}
+            />
+          {:else}
+            <!-- The place the songs will take, so the lists under them do not jump. -->
+            {#each [0, 1, 2, 3, 4, 5] as slot (slot)}<span class="pick-wait" aria-hidden="true"
+              ></span>{/each}
+          {/each}
+        </div>
+      </section>
+    {/if}
 
     <div class="lists" class:single={!showUploads}>
       <section class="card" aria-labelledby="home-recent">
@@ -731,8 +783,8 @@
     flex-wrap: wrap;
     align-items: baseline;
     gap: 4px 12px;
-    /* The section gap is 22px and the title belongs to the tiles more than they belong to each
-       other, so it sits 8px closer. */
+    /* The section gap is 22px and the title belongs to what is under it more than the sections belong to
+       each other, so it sits 8px closer. */
     margin-bottom: -8px;
     min-height: 28px;
   }
@@ -745,6 +797,11 @@
   .lede {
     font-size: var(--fs-secondary);
     color: var(--text-3);
+  }
+  .todo {
+    display: flex;
+    gap: 14px;
+    margin-left: auto;
   }
   .head .btn {
     margin-left: auto;
@@ -805,110 +862,22 @@
     text-decoration: underline;
   }
 
-  /* ── the four tiles ────────────────────────────────────────────────────── */
-  .tiles,
-  .jumps {
+  /* ── cards in a row ────────────────────────────────────────────────────── */
+  .jumps,
+  .picks {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 12px;
   }
-  .tile {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    min-width: 0;
-    padding: 14px 16px 16px;
-    border: 1px solid var(--border-1);
-    border-radius: var(--radius);
-    background: var(--ground-3);
-    color: var(--text-1);
-    font-family: var(--font-ui);
-    text-align: left;
-    overflow: hidden;
-    cursor: pointer;
-    transition:
-      background var(--t-fast) var(--ease),
-      border-color var(--t-fast) var(--ease);
+  .jumps {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
-  .tile:hover,
+  .picks {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
   .jump:hover {
     background: var(--ground-4);
     border-color: var(--border-2);
   }
-  .t-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-  .t-label {
-    font-size: var(--fs-caption);
-    color: var(--text-3);
-  }
-  /* The mark that says a tile leads somewhere. Quiet at rest, because four arrows in a row are
-     four things asking to be looked at; it takes the accent when the tile is the one pointed at. */
-  .t-go {
-    color: var(--text-3);
-    opacity: 0.6;
-    transition:
-      color var(--t-fast) var(--ease),
-      opacity var(--t-fast) var(--ease),
-      transform var(--t-fast) var(--ease);
-  }
-  .tile:hover .t-go,
-  .tile:focus-visible .t-go {
-    color: var(--accent-text);
-    opacity: 1;
-    transform: translate(1px, -1px);
-  }
-  /* The figure's line is one height whether it holds a number or the word standing in for one,
-     so four tiles in different states still put their lines on one baseline. */
-  .t-value {
-    display: flex;
-    align-items: center;
-    height: calc(var(--fs-display) * var(--lh-display));
-    margin: 6px 0 4px;
-    font-family: var(--font-mono);
-    font-size: var(--fs-display);
-    font-weight: 500;
-    letter-spacing: var(--ls-tighter);
-    white-space: nowrap;
-  }
-  /* A word where a figure would be is set as a word: the interface face, smaller, and in the
-     second text colour, so nobody reads "Not checked" as a result. */
-  .t-value.words {
-    font-family: var(--font-ui);
-    font-size: var(--fs-emphasis);
-    font-weight: 600;
-    letter-spacing: normal;
-    color: var(--text-2);
-  }
-  .tile.good .t-value:not(.words) {
-    color: var(--success);
-  }
-  .tile.warn .t-value:not(.words) {
-    color: var(--warning);
-  }
-  .tile.accent .t-value:not(.words) {
-    color: var(--accent-text);
-  }
-  .t-line {
-    font-size: var(--fs-caption);
-    line-height: var(--lh-snug);
-    color: var(--text-2);
-  }
-  /* A check that is running, as a rule along the tile's bottom edge. Inside the border so the
-     corner radius clips it, and 2px so it reads as the tile's own edge filling up. */
-  .t-progress {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 2px;
-    background: var(--border-1);
-  }
-  .t-progress span,
   .fr-progress span {
     display: block;
     height: 100%;
@@ -1088,6 +1057,27 @@
   .j-note {
     font-size: var(--fs-caption);
     color: var(--text-3);
+  }
+
+  .goal {
+    align-items: flex-start;
+  }
+  .g-kind {
+    font-size: var(--fs-caption);
+    font-weight: 600;
+    color: var(--accent-text);
+  }
+  .g-line {
+    margin-top: 6px;
+    font-size: var(--fs-secondary);
+    line-height: var(--lh-snug);
+    color: var(--text-2);
+  }
+  .pick-wait {
+    aspect-ratio: 0.72;
+    border: 1px solid var(--border-1);
+    border-radius: var(--radius);
+    background: var(--ground-3);
   }
 
   /* ── the two lists ─────────────────────────────────────────────────────── */
@@ -1315,6 +1305,14 @@
     .jumps {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
+    /* Always one row of songs: more than one pushes the lists off the page. The ones past the
+       last column are left out, and Discover has them. */
+    .picks {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+    .picks > :global(:nth-child(n + 5)) {
+      display: none;
+    }
   }
   /* The two lists side by side leave each row under 200px of title below this. */
   @container home (max-width: 819px) {
@@ -1322,12 +1320,12 @@
       grid-template-columns: minmax(0, 1fr);
     }
   }
-  /* Four tiles across need their lines to fit, and the longest is about 170px. Under 720px a
-     tile is narrower than that, which is the 960px window and every width with the chart panel
-     open up to about 1390px. Two by two keeps each line whole. */
   @container home (max-width: 719px) {
-    .tiles {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+    .picks {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .picks > :global(:nth-child(n + 4)) {
+      display: none;
     }
     .ways {
       grid-template-columns: minmax(0, 1fr);

@@ -74,6 +74,7 @@ fs.writeFileSync(
   preloadPath,
   `const settings = {
   libraryFolders: [{ path: '/library', isDefault: true }],
+  waitingArtists: [], playedPart: 'guitar',
   downloadFormat: 'sng',
   downloadConcurrency: 3,
   downloadVideos: false,
@@ -168,6 +169,38 @@ const answers = {
   settingsGet: () => settings,
   catalogQuery: (f = {}) => matching(f).slice(f.offset || 0, (f.offset || 0) + (f.limit || 100)),
   catalogCount: (f) => matching(f).length,
+  // Every song in the library would move, one of them by a name as long as a disk allows.
+  tidyPlan: () => ({
+    id: 1,
+    moves: records.map((r, i) => ({
+      from: i === 1 ? 'a pack/' + 'long '.repeat(44) : r.path.slice(1),
+      to: r.artist + '/' + r.name + ' (' + r.charter + ')'
+    })),
+    settled: 12,
+    skipped: [{ path: 'a pack/untitled', why: 'noTitle' }],
+    last: { songs: 298, at: Date.now() - 24 * HOUR }
+  }),
+  tidyRun: () => new Promise(() => {}),
+  // The library's groups, off the same rows: 'level' is four fixed steps, dealt out in turn.
+  catalogGroups: ({ by: kind, filter }) => {
+    const rows = matching(filter)
+    if (kind === 'level') {
+      return {
+        groups: ['relaxed', 'medium', 'hard', 'intense'].map((value, i) => ({
+          value,
+          count: rows.filter((_, n) => n % 4 === i).length,
+          art: null
+        })),
+        ungrouped: 3
+      }
+    }
+    const counts = new Map()
+    for (const r of rows) counts.set(r[kind], (counts.get(r[kind]) ?? 0) + 1)
+    return {
+      groups: [...counts].map(([value, count]) => ({ value, count, art: null })),
+      ungrouped: 0
+    }
+  },
   catalogFacets: () => ({
     artists: ARTISTS,
     genres: ['Metalcore', 'Punk Rock'],
@@ -456,7 +489,41 @@ const report = (label, shape) => {
   }
 }
 
+/** The cards the library is gathered into, and whether the header beside them still fits. */
+const GROUPS = `(() => {
+  const table = document.querySelector('.library .table')
+  const right = table.getBoundingClientRect().right
+  const cards = [...document.querySelectorAll('.library .group')].map((c) => c.getBoundingClientRect())
+  return {
+    cards: cards.length,
+    perRow: cards.filter((c) => c.top === cards[0].top).length,
+    heights: [...new Set(cards.map((c) => Math.round(c.height)))],
+    outside: cards.filter((c) => c.right > right + 1).length,
+    sidewaysBy: table.scrollWidth - table.clientWidth,
+    headHeight: Math.round(document.querySelector('.library .head').getBoundingClientRect().height),
+    headCut: [...document.querySelectorAll('.library .show-one')].some((b) => b.scrollWidth > b.clientWidth + 1)
+  }
+})()`
+
+/** The Tidy up dialog against the window it is in. */
+const TIDY = `(() => {
+  const card = document.querySelector('.tidy .card').getBoundingClientRect()
+  const list = document.querySelector('.tidy .scroll')
+  return {
+    height: Math.round(card.height),
+    inside: card.top >= 0 && card.left >= 0 && card.bottom <= innerHeight && card.right <= innerWidth,
+    sidewaysBy: list.scrollWidth - list.clientWidth,
+    scrolls: list.scrollHeight > list.clientHeight,
+    buttonsCut: [...document.querySelectorAll('.tidy .foot button')].some(
+      (b) => b.scrollWidth > b.clientWidth + 1 || b.getBoundingClientRect().bottom > card.bottom
+    ),
+    headHeight: Math.round(document.querySelector('.library .head').getBoundingClientRect().height)
+  }
+})()`
+
 const ROWS = `document.querySelectorAll('.library tbody .row').length > 0`
+
+let failed = false
 
 app.whenReady().then(async () => {
   const win = new BrowserWindow({
@@ -491,6 +558,48 @@ app.whenReady().then(async () => {
     const image = await win.webContents.capturePage()
     fs.writeFileSync(path.join(shots, `${name}.png`), image.toPNG())
   }
+
+  // The library in groups: every card inside the page, one height, and its name on one line.
+  for (const [width, height] of sizes) {
+    await open(width, height)
+    for (const name of ['Artists', 'Difficulty']) {
+      await evalIn(
+        win,
+        `[...document.querySelectorAll('.library .show-one')].find(b => b.textContent.trim() === '${name}').click(), 1`
+      )
+      await waitFor(win, `document.querySelector('.library .group')`, { what: `the ${name} cards` })
+      await sleep(400)
+      const seen = await evalIn(win, GROUPS)
+      console.log(`window ${width}x${height}, ${name}: ${JSON.stringify(seen)}`)
+      if (seen.outside > 0 || seen.heights.length !== 1 || seen.sidewaysBy > 0 || seen.headCut) {
+        console.log('  FAIL  the cards do not fit the page')
+        failed = true
+      }
+      await shoot(`groups-${name}-${width}`)
+    }
+  }
+
+  // Tidy up: the whole dialog inside the window however long the list, with its buttons in view.
+  for (const [width, height] of sizes) {
+    await open(width, height)
+    await evalIn(
+      win,
+      `[...document.querySelectorAll('.library .head-tools .btn')].find(b => b.textContent.trim() === 'Tidy up').click(), 1`
+    )
+    await waitFor(win, `document.querySelector('.tidy .moves li')`, { what: 'the moves' })
+    await sleep(400)
+    const seen = await evalIn(win, TIDY)
+    console.log(`window ${width}x${height}, tidy up: ${JSON.stringify(seen)}`)
+    if (!seen.inside || seen.sidewaysBy > 0 || !seen.scrolls || seen.buttonsCut) {
+      console.log('  FAIL  the dialog does not fit the window')
+      failed = true
+    }
+    await shoot(`tidy-${width}`)
+    await evalIn(win, `document.querySelector('.tidy .primary').click(), 1`)
+    await sleep(300)
+    await shoot(`tidy-moving-${width}`)
+  }
+  if (process.env.ONLY === 'groups') return app.exit(failed ? 1 : 0)
 
   for (const [width, height] of sizes) {
     await open(width, height)
@@ -641,5 +750,5 @@ app.whenReady().then(async () => {
     if (tab === 'Needs attention') await shoot('state-needs-attention')
   }
 
-  app.exit(0)
+  app.exit(failed ? 1 : 0)
 })

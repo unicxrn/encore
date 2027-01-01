@@ -23,21 +23,22 @@ Search and download new ones without leaving the app.
 Encore reads the chart folders you already have, in both shapes Clone Hero uses: plain folders and
 `.sng` archives. Everything below works on either.
 
-|                  |                                                                                                           |
-| ---------------- | --------------------------------------------------------------------------------------------------------- |
-| **Home**         | The size of the library, what is broken or outdated, what you played last and what its charters uploaded. |
-| **Explore**      | Search the Chorus Encore catalogue as a grid or a list, filter it, tick several charts and download them. |
-| **Library**      | Your charts as a sortable table with saved views. Tick some to play, add to a setlist, repair or remove.  |
-| **Setlists**     | Charts in the order you mean to play them, with a running time. Kept in Encore, not read by the game.     |
-| **Insights**     | What the library is made of, and what Encore has recorded of your playing.                                |
-| **Health**       | Broken charts, repairs Encore can make and undo, duplicates, outdated charts and missing details.         |
-| **Asset Studio** | Add missing album art, video, backgrounds and synced lyrics, one chart at a time or as a batch.           |
-| **Metadata**     | Edit the six fields that do not affect how a chart plays or matches online.                               |
-| **Downloads**    | A parallel, resumable, cancellable queue with retry.                                                      |
+|                  |                                                                                                                  |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------- |
+| **Home**         | What you played last, goals from your scores, new songs picked for you, and what needs fixing.                   |
+| **Discover**     | Songs by genre, difficulty, length and decade, ready-made lists, and a watch for artists nobody has charted yet. |
+| **Explore**      | Search the Chorus Encore catalogue as a grid or a list, filter it, tick several charts and download them.        |
+| **Library**      | Your charts as a table, or by artist, genre or difficulty. Tidy up sorts the folders into Artist / Song.         |
+| **Setlists**     | Songs in the order you want to play them, with a running time. Send one to Clone Hero or YARG and play it there. |
+| **Insights**     | What the library is made of, and what you have played in Clone Hero and YARG.                                    |
+| **Health**       | Broken charts, repairs Encore can make and undo, duplicates, updates on Chorus and missing details.              |
+| **Asset Studio** | Add missing album art, video, backgrounds and synced lyrics, one chart at a time or as a batch.                  |
+| **Metadata**     | Edit the six fields that do not affect how a chart plays or matches online.                                      |
+| **Downloads**    | A parallel, resumable, cancellable queue with retry.                                                             |
 
 A preview player draws the note highway and plays a selection or a setlist as a queue. The command
 palette (Ctrl K) searches the library and runs any command. Charts you already have can be imported
-by dropping a folder, a `.sng` or a `.zip` on the window. There are three themes, and Encore can
+by dropping a folder, a `.sng`, a `.zip`, a `.7z` or a `.rar` on the window. There are three themes, and Encore can
 start Clone Hero or YARG.
 
 ### Repairs that cannot break multiplayer
@@ -101,8 +102,8 @@ Download a build from Releases.
   signed, so SmartScreen will warn once. Choose **More info**, then **Run anyway**.
 
 Encore keeps its catalogue, settings and cached art under your platform's app-data directory
-(`~/.config/encore` on Linux). Your chart library is only ever read from, except by the repairs and
-asset writes you ask for.
+(`~/.config/encore` on Linux). Your chart library is only ever read from, except by what
+you ask for: downloads, imports, updates, repairs, added assets and Tidy up.
 
 ### Updates
 

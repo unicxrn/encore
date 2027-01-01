@@ -4,6 +4,7 @@ import type {
   ChartPlaySummary,
   PlayBreakdown,
   PlayDay,
+  PlayGame,
   PlayInsights,
   PlayStats,
   TopChart
@@ -48,23 +49,23 @@ const TOP_CHARTS_LIMIT = 10
  * seven fractional digits, so two genuine plays differ, and they must. A user grinding one song
  * is exactly the history this feature exists to show.
  */
-export function recordPlay(db: CatalogDb, play: PlayRecord): boolean {
+export function recordPlay(db: CatalogDb, play: PlayRecord, game: PlayGame = 'cloneHero'): boolean {
   const result = db
     .prepare(
       `INSERT OR IGNORE INTO plays (
 				checksum, playedAt, songName, artistName, charterName, gameVersion, gameMode,
 				playbackSpeed, bandScore, bandStars, playerCount, instrument, difficulty, profileName,
-				score, notesHit, totalNotes, maxStreak, isFc, isPfc, stars, avgMultiplier
+				score, notesHit, totalNotes, maxStreak, isFc, isPfc, stars, avgMultiplier, game
 			) VALUES (
 				@checksum, @playedAt, @songName, @artistName, @charterName, @gameVersion, @gameMode,
 				@playbackSpeed, @bandScore, @bandStars, @playerCount, @instrument, @difficulty,
 				@profileName, @score, @notesHit, @totalNotes, @maxStreak, @isFc, @isPfc, @stars,
-				@avgMultiplier
+				@avgMultiplier, @game
 			)`
     )
     // better-sqlite3 binds no JavaScript booleans, so the two flags become 0/1 here. Everything
     // else is already a string, a number or null out of the parser.
-    .run({ ...play, isFc: play.isFc ? 1 : 0, isPfc: play.isPfc ? 1 : 0 })
+    .run({ ...play, isFc: play.isFc ? 1 : 0, isPfc: play.isPfc ? 1 : 0, game })
   return result.changes > 0
 }
 
@@ -144,10 +145,10 @@ export function chartPlaySummaries(db: CatalogDb, checksums: string[]): ChartPla
 /**
  * One "plays by column" breakdown, commonest first.
  *
- * `column` is never user input: both call sites below pass a literal, and widening this to take
+ * `column` is never user input: every call site below passes a literal, and widening this to take
  * one would make the interpolation a real injection. It stays private for that reason.
  */
-function breakdown(db: CatalogDb, column: 'instrument' | 'difficulty'): PlayBreakdown[] {
+function breakdown(db: CatalogDb, column: 'instrument' | 'difficulty' | 'game'): PlayBreakdown[] {
   return db
     .prepare(
       `SELECT ${column} AS key, count(*) AS plays FROM plays
@@ -232,6 +233,7 @@ export function playStats(db: CatalogDb): PlayStats {
     lastPlayedAt: row.lastPlayedAt,
     byInstrument: breakdown(db, 'instrument'),
     byDifficulty: breakdown(db, 'difficulty'),
+    byGame: breakdown(db, 'game'),
     topCharts
   }
 }
