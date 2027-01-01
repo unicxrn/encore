@@ -10,7 +10,7 @@ describes the build that is running, and `scripts/release-notes.mjs` reads a ver
 write that release's notes on GitHub. See the contributing section of the README for how to cut a
 release.
 
-## [0.6.0] - 2026-12-31
+## [0.6.0] - 2027-01-01
 
 ### Added
 
